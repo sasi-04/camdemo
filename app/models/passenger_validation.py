@@ -1,0 +1,52 @@
+
+from sqlalchemy import (
+    Column,
+    Integer,
+    String,
+    Boolean,
+    Text,
+    DateTime,
+    func,
+    Index,
+)
+
+from app.db.database import Base
+
+
+class PassengerValidation(Base):
+    __tablename__ = "passenger_validations"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    # Bus identifier, stored as text to preserve values such as 001
+    bus_id = Column(String(20), nullable=False, index=True)
+
+    # Passenger information received through MQTT
+    username = Column(String(100), nullable=False, index=True)
+    passenger_name = Column(String(150), nullable=False)
+
+    # Original message code: 201 or 301
+    status_code = Column(String(3), nullable=False)
+
+    # Final result after processing
+    is_valid = Column(Boolean, nullable=False)
+
+    validation_reason = Column(String(255), nullable=False)
+
+    # Preserve the original MQTT message for debugging
+    raw_payload = Column(Text, nullable=False)
+
+    received_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        index=True,
+    )
+
+
+Index(
+    "ix_passenger_validations_bus_received",
+    PassengerValidation.bus_id,
+    PassengerValidation.received_at,
+)
+
