@@ -1,7 +1,8 @@
 
+import ipaddress
 from typing import Any, Optional, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ==========================================
@@ -113,7 +114,14 @@ class CameraParameterPermissionItem(BaseModel):
 class BulkCameraParameterPermissionUpdate(BaseModel):
     user_id: int = Field(gt=0)
     camera_id: int = Field(gt=0)
-    permissions: list[CameraParameterPermissionItem] = Field(min_length=1)
+    permissions: list[CameraParameterPermissionItem] = Field(default_factory=list)
+    replace_all: bool = False
+
+    @model_validator(mode="after")
+    def validate_permissions_non_empty_unless_replace(self) -> "BulkCameraParameterPermissionUpdate":
+        if not self.replace_all and len(self.permissions) == 0:
+            raise ValueError("permissions must contain at least 1 item unless replace_all is true")
+        return self
 
 
 # ==========================================
@@ -128,6 +136,66 @@ class CameraParameterValueUpdate(BaseModel):
 # 7. CAMERA MANAGEMENT
 # ==========================================
 
+def _validate_ip(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    cleaned = v.strip()
+    if not cleaned:
+        return None
+    ipaddress.ip_address(cleaned)
+    return cleaned
+
+
+def _validate_stream_url(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    cleaned = v.strip()
+    if not cleaned:
+        return None
+    if not cleaned.startswith(("rtsp://", "http://", "https://")) or len(cleaned) < 10:
+        raise ValueError("Stream URL must start with rtsp://, http://, or https://")
+    return cleaned
+
+
 class CameraCreate(BaseModel):
     camera_name: str = Field(min_length=2, max_length=50)
+    ip_address: Optional[str] = Field(default=None, max_length=45)
+    stream_url: Optional[str] = Field(default=None, max_length=255)
     is_active: bool = True
+    is_online: bool = True
+
+    @field_validator("ip_address")
+    @classmethod
+    def check_ip(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_ip(v)
+
+    @field_validator("stream_url")
+    @classmethod
+    def check_stream_url(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_stream_url(v)
+
+
+class CameraUpdate(BaseModel):
+    camera_name: Optional[str] = Field(default=None, min_length=2, max_length=50)
+    ip_address: Optional[str] = Field(default=None, max_length=45)
+    stream_url: Optional[str] = Field(default=None, max_length=255)
+    is_active: Optional[bool] = None
+    is_online: Optional[bool] = None
+
+    @field_validator("ip_address")
+    @classmethod
+    def check_ip(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_ip(v)
+
+    @field_validator("stream_url")
+    @classmethod
+    def check_stream_url(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_stream_url(v)
+
+
+class CameraStatusUpdate(BaseModel):
+    is_online: bool
+
+
+class AdminCameraAllocationRequest(BaseModel):
+    camera_ids: list[int] = Field(default_factory=list)

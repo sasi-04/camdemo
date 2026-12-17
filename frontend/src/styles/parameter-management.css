@@ -44,6 +44,10 @@
 .cc-config-control { min-width: 130px; }
 .cc-toggle { display: inline-flex; align-items: center; gap: 9px; color: #445065; font-size: 13px; }
 .cc-toggle input { width: 17px; height: 17px; accent-color: #526eef; }
+.cc-slider-control { display: flex; align-items: center; gap: 12px; width: 100%; }
+.cc-slider { flex: 1; accent-color: #526eef; cursor: pointer; }
+.cc-slider:disabled { cursor: not-allowed; opacity: .6; }
+.cc-slider-value { min-width: 52px; text-align: center; padding: 5px 8px; border: 1px solid #dce2ec; border-radius: 8px; background: #f8faff; color: #273247; font-size: 13px; font-weight: 650; }
 .cc-two-column { display: grid; grid-template-columns: minmax(280px, .9fr) minmax(350px, 1.1fr); gap: 18px; align-items: start; }
 .cc-form { display: flex; flex-direction: column; gap: 8px; }
 .cc-inline-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

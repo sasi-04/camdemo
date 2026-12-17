@@ -5,6 +5,7 @@ import { cleanup } from '@testing-library/react'
 afterEach(() => {
   cleanup()
   sessionStorage.clear()
+  window.history.replaceState({}, '', '/')
   vi.useRealTimers()
   vi.restoreAllMocks()
 })

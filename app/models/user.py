@@ -1,5 +1,5 @@
 
-from sqlalchemy import Column, Integer, String
+from sqlalchemy import Boolean, Column, Integer, String
 
 from app.db.database import Base
 
@@ -41,4 +41,11 @@ class User(Base):
         nullable=False,
         default="user",
         server_default="user"
+    )
+
+    is_active = Column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true"
     )

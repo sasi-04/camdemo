@@ -61,6 +61,12 @@ def get_current_user(
             detail="User not found"
         )
 
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is deactivated"
+        )
+
     return user
 
 

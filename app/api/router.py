@@ -23,5 +23,4 @@ api_router.include_router(parameter_management.router, prefix="/super-admin", ta
 api_router.include_router(access_policy.router, prefix="/super-admin", tags=["Access Policies"])
 api_router.include_router(camera_permissions.router, prefix="/super-admin", tags=["Camera Permissions"])
 # This router owns the assignment-aware configuration GET/PUT paths.
-# The old parameter_values router is intentionally not mounted to avoid duplicate paths.
 api_router.include_router(parameter_allocation.router)

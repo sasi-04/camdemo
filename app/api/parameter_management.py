@@ -1,5 +1,8 @@
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.dependencies import get_db, get_current_super_admin
@@ -137,18 +140,35 @@ def create_parameter(
 
 @router.get("/parameters")
 def list_parameters(
+    page: Optional[int] = Query(default=None, ge=1),
+    limit: Optional[int] = Query(default=None, ge=1, le=200),
+    search: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_super_admin),
 ):
-    rows = (
+    query = (
         db.query(CameraParameter, ParameterType)
         .join(ParameterType, ParameterType.id == CameraParameter.parameter_type_id)
-        .order_by(CameraParameter.id.asc())
-        .all()
     )
+    if search:
+        term = f"%{search.strip().lower()}%"
+        query = query.filter(
+            func.lower(CameraParameter.name).like(term) | func.lower(CameraParameter.key).like(term)
+        )
+
+    total = query.count()
+    query = query.order_by(CameraParameter.id.asc())
+    if page is not None or limit is not None:
+        eff_page = page or 1
+        eff_limit = limit or 20
+        query = query.offset((eff_page - 1) * eff_limit).limit(eff_limit)
+
+    rows = query.all()
 
     return {
-        "total": len(rows),
+        "total": total,
+        "page": page or 1,
+        "limit": limit or total,
         "parameters": [
             parameter_response(item, param_type) for item, param_type in rows
         ],

@@ -1,17 +1,29 @@
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from pwdlib import PasswordHash
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.dependencies import get_db, get_current_super_admin
+from app.models.admin_camera_assignment import AdminCameraAssignment
 from app.models.camera import Camera
+from app.models.refresh_token import RefreshToken
 from app.models.user import User
 from app.models.parameter_type import ParameterType
 from app.schemas.super_admin import (
+    AdminCameraAllocationRequest,
     CameraCreate,
+    CameraStatusUpdate,
+    CameraUpdate,
+    ManagedUserCreate,
+    ManagedUserUpdate,
     ParameterTypeCreate,
     ParameterTypeUpdate,
 )
+
+password_hash = PasswordHash.recommended()
 
 
 router = APIRouter()
@@ -276,7 +288,10 @@ def create_camera(
 
     new_camera = Camera(
         camera_name=clean_name,
-        is_active=data.is_active
+        ip_address=data.ip_address,
+        stream_url=data.stream_url,
+        is_active=data.is_active,
+        is_online=data.is_online,
     )
 
     try:
@@ -295,8 +310,77 @@ def create_camera(
         "camera": {
             "id": new_camera.id,
             "camera_name": new_camera.camera_name,
-            "is_active": new_camera.is_active
+            "ip_address": new_camera.ip_address,
+            "stream_url": new_camera.stream_url,
+            "is_active": new_camera.is_active,
+            "is_online": new_camera.is_online,
         }
+    }
+
+
+@router.patch("/cameras/{camera_id}")
+def update_camera(
+    camera_id: int,
+    data: CameraUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    camera = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+
+    update_data = data.model_dump(exclude_unset=True)
+    if "camera_name" in update_data and update_data["camera_name"] is not None:
+        clean_name = update_data["camera_name"].strip()
+        if len(clean_name) < 2:
+            raise HTTPException(status_code=422, detail="Camera name must be at least 2 characters")
+        dup = db.query(Camera).filter(
+            func.lower(Camera.camera_name) == clean_name.lower(),
+            Camera.id != camera_id,
+        ).first()
+        if dup:
+            raise HTTPException(status_code=409, detail="Camera name already exists")
+        update_data["camera_name"] = clean_name
+
+    for field, value in update_data.items():
+        setattr(camera, field, value)
+
+    try:
+        db.commit()
+        db.refresh(camera)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to update camera")
+
+    return {
+        "message": f"Camera '{camera.camera_name}' updated successfully",
+        "camera": {
+            "id": camera.id,
+            "camera_name": camera.camera_name,
+            "ip_address": camera.ip_address,
+            "stream_url": camera.stream_url,
+            "is_active": camera.is_active,
+            "is_online": camera.is_online,
+        },
+    }
+
+
+@router.patch("/cameras/{camera_id}/status")
+def set_camera_online_status(
+    camera_id: int,
+    data: CameraStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    camera = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    camera.is_online = data.is_online
+    db.commit()
+    return {
+        "message": f"Camera '{camera.camera_name}' is now {'online' if data.is_online else 'offline'}",
+        "id": camera.id,
+        "is_online": camera.is_online,
     }
 
 
@@ -346,3 +430,167 @@ def deactivate_camera(
         "id": camera.id,
         "is_active": False
     }
+
+
+# ==========================================
+# 7. MANAGED USER CRUD (SUPER ADMIN ONLY)
+# ==========================================
+
+def _user_payload(user: User) -> dict:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "full_name": user.full_name,
+        "phone_number": user.phone_number,
+        "age": user.age,
+        "role": user.role,
+        "is_active": getattr(user, "is_active", True),
+    }
+
+
+@router.post("/users", status_code=status.HTTP_201_CREATED)
+def create_managed_user(
+    data: ManagedUserCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    clean_username = data.username.strip()
+    if len(clean_username) < 3:
+        raise HTTPException(status_code=422, detail="Username must be at least 3 characters")
+
+    if db.query(User).filter(User.username == clean_username).first():
+        raise HTTPException(status_code=409, detail="Username already exists")
+
+    clean_phone = data.phone_number.strip()
+    if db.query(User).filter(User.phone_number == clean_phone).first():
+        raise HTTPException(status_code=409, detail="Phone number already registered")
+
+    user = User(
+        username=clean_username,
+        password_hash=password_hash.hash(data.password),
+        full_name=data.full_name.strip(),
+        phone_number=clean_phone,
+        age=data.age,
+        role=data.role,
+        is_active=True,
+    )
+    try:
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to create user")
+
+    return {"message": f"User '{user.username}' created successfully", "user": _user_payload(user)}
+
+
+@router.patch("/users/{user_id}")
+def update_managed_user(
+    user_id: int,
+    data: ManagedUserUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    update_data = data.model_dump(exclude_unset=True)
+    if "phone_number" in update_data and update_data["phone_number"] is not None:
+        clean_phone = update_data["phone_number"].strip()
+        dup_phone = db.query(User).filter(User.phone_number == clean_phone, User.id != user_id).first()
+        if dup_phone:
+            raise HTTPException(status_code=409, detail="Phone number already registered")
+        user.phone_number = clean_phone
+    if "full_name" in update_data and update_data["full_name"] is not None:
+        user.full_name = update_data["full_name"].strip()
+    if "age" in update_data and update_data["age"] is not None:
+        user.age = update_data["age"]
+    if "password" in update_data and update_data["password"]:
+        user.password_hash = password_hash.hash(update_data["password"])
+
+    try:
+        db.commit()
+        db.refresh(user)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to update user")
+
+    return {"message": f"User '{user.username}' updated successfully", "user": _user_payload(user)}
+
+
+@router.patch("/users/{user_id}/deactivate")
+def deactivate_managed_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    if user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    user.is_active = False
+    now = datetime.now(timezone.utc)
+    for tok in db.query(RefreshToken).filter(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None)).all():
+        tok.revoked_at = now
+    db.commit()
+    return {"message": f"User '{user.username}' deactivated successfully", "id": user.id, "is_active": False}
+
+
+@router.patch("/users/{user_id}/activate")
+def activate_managed_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    user.is_active = True
+    db.commit()
+    return {"message": f"User '{user.username}' activated successfully", "id": user.id, "is_active": True}
+
+
+# ==========================================
+# 8. ADMIN CAMERA SCOPE ALLOCATION
+# ==========================================
+
+@router.get("/admins/{admin_id}/cameras")
+def get_admin_camera_scope(
+    admin_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    admin_user = db.query(User).filter(User.id == admin_id, User.role == "admin").first()
+    if not admin_user:
+        raise HTTPException(status_code=404, detail="Admin user not found")
+    rows = db.query(AdminCameraAssignment).filter(AdminCameraAssignment.admin_id == admin_id).order_by(AdminCameraAssignment.camera_id).all()
+    return {"admin_id": admin_id, "camera_ids": [r.camera_id for r in rows]}
+
+
+@router.post("/admins/{admin_id}/cameras")
+def set_admin_camera_scope(
+    admin_id: int,
+    data: AdminCameraAllocationRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    admin_user = db.query(User).filter(User.id == admin_id, User.role == "admin").first()
+    if not admin_user:
+        raise HTTPException(status_code=404, detail="Admin user not found")
+
+    camera_ids = list(dict.fromkeys(data.camera_ids))
+    if camera_ids:
+        found = db.query(Camera.id).filter(Camera.id.in_(camera_ids)).all()
+        if len(found) != len(camera_ids):
+            raise HTTPException(status_code=404, detail="One or more cameras do not exist")
+
+    db.query(AdminCameraAssignment).filter(AdminCameraAssignment.admin_id == admin_id).delete()
+    for cid in camera_ids:
+        db.add(AdminCameraAssignment(admin_id=admin_id, camera_id=cid))
+    db.commit()
+    return {"message": "Admin camera scope updated", "admin_id": admin_id, "camera_ids": camera_ids}

@@ -6,9 +6,17 @@ import {
 import '../styles/parameter-management.css'
 
 const LIVE_SYNC_INTERVAL_MS = 3000
+const USER_SECTIONS = new Set(['overview', 'cameras', 'configuration'])
+
+function readUserSectionFromUrl() {
+  const seg = window.location.pathname.replace(/^\/+|\/+$/g, '')
+  if (seg === 'my-cameras') return 'cameras'
+  if (USER_SECTIONS.has(seg)) return seg
+  return 'overview'
+}
 
 function UserDashboard({ session, onLogout }) {
-  const [section, setSection] = useState('overview')
+  const [section, setSection] = useState(readUserSectionFromUrl)
   const [cameras, setCameras] = useState([])
   const [selectedCamera, setSelectedCamera] = useState(null)
   const [parameters, setParameters] = useState([])
@@ -19,10 +27,12 @@ function UserDashboard({ session, onLogout }) {
   const sectionRef = useRef(section)
   const selectedCameraRef = useRef(selectedCamera)
   const syncInFlightRef = useRef(false)
+  const cameraViewVersionRef = useRef(0)
   sectionRef.current = section
   selectedCameraRef.current = selectedCamera
 
   const clearRevokedCamera = useCallback((cameraName, noticeMessage) => {
+    cameraViewVersionRef.current += 1
     setSelectedCamera(null)
     setParameters([])
     if (sectionRef.current === 'configuration') {
@@ -62,12 +72,38 @@ function UserDashboard({ session, onLogout }) {
           return
         }
 
+        setSelectedCamera(stillAllocated)
+
         if (sectionRef.current === 'configuration') {
-          try {
-            const paramResult = await getAssignedCameraParameters(activeSelected.camera_id)
-            setParameters(paramResult.parameters || [])
+          if (stillAllocated.is_online === false) {
+            setParameters([])
             if (silent) setError('')
+            return
+          }
+          const viewVersion = cameraViewVersionRef.current
+          const targetCameraId = activeSelected.camera_id
+          try {
+            const paramResult = await getAssignedCameraParameters(targetCameraId)
+            if (
+              cameraViewVersionRef.current === viewVersion &&
+              sectionRef.current === 'configuration' &&
+              Number(selectedCameraRef.current?.camera_id) === Number(targetCameraId)
+            ) {
+              if (paramResult.is_online === false) {
+                setSelectedCamera((prev) => (prev ? { ...prev, is_online: false } : prev))
+                setParameters([])
+              } else {
+                setParameters(paramResult.parameters || [])
+              }
+              if (silent) setError('')
+            }
           } catch (paramErr) {
+            if (
+              cameraViewVersionRef.current !== viewVersion ||
+              Number(selectedCameraRef.current?.camera_id) !== Number(targetCameraId)
+            ) {
+              return
+            }
             if (paramErr.status === 403 || paramErr.status === 404) {
               clearRevokedCamera(activeSelected.camera_name, paramErr.message)
               const refreshed = await getMyCameras().catch(() => null)
@@ -105,11 +141,14 @@ function UserDashboard({ session, onLogout }) {
     const timerId = window.setInterval(triggerSilentSync, LIVE_SYNC_INTERVAL_MS)
     window.addEventListener('focus', triggerSilentSync)
     document.addEventListener('visibilitychange', triggerSilentSync)
+    const onPopState = () => setSection(readUserSectionFromUrl())
+    window.addEventListener('popstate', onPopState)
 
     return () => {
       window.clearInterval(timerId)
       window.removeEventListener('focus', triggerSilentSync)
       document.removeEventListener('visibilitychange', triggerSilentSync)
+      window.removeEventListener('popstate', onPopState)
     }
   }, [syncUserState])
 
@@ -118,6 +157,8 @@ function UserDashboard({ session, onLogout }) {
   )
 
   async function openCamera(camera) {
+    cameraViewVersionRef.current += 1
+    const viewVersion = cameraViewVersionRef.current
     setSelectedCamera(camera)
     setParameters([])
     setSection('configuration')
@@ -126,8 +167,16 @@ function UserDashboard({ session, onLogout }) {
 
     try {
       const result = await getAssignedCameraParameters(camera.camera_id)
-      setParameters(result.parameters || [])
+      if (cameraViewVersionRef.current !== viewVersion) return
+      if (result.is_online === false) {
+        setSelectedCamera((prev) => (prev ? { ...prev, is_online: false } : prev))
+        setParameters([])
+      } else {
+        setSelectedCamera((prev) => (prev ? { ...prev, is_online: true } : prev))
+        setParameters(result.parameters || [])
+      }
     } catch (err) {
+      if (cameraViewVersionRef.current !== viewVersion) return
       setParameters([])
       if (err.status === 403 || err.status === 404) {
         clearRevokedCamera(camera.camera_name, err.message)
@@ -136,18 +185,30 @@ function UserDashboard({ session, onLogout }) {
         setError(err.message || 'Unable to load camera parameters.')
       }
     } finally {
-      setParameterLoading(false)
+      if (cameraViewVersionRef.current === viewVersion) {
+        setParameterLoading(false)
+      }
     }
   }
 
   async function refreshSelectedCamera() {
     if (!selectedCamera) return
+    cameraViewVersionRef.current += 1
+    const viewVersion = cameraViewVersionRef.current
     setError('')
     setParameterLoading(true)
     try {
       const result = await getAssignedCameraParameters(selectedCamera.camera_id)
-      setParameters(result.parameters || [])
+      if (cameraViewVersionRef.current !== viewVersion) return
+      if (result.is_online === false) {
+        setSelectedCamera((prev) => (prev ? { ...prev, is_online: false } : prev))
+        setParameters([])
+      } else {
+        setSelectedCamera((prev) => (prev ? { ...prev, is_online: true } : prev))
+        setParameters(result.parameters || [])
+      }
     } catch (err) {
+      if (cameraViewVersionRef.current !== viewVersion) return
       setParameters([])
       if (err.status === 403 || err.status === 404) {
         clearRevokedCamera(selectedCamera.camera_name, err.message)
@@ -156,13 +217,20 @@ function UserDashboard({ session, onLogout }) {
         setError(err.message || 'Unable to refresh camera parameters.')
       }
     } finally {
-      setParameterLoading(false)
+      if (cameraViewVersionRef.current === viewVersion) {
+        setParameterLoading(false)
+      }
     }
   }
 
   function handleSelectSection(nextSection) {
     setError('')
+    const path = nextSection === 'cameras' ? '/my-cameras' : `/${nextSection}`
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path)
+    }
     if (nextSection === 'overview' || nextSection === 'cameras') {
+      cameraViewVersionRef.current += 1
       setSection(nextSection)
       void syncUserState({ silent: true })
     } else if (nextSection === 'configuration') {
@@ -171,6 +239,9 @@ function UserDashboard({ session, onLogout }) {
         void refreshSelectedCamera()
       } else {
         setSection('cameras')
+        if (window.location.pathname !== '/my-cameras') {
+          window.history.replaceState({}, '', '/my-cameras')
+        }
         void syncUserState({ silent: true })
       }
     }
@@ -358,6 +429,16 @@ function UserDashboard({ session, onLogout }) {
                           <strong>{camera.camera_name}</strong>
                           <small>Camera ID: {camera.camera_id}</small>
 
+                          <span
+                            className={
+                              camera.is_online === false
+                                ? 'cc-status-inactive'
+                                : 'cc-status-active'
+                            }
+                          >
+                            {camera.is_online === false ? 'Camera is offline' : 'Online'}
+                          </span>
+
                           <button
                             className="primary-action"
                             onClick={() => openCamera(camera)}
@@ -415,12 +496,24 @@ function UserDashboard({ session, onLogout }) {
                         </span>
 
                         {camera.status === 'allocated' && (
-                          <button
-                            className="primary-action"
-                            onClick={() => openCamera(camera)}
-                          >
-                            View parameters
-                          </button>
+                          <>
+                            <span
+                              className={
+                                camera.is_online === false
+                                  ? 'cc-status-inactive'
+                                  : 'cc-status-active'
+                              }
+                            >
+                              {camera.is_online === false ? 'Camera is offline' : 'Online'}
+                            </span>
+
+                            <button
+                              className="primary-action"
+                              onClick={() => openCamera(camera)}
+                            >
+                              View parameters
+                            </button>
+                          </>
                         )}
                       </article>
                     ))}
@@ -471,6 +564,10 @@ function UserDashboard({ session, onLogout }) {
                   ) : parameterLoading ? (
                     <div className="admin-loading">
                       Loading permitted parameters...
+                    </div>
+                  ) : selectedCamera.is_online === false ? (
+                    <div className="admin-alert error" role="status">
+                      Camera is offline. Parameters are unavailable while {selectedCamera.camera_name} is offline.
                     </div>
                   ) : parameters.length === 0 ? (
                     <p className="empty-message">

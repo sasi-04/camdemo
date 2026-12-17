@@ -5,6 +5,7 @@ import SuperAdminDashboard from './pages/SuperAdminDashboard'
 import UserDashboard from './pages/UserDashboard'
 
 function App() {
+  const [authNotice, setAuthNotice] = useState('')
   const [session, setSession] = useState(() => {
     const accessToken = sessionStorage.getItem('access_token')
     const role = sessionStorage.getItem('role')
@@ -25,8 +26,10 @@ function App() {
   })
 
   useEffect(() => {
-    const handleExpired = () => {
+    const handleExpired = (event) => {
       sessionStorage.clear()
+      window.history.replaceState({}, '', '/')
+      setAuthNotice(event?.detail?.reason || '')
       setSession(null)
     }
     window.addEventListener('auth-expired', handleExpired)
@@ -34,6 +37,7 @@ function App() {
   }, [])
 
   function handleLogin(result) {
+    setAuthNotice('')
     const nextSession = {
       access_token: result.access_token,
       refresh_token: result.refresh_token || '',
@@ -62,11 +66,13 @@ function App() {
       console.error('Logout request failed:', error)
     } finally {
       sessionStorage.clear()
+      window.history.replaceState({}, '', '/')
+      setAuthNotice('')
       setSession(null)
     }
   }
 
-  if (!session) return <AuthPage onLogin={handleLogin} />
+  if (!session) return <AuthPage onLogin={handleLogin} initialNotice={authNotice} />
 
   if (session.role === 'super_admin') {
     return <SuperAdminDashboard session={session} onLogout={handleLogout} />

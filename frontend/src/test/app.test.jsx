@@ -26,6 +26,33 @@ describe('Auth & apiService token refresh', () => {
     expect(screen.getByLabelText('Full Name')).toBeInTheDocument()
   })
 
+  it('switches automatically to the login page after successful registration', async () => {
+    mockFetchJson((url, opts) => {
+      if (url === '/api/v1/auth/register' && opts.method === 'POST') {
+        return jsonResponse({ message: 'User registered successfully' }, 201)
+      }
+      return jsonResponse({}, 200)
+    })
+
+    render(<App />)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Register' })[0])
+    expect(screen.getByRole('heading', { name: 'Create Account' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Full Name'), { target: { value: 'New User' } })
+    fireEvent.change(screen.getByLabelText('Phone Number'), { target: { value: '9876543210' } })
+    fireEvent.change(screen.getByLabelText('Age'), { target: { value: '24' } })
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'newuser01' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Pass@123' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Account' }))
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome Back' })).toBeInTheDocument())
+    expect(screen.getByText('User registered successfully')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Full Name')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Username')).toHaveValue('newuser01')
+    expect(screen.getByLabelText('Password')).toHaveValue('')
+  })
+
   it('automatically refreshes expired access token on 401 and retries request', async () => {
     sessionStorage.setItem('access_token', 'old-token')
     sessionStorage.setItem('refresh_token', 'refresh-1')
@@ -66,6 +93,55 @@ describe('Auth & apiService token refresh', () => {
     expect(expiredHandler).toHaveBeenCalledTimes(1)
     expect(sessionStorage.getItem('access_token')).toBeNull()
     window.removeEventListener('auth-expired', expiredHandler)
+  })
+
+  it('logs out and clears sessionStorage when backend returns 403 User account is deactivated', async () => {
+    sessionStorage.setItem('access_token', 'active-token')
+    sessionStorage.setItem('refresh_token', 'active-refresh')
+    sessionStorage.setItem('role', 'user')
+
+    mockFetchJson(() => jsonResponse({ detail: 'User account is deactivated' }, 403))
+
+    const expiredHandler = vi.fn()
+    window.addEventListener('auth-expired', expiredHandler)
+    await expect(apiService.getMyCameras()).rejects.toMatchObject({ status: 403 })
+    expect(expiredHandler).toHaveBeenCalledTimes(1)
+    expect(expiredHandler.mock.calls[0][0].detail?.reason).toMatch(/deactivated/i)
+    expect(sessionStorage.getItem('access_token')).toBeNull()
+    window.removeEventListener('auth-expired', expiredHandler)
+  })
+
+  it('automatically logs out a logged-in user when deactivated during live background poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    sessionStorage.setItem('access_token', 'user-token')
+    sessionStorage.setItem('refresh_token', 'user-refresh')
+    sessionStorage.setItem('username', 'user01')
+    sessionStorage.setItem('user_id', '2')
+    sessionStorage.setItem('role', 'user')
+
+    let deactivated = false
+    mockFetchJson((url) => {
+      if (deactivated) {
+        return jsonResponse({ detail: 'User account is deactivated' }, 403)
+      }
+      if (url === '/api/v1/camera/my-cameras') {
+        return jsonResponse({ cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated' }] }, 200)
+      }
+      return jsonResponse({}, 200)
+    })
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
+
+    // Simulate Super Admin deactivating this account while user is logged in
+    deactivated = true
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100)
+    })
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome Back' })).toBeInTheDocument())
+    expect(screen.getByText(/Your account has been deactivated/i)).toBeInTheDocument()
+    expect(sessionStorage.getItem('access_token')).toBeNull()
   })
 })
 
@@ -178,6 +254,39 @@ describe('UserDashboard read-only & dynamic live sync', () => {
     await waitFor(() => expect(screen.queryByText('Auto Exposure')).not.toBeInTheDocument())
     expect(screen.queryByText('CAM 5')).not.toBeInTheDocument()
     expect(screen.getByText(/blocked or unassigned/i)).toBeInTheDocument()
+  })
+
+  it('shows Camera is offline to users when camera goes offline and restores parameters when back online', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let online = false
+
+    vi.spyOn(apiService, 'getMyCameras').mockImplementation(async () => ({
+      cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', is_online: online }],
+    }))
+    vi.spyOn(apiService, 'getAssignedCameraParameters').mockImplementation(async () => ({
+      camera_id: 5,
+      is_online: online,
+      parameters: online
+        ? [{ parameter_id: 7, name: 'Auto Exposure', key: 'auto_exposure', data_type: 'boolean', value: true }]
+        : [],
+    }))
+
+    render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
+    await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
+    expect(screen.getByText('Camera is offline')).toBeInTheDocument()
+
+    // Open camera while offline -> displays offline banner & hides parameters
+    fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
+    await waitFor(() => expect(screen.getByText(/Camera is offline\. Parameters are unavailable/i)).toBeInTheDocument())
+    expect(screen.queryByText('Auto Exposure')).not.toBeInTheDocument()
+
+    // Bring camera back online -> live sync automatically restores parameter display
+    online = true
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100)
+    })
+    await waitFor(() => expect(screen.getByText('Auto Exposure')).toBeInTheDocument())
+    expect(screen.queryByText(/Camera is offline/i)).not.toBeInTheDocument()
   })
 })
 
@@ -346,6 +455,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     // Admin restrictions
     expect(screen.queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Camera Management' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'User Management' })).not.toBeInTheDocument()
 
     // Open Camera Configuration -> initially View only
     fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
@@ -495,5 +605,249 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
     await waitFor(() => expect(screen.queryByText('Motion Detection')).not.toBeInTheDocument())
     expect(screen.getByText(/Camera is inactive/i)).toBeInTheDocument()
+  })
+
+  it('renders a range slider for slider control_type and saves updated value', async () => {
+    mockBaseManagementApis()
+    vi.spyOn(apiService, 'getAssignedCameraParameters').mockResolvedValue({
+      camera_id: 1,
+      parameters: [
+        {
+          parameter_id: 15,
+          name: 'Brightness',
+          key: 'brightness',
+          data_type: 'integer',
+          control_type: 'slider',
+          validation_rules: { min: 0, max: 100 },
+          value: 55,
+          can_edit: true,
+        },
+      ],
+    })
+    const saveValSpy = vi.spyOn(apiService, 'updateAssignedCameraParameter').mockResolvedValue({
+      message: 'Camera parameter value updated successfully',
+      new_value: 80,
+    })
+
+    render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
+    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } })
+    await waitFor(() => expect(screen.getByText('Brightness')).toBeInTheDocument())
+
+    const slider = screen.getByRole('slider', { name: 'Brightness' })
+    fireEvent.change(slider, { target: { value: '80' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(saveValSpy).toHaveBeenCalledWith('1', 15, 80))
+    expect(screen.getByText('✓ Saved')).toBeInTheDocument()
+  })
+
+  it('does not let an in-flight background poll overwrite newly saved user permissions', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let currentPerms = [
+      { id: 1, user_id: 2, camera_id: 5, parameter_id: 1, access_level: 'none' },
+      { id: 2, user_id: 2, camera_id: 5, parameter_id: 2, access_level: 'view' },
+    ]
+    let resolveStalePoll = null
+    let pollCount = 0
+
+    mockBaseManagementApis()
+    vi.spyOn(apiService, 'getCameraPermissions').mockImplementation(() => {
+      pollCount += 1
+      // First two calls: initial load + camera select -> return initial permissions.
+      // Third call: background poll that resolves late with stale permissions!
+      if (pollCount === 3) {
+        return new Promise((resolve) => {
+          resolveStalePoll = () => resolve({
+            permissions: [
+              { id: 1, user_id: 2, camera_id: 5, parameter_id: 1, access_level: 'none' },
+              { id: 2, user_id: 2, camera_id: 5, parameter_id: 2, access_level: 'view' },
+            ],
+          })
+        })
+      }
+      return Promise.resolve({ permissions: currentPerms })
+    })
+    vi.spyOn(apiService, 'getUserCameraAssignments').mockResolvedValue({
+      assignments: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', is_active: true }],
+    })
+    vi.spyOn(apiService, 'getCameraParameterAssignments').mockResolvedValue({
+      parameter_ids: [1, 2],
+      parameters: [
+        { parameter_id: 1, name: 'Motion Detection', key: 'motion_detection', type_name: 'Boolean' },
+        { parameter_id: 2, name: 'Sensitivity', key: 'sensitivity', type_name: 'Integer' },
+      ],
+    })
+    vi.spyOn(apiService, 'saveBulkCameraPermissions').mockImplementation(async (_u, _c, items) => {
+      currentPerms = items.map((item, idx) => ({ id: idx + 1, user_id: 2, camera_id: 5, ...item }))
+      return { message: 'Saved 2 user parameter permission(s) successfully', updated_count: 2 }
+    })
+
+    render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
+    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'User Parameter Permissions' }))
+    fireEvent.change(screen.getByLabelText(/1\. Select user/i), { target: { value: '2' } })
+    await waitFor(() => expect(screen.getByLabelText(/2\. Select one of this user/i)).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText(/2\. Select one of this user/i), { target: { value: '5' } })
+    await waitFor(() => expect(screen.getByText('Motion Detection')).toBeInTheDocument())
+
+    // Flip Motion Detection -> View only, Sensitivity -> No access
+    const viewButtons = screen.getAllByRole('button', { name: 'View only' })
+    const noAccessButtons = screen.getAllByRole('button', { name: 'No access' })
+    fireEvent.click(viewButtons[0])
+    fireEvent.click(noAccessButtons[1])
+
+    // Trigger an in-flight background poll before saving
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100)
+    })
+    expect(resolveStalePoll).not.toBeNull()
+
+    // Save permissions while the stale poll is still in flight
+    fireEvent.click(screen.getByRole('button', { name: /Save permissions for 2 selected/i }))
+    await waitFor(() => expect(screen.getAllByText(/Saved 2 user parameter permission\(s\) successfully/i).length).toBeGreaterThanOrEqual(1))
+
+    // Resolve the stale in-flight poll -> UI must retain the newly saved state!
+    await act(async () => {
+      resolveStalePoll()
+    })
+    expect(viewButtons[0]).toHaveAttribute('aria-pressed', 'true')
+    expect(noAccessButtons[1]).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('does not let an in-flight background poll overwrite newly saved configuration value', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let savedVal = 50
+    let resolveStaleCfg = null
+    let cfgCalls = 0
+
+    mockBaseManagementApis()
+    vi.spyOn(apiService, 'getAssignedCameraParameters').mockImplementation(() => {
+      cfgCalls += 1
+      if (cfgCalls === 2) {
+        return new Promise((resolve) => {
+          resolveStaleCfg = () => resolve({
+            camera_id: 1,
+            parameters: [
+              { parameter_id: 2, name: 'Sensitivity', key: 'sensitivity', data_type: 'integer', value: 50, can_edit: true },
+            ],
+          })
+        })
+      }
+      return Promise.resolve({
+        camera_id: 1,
+        parameters: [
+          { parameter_id: 2, name: 'Sensitivity', key: 'sensitivity', data_type: 'integer', value: savedVal, can_edit: true },
+        ],
+      })
+    })
+    vi.spyOn(apiService, 'updateAssignedCameraParameter').mockImplementation(async (_c, _p, val) => {
+      savedVal = val
+      return { message: 'Updated', new_value: val }
+    })
+
+    render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
+    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } })
+    await waitFor(() => expect(screen.getByRole('spinbutton')).toHaveValue(50))
+
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '88' } })
+
+    // Trigger background poll while value is edited
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100)
+    })
+    expect(resolveStaleCfg).not.toBeNull()
+
+    // Save 88 while stale poll is still in flight
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.getByText('✓ Saved')).toBeInTheDocument())
+
+    await act(async () => {
+      resolveStaleCfg()
+    })
+    expect(screen.getByRole('spinbutton')).toHaveValue(88)
+  })
+
+  it('preserves nested URL section across refresh', async () => {
+    mockBaseManagementApis()
+    window.history.replaceState({}, '', '/parameter-library')
+
+    render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
+    await waitFor(() => expect(screen.getByText('Parameter Library', { selector: 'h2' })).toBeInTheDocument())
+    expect(window.location.pathname).toBe('/parameter-library')
+
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('keeps ticked No access and View only rows stable while removing unticked parameters on save', async () => {
+    let currentPerms = [
+      { id: 1, user_id: 2, camera_id: 5, parameter_id: 1, access_level: 'view' },
+      { id: 2, user_id: 2, camera_id: 5, parameter_id: 2, access_level: 'none' },
+    ]
+    mockBaseManagementApis()
+    vi.spyOn(apiService, 'getCameraPermissions').mockImplementation(async () => ({ permissions: currentPerms }))
+    vi.spyOn(apiService, 'getUserCameraAssignments').mockResolvedValue({
+      assignments: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', is_active: true }],
+    })
+    vi.spyOn(apiService, 'getCameraParameterAssignments').mockResolvedValue({
+      parameter_ids: [1, 2],
+      parameters: [
+        { parameter_id: 1, name: 'Motion Detection', key: 'motion_detection', type_name: 'Boolean' },
+        { parameter_id: 2, name: 'Sensitivity', key: 'sensitivity', type_name: 'Integer' },
+      ],
+    })
+    const saveSpy = vi.spyOn(apiService, 'saveBulkCameraPermissions').mockImplementation(async (userId, cameraId, permissions) => {
+      currentPerms = permissions.map((item, idx) => ({ id: idx + 1, user_id: userId, camera_id: cameraId, ...item }))
+      return { message: `Saved ${permissions.length} user parameter permission(s) successfully` }
+    })
+
+    render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
+    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'User Parameter Permissions' }))
+    fireEvent.change(screen.getByLabelText(/1\. Select user/i), { target: { value: '2' } })
+    await waitFor(() => expect(screen.getByLabelText(/2\. Select one of this user/i)).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText(/2\. Select one of this user/i), { target: { value: '5' } })
+    await waitFor(() => expect(screen.getByText('Motion Detection')).toBeInTheDocument())
+
+    // Both View only (param 1) and No access (param 2) stay ticked initially
+    const checkboxes = screen.getAllByRole('checkbox')
+    expect(checkboxes[0]).toBeChecked()
+    expect(checkboxes[1]).toBeChecked()
+
+    // Untick Motion Detection (previously View only) and save -> param 2 (No access) stays ticked, param 1 is cleared
+    fireEvent.click(checkboxes[0])
+    expect(checkboxes[0]).not.toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: /Save permissions for 1 selected/i }))
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(2, 5, [
+        { parameter_id: 2, access_level: 'none' },
+      ])
+    })
+
+    await waitFor(() => expect(screen.getByText(/Current: No access \(default\)/i)).toBeInTheDocument())
+    let refreshedCheckboxes = screen.getAllByRole('checkbox')
+    expect(refreshedCheckboxes[0]).not.toBeChecked()
+    expect(refreshedCheckboxes[1]).toBeChecked()
+    expect(screen.getByText(/Current: No access$/i)).toBeInTheDocument()
+
+    // Untick remaining Sensitivity (0 selected) and save -> clears all to No access (default)
+    fireEvent.click(refreshedCheckboxes[1])
+    expect(refreshedCheckboxes[1]).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: /Save permissions \(set all to No access\)/i }))
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenLastCalledWith(2, 5, [])
+    })
+    await waitFor(() => expect(screen.getAllByText(/Current: No access \(default\)/i)).toHaveLength(2))
+    refreshedCheckboxes = screen.getAllByRole('checkbox')
+    expect(refreshedCheckboxes[0]).not.toBeChecked()
+    expect(refreshedCheckboxes[1]).not.toBeChecked()
   })
 })

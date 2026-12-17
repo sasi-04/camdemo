@@ -38,9 +38,20 @@ def _row_dict(row: Any) -> dict[str, Any]:
     return dict(row._mapping)
 
 
+def _check_admin_camera_scope(db: Session, current_user: Any, camera_id: int) -> None:
+    if getattr(current_user, "role", "") != "admin":
+        return
+    scoped = db.execute(
+        text("SELECT camera_id FROM admin_camera_assignments WHERE admin_id = :admin_id"),
+        {"admin_id": getattr(current_user, "id", None)},
+    ).scalars().all()
+    if scoped and int(camera_id) not in {int(cid) for cid in scoped}:
+        raise HTTPException(status_code=403, detail="Camera is outside your assigned Admin scope")
+
+
 def _check_camera(db: Session, camera_id: int) -> dict[str, Any]:
     camera = db.execute(
-        text("SELECT id, camera_name, is_active FROM cameras WHERE id = :camera_id"),
+        text("SELECT id, camera_name, is_active, COALESCE(is_online, TRUE) AS is_online FROM cameras WHERE id = :camera_id"),
         {"camera_id": camera_id},
     ).mappings().first()
     if not camera:
@@ -122,6 +133,8 @@ def _check_configuration_access(
     if role != "admin":
         raise HTTPException(status_code=403, detail="Your account role cannot access camera parameters")
 
+    _check_admin_camera_scope(db, current_user, camera_id)
+
     if not editing:
         return
 
@@ -196,6 +209,8 @@ def get_camera_parameter_assignments(
 ):
     ensure_assignment_table(db)
     camera = _check_camera(db, camera_id)
+    _check_admin_camera_scope(db, current_user, camera_id)
+
     rows = db.execute(
         text(
             """
@@ -229,7 +244,9 @@ def update_camera_parameter_assignments(
     current_user: Any = Depends(get_current_admin),
 ):
     ensure_assignment_table(db)
-    _check_camera(db, camera_id)
+    camera_info = _check_camera(db, camera_id)
+    is_online = bool(camera_info.get("is_online", True))
+    _check_admin_camera_scope(db, current_user, camera_id)
 
     parameter_ids = sorted(set(payload.parameter_ids))
     if any(parameter_id <= 0 for parameter_id in parameter_ids):
@@ -307,7 +324,8 @@ def get_assigned_camera_parameters(
     current_user: Any = Depends(get_current_user),
 ):
     ensure_assignment_table(db)
-    _check_camera(db, camera_id)
+    camera_info = _check_camera(db, camera_id)
+    is_online = bool(camera_info.get("is_online", True))
 
     role = getattr(current_user, "role", "")
     user_id = getattr(current_user, "id", None)
@@ -327,8 +345,13 @@ def get_assigned_camera_parameters(
         ).first()
         if not allocation:
             raise HTTPException(status_code=403, detail="Camera is not allocated to this user")
+    elif role == "admin":
+        _check_admin_camera_scope(db, current_user, camera_id)
     elif role not in ("super_admin", "admin"):
         raise HTTPException(status_code=403, detail="Your account role cannot access camera parameters")
+
+    if role == "user" and not is_online:
+        return {"camera_id": camera_id, "is_online": False, "total": 0, "parameters": []}
 
     rows = db.execute(
         text(
@@ -400,7 +423,7 @@ def get_assigned_camera_parameters(
         parameter["can_edit"] = can_edit
         result.append(parameter)
 
-    return {"camera_id": camera_id, "total": len(result), "parameters": result}
+    return {"camera_id": camera_id, "is_online": is_online, "total": len(result), "parameters": result}
 
 
 @router.put("/configuration/cameras/{camera_id}/parameters/{parameter_id}")
@@ -413,7 +436,8 @@ def update_assigned_camera_parameter(
     current_user: Any = Depends(get_current_user),
 ):
     ensure_assignment_table(db)
-    _check_camera(db, camera_id)
+    camera_info = _check_camera(db, camera_id)
+    is_online = bool(camera_info.get("is_online", True))
 
     parameter_row = db.execute(
         text(
@@ -690,6 +714,7 @@ def get_admin_role_policies(
     """Legacy route retained for compatibility; only Super Admin may read policies."""
     if getattr(current_user, "role", "") != "super_admin":
         raise HTTPException(status_code=403, detail="Only Super Admin can manage Admin role access policies")
+
     rows = db.execute(
         text(
             """
@@ -815,9 +840,15 @@ def update_admin_camera_permissions_bulk(
         camera_id=payload.camera_id,
         items=payload.permissions,
         granted_by=getattr(current_user, "id", None),
+        replace_all=payload.replace_all,
+    )
+    msg = (
+        "All user parameter permissions cleared (set to No access)"
+        if len(saved) == 0 and payload.replace_all
+        else f"Saved {len(saved)} user parameter permission(s) successfully"
     )
     return {
-        "message": f"Saved {len(saved)} user parameter permission(s) successfully",
+        "message": msg,
         "updated_count": len(saved),
         "user_id": payload.user_id,
         "camera_id": payload.camera_id,

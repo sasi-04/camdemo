@@ -394,6 +394,38 @@ def test_user_five_parameter_permissions_and_readonly_dashboard(client):
     user_params_after = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(us["access_token"])).json()
     assert [p["parameter_id"] for p in user_params_after["parameters"]] == [1, 2, 3, 4]
 
+    # replace_all=True keeps ticked 'view'/'none' rows and deletes unticked parameters
+    sync_save = client.put(
+        "/api/v1/super-admin/camera-permissions/bulk",
+        headers=_headers(sa["access_token"]),
+        json={
+            "user_id": 3,
+            "camera_id": 1,
+            "replace_all": True,
+            "permissions": [
+                {"parameter_id": 1, "access_level": "view"},
+                {"parameter_id": 6, "access_level": "none"},
+            ],
+        },
+    )
+    assert sync_save.status_code == 200
+    assert sync_save.json()["updated_count"] == 2
+    perms_after_sync = client.get("/api/v1/super-admin/camera-permissions", headers=_headers(sa["access_token"])).json()["permissions"]
+    cam1_perms = [p for p in perms_after_sync if p["user_id"] == 3 and p["camera_id"] == 1]
+    assert {(p["parameter_id"], p["access_level"]) for p in cam1_perms} == {(1, "view"), (6, "none")}
+    user_params_synced = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(us["access_token"])).json()
+    assert [p["parameter_id"] for p in user_params_synced["parameters"]] == [1]
+
+    # replace_all=True with empty list clears all rows for this user and camera
+    clear_save = client.put(
+        "/api/v1/super-admin/camera-permissions/bulk",
+        headers=_headers(sa["access_token"]),
+        json={"user_id": 3, "camera_id": 1, "replace_all": True, "permissions": []},
+    )
+    assert clear_save.status_code == 200
+    user_params_cleared = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(us["access_token"])).json()
+    assert user_params_cleared["parameters"] == []
+
 
 def test_mqtt_message_processing_and_lifecycle(db_session):
     # Valid message for seeded user sasi_test ("Sasi Kumar")
@@ -555,3 +587,41 @@ def test_super_admin_create_and_toggle_camera(client):
 
     all_cams = client.get("/api/v1/admin/cameras", headers=_headers(sa["access_token"])).json()["cameras"]
     assert any(c["id"] == cam_id and c["camera_name"] == "CAM 5" and c["is_active"] is True for c in all_cams)
+
+
+def test_camera_offline_status_exposed_to_user(client):
+    sa = _login(client, "superadmin_test", "Super@123")
+    us = _login(client, "sasi_test", "User@123")
+
+    # Allocate CAM 1, assign parameter 1, and grant view access
+    assert client.post("/api/v1/admin/users/3/cameras", headers=_headers(sa["access_token"]), json={"camera_ids": [1]}).status_code == 200
+    assert client.put("/api/v1/admin/cameras/1/parameter-assignments", headers=_headers(sa["access_token"]), json={"parameter_ids": [1]}).status_code == 200
+    assert client.put(
+        "/api/v1/super-admin/camera-permissions/bulk",
+        headers=_headers(sa["access_token"]),
+        json={"user_id": 3, "camera_id": 1, "permissions": [{"parameter_id": 1, "access_level": "view"}]},
+    ).status_code == 200
+
+    # Set CAM 1 offline
+    assert client.patch(
+        "/api/v1/super-admin/cameras/1/status",
+        headers=_headers(sa["access_token"]),
+        json={"is_online": False},
+    ).status_code == 200
+
+    my_cams = client.get("/api/v1/camera/my-cameras", headers=_headers(us["access_token"])).json()["cameras"]
+    assert my_cams == [{"assignment_id": my_cams[0]["assignment_id"], "camera_id": 1, "camera_name": "CAM 1", "status": "allocated", "is_online": False}]
+
+    user_params = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(us["access_token"])).json()
+    assert user_params["is_online"] is False
+    assert user_params["parameters"] == []
+
+    # Bring CAM 1 back online
+    assert client.patch(
+        "/api/v1/super-admin/cameras/1/status",
+        headers=_headers(sa["access_token"]),
+        json={"is_online": True},
+    ).status_code == 200
+    user_params_online = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(us["access_token"])).json()
+    assert user_params_online["is_online"] is True
+    assert [p["parameter_id"] for p in user_params_online["parameters"]] == [1]

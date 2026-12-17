@@ -104,6 +104,12 @@ def login(
             detail="Invalid username or password"
         )
 
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(
+            status_code=403,
+            detail="User account is deactivated"
+        )
+
     access_token = create_access_token(user.id)
     refresh_token = create_refresh_token(user.id)
 
@@ -230,6 +236,12 @@ def refresh(
         raise HTTPException(
             status_code=401,
             detail="User not found."
+        )
+
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(
+            status_code=403,
+            detail="User account is deactivated."
         )
 
     # Revoke old refresh token

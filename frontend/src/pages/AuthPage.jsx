@@ -1,10 +1,10 @@
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import FormInput from '../components/FormInput'
 import AuthMessage from '../components/AuthMessage'
 import { loginUser, registerUser } from '../services/authService'
 
-function AuthPage({ onLogin }) {
+function AuthPage({ onLogin, initialNotice = '' }) {
   const [mode, setMode] = useState('login')
 
   const [formData, setFormData] = useState({
@@ -15,9 +15,16 @@ function AuthPage({ onLogin }) {
     age: '',
   })
 
-  const [message, setMessage] = useState('')
-  const [messageType, setMessageType] = useState('success')
+  const [message, setMessage] = useState(initialNotice)
+  const [messageType, setMessageType] = useState(initialNotice ? 'error' : 'success')
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (initialNotice) {
+      setMessage(initialNotice)
+      setMessageType('error')
+    }
+  }, [initialNotice])
 
   const isRegister = mode === 'register'
 
@@ -54,15 +61,24 @@ function AuthPage({ onLogin }) {
 
     try {
       if (isRegister) {
+        const registeredUsername = formData.username.trim()
         const result = await registerUser({
-          username: formData.username.trim(),
+          username: registeredUsername,
           password: formData.password,
           full_name: formData.full_name.trim(),
           phone_number: formData.phone_number.trim(),
           age: Number(formData.age),
         })
 
-        setMessage(result.message || 'Registration successful')
+        setMode('login')
+        setFormData({
+          username: registeredUsername,
+          password: '',
+          full_name: '',
+          phone_number: '',
+          age: '',
+        })
+        setMessage(result.message || 'Registration successful. Please sign in.')
         setMessageType('success')
       } else {
         const result = await loginUser({

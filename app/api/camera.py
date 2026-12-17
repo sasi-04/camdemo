@@ -39,6 +39,7 @@ def get_my_cameras(
                 "camera_id": camera.id,
                 "camera_name": camera.camera_name,
                 "status": assignment.status,
+                "is_online": getattr(camera, "is_online", True) is not False,
             }
         )
 

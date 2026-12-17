@@ -2,6 +2,7 @@
 import logging
 
 from fastapi import FastAPI, Depends
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 
@@ -19,6 +20,7 @@ from app.models.refresh_token import RefreshToken
 from app.models.passenger_validation import PassengerValidation
 from app.models.camera import Camera
 from app.models.camera_assignment import CameraAssignment
+from app.models.admin_camera_assignment import AdminCameraAssignment
 
 # New parameter management models
 from app.models.parameter_type import ParameterType
@@ -29,6 +31,7 @@ from app.models.parameter_access_policy import ParameterAccessPolicy
 from app.models.camera_parameter_permission import CameraParameterPermission
 from app.models.configuration_log import ConfigurationLog
 
+from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.core.rate_limiter import limiter
 from app.services.mqtt_client import start_mqtt, stop_mqtt
@@ -39,8 +42,22 @@ setup_logging()
 logger = logging.getLogger(__name__)
 
 
+def ensure_schema_columns() -> None:
+    """Safely ensure new optional columns exist on pre-existing databases."""
+    statements = [
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS ip_address VARCHAR(45)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS stream_url VARCHAR(255)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS is_online BOOLEAN NOT NULL DEFAULT TRUE",
+    ]
+    with engine.begin() as conn:
+        for stmt in statements:
+            conn.execute(text(stmt))
+
+
 # Register all database models and create missing tables
 Base.metadata.create_all(bind=engine)
+ensure_schema_columns()
 
 
 # Create FastAPI application
@@ -48,6 +65,15 @@ app = FastAPI(
     title="Login API + Passenger Validation + Camera Parameters",
     description="FastAPI + PostgreSQL + JWT + MQTT Passenger Validation + Dynamic Camera Parameter Management",
     version="3.0.0"
+)
+
+allowed_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 

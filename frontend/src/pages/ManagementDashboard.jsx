@@ -4,8 +4,10 @@ import {
   changeCameraAssignmentStatus,
   createCamera,
   createCameraParameter,
+  createManagedUser,
   deleteCameraParameter,
   getAdminCameras,
+  getAdminCameraScope,
   getAdminParameterCatalog,
   getAdminParameterLibrary,
   getAdminParameterTypes,
@@ -20,10 +22,15 @@ import {
   saveCameraParameterAssignments,
   saveBulkCameraPermissions,
   saveBulkAdminCameraPermissions,
+  setAdminCameraScope,
+  setCameraOnlineStatus,
+  setManagedUserActive,
   syncAdminEditPolicies,
   updateAssignedCameraParameter,
+  updateCamera,
   updateCameraParameterDefinition,
   updateAdminParameterDefinition,
+  updateManagedUser,
   setCameraActive,
   setCameraParameterActive,
   setAdminParameterActive,
@@ -35,6 +42,7 @@ const LIVE_SYNC_INTERVAL_MS = 3000
 
 const NAV_SHARED = [
   ['overview', 'Overview'],
+  ['users', 'User Management'],
   ['cameras', 'Camera Management'],
   ['users-cameras', 'User & Camera Allocation'],
   ['parameter-allocation', 'Camera Parameter Allocation'],
@@ -43,6 +51,13 @@ const NAV_SHARED = [
   ['access-policies', 'Role Access Policies'],
   ['user-permissions', 'User Parameter Permissions'],
 ]
+
+const VALID_SECTIONS = new Set(NAV_SHARED.map(([id]) => id))
+
+function readSectionFromUrl() {
+  const seg = window.location.pathname.replace(/^\/+|\/+$/g, '')
+  return VALID_SECTIONS.has(seg) ? seg : 'overview'
+}
 
 function defaultValueForDataType(dataType) {
   if (dataType === 'boolean') return 'true'
@@ -75,7 +90,7 @@ function valueForInput(parameter) {
 }
 
 function ManagementDashboard({ session, onLogout, superAdmin = false }) {
-  const [section, setSection] = useState('overview')
+  const [section, setSection] = useState(readSectionFromUrl)
   const [users, setUsers] = useState([])
   const [cameras, setCameras] = useState([])
   const [catalog, setCatalog] = useState([])
@@ -122,12 +137,30 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   const [isParameterFormOpen, setIsParameterFormOpen] = useState(false)
   const [isCameraFormOpen, setIsCameraFormOpen] = useState(false)
   const [newCameraName, setNewCameraName] = useState('')
+  const [newCameraIp, setNewCameraIp] = useState('')
+  const [newCameraStreamUrl, setNewCameraStreamUrl] = useState('')
   const [newCameraActive, setNewCameraActive] = useState(true)
+  const [editingCameraId, setEditingCameraId] = useState(null)
+  const [editCameraForm, setEditCameraForm] = useState({ camera_name: '', ip_address: '', stream_url: '' })
+
+  const [newUserForm, setNewUserForm] = useState({
+    username: '', password: '', full_name: '', phone_number: '', age: '25', role: 'user',
+  })
+  const [editingUserId, setEditingUserId] = useState(null)
+  const [editUserForm, setEditUserForm] = useState({ full_name: '', phone_number: '', age: '', password: '' })
+  const [scopeAdminId, setScopeAdminId] = useState('')
+  const [scopeCameraIds, setScopeCameraIds] = useState([])
 
   const syncInFlightRef = useRef(false)
   const policyDirtyRef = useRef(false)
   const paramAllocDirtyRef = useRef(false)
   const permDirtyRef = useRef(false)
+  const permVersionRef = useRef(0)
+  const userAllocVersionRef = useRef(0)
+  const policyVersionRef = useRef(0)
+  const paramAllocVersionRef = useRef(0)
+  const configVersionRef = useRef(0)
+  const libraryVersionRef = useRef(0)
   const dirtyConfigIdsRef = useRef(new Set())
 
   const selectedUserRef = useRef(selectedUser)
@@ -144,7 +177,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   const navItems = superAdmin
     ? NAV_SHARED
-    : NAV_SHARED.filter(([id]) => id !== 'access-policies' && id !== 'cameras')
+    : NAV_SHARED.filter(([id]) => id !== 'access-policies' && id !== 'cameras' && id !== 'users')
   const normalUsers = useMemo(
     () => users.filter((user) => user.role === 'user'),
     [users]
@@ -172,9 +205,33 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     setPermissionSavedMessage('')
   }
 
+  function syncPermissionSelection(cameraParameters, permissionRows, userId, cameraId) {
+    const paramIdSet = new Set(cameraParameters.map((item) => String(item.parameter_id ?? item.id)))
+    const current = permissionRows.filter((item) =>
+      String(item.user_id) === String(userId) &&
+      String(item.camera_id) === String(cameraId) &&
+      paramIdSet.has(String(item.parameter_id))
+    )
+    const existingLevels = {}
+    cameraParameters.forEach((param) => {
+      const pid = String(param.parameter_id ?? param.id)
+      const match = current.find((item) => String(item.parameter_id) === pid)
+      // Default access for unassigned parameters is 'none' (No access).
+      existingLevels[pid] = match ? (match.access_level === 'none' ? 'none' : 'view') : 'none'
+    })
+    setPermissionAccessLevels(existingLevels)
+    setSelectedPermissionParameterIds(current.map((item) => String(item.parameter_id)))
+  }
+
   const loadDashboard = useCallback(async ({ silent = false } = {}) => {
     if (syncInFlightRef.current && silent) return
     syncInFlightRef.current = true
+    const startPermVersion = permVersionRef.current
+    const startUserAllocVersion = userAllocVersionRef.current
+    const startPolicyVersion = policyVersionRef.current
+    const startParamAllocVersion = paramAllocVersionRef.current
+    const startConfigVersion = configVersionRef.current
+    const startLibraryVersion = libraryVersionRef.current
     if (!silent) {
       setLoading(true)
       setError('')
@@ -198,18 +255,23 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
       setUsers(nextUsers)
       setCameras(nextCameras)
-      setCatalog(nextCatalog.filter((item) => item.is_active !== false))
-      setDefinitions(nextDefinitions)
+      if (libraryVersionRef.current === startLibraryVersion) {
+        setCatalog(nextCatalog.filter((item) => item.is_active !== false))
+        setDefinitions(nextDefinitions)
+      }
       setParameterTypes(listFrom(typesResult, 'types', ['parameter_types']))
-      setPolicies(nextPolicies)
-      setPermissions(nextPermissions)
-
-      if (!policyDirtyRef.current) {
-        setSelectedPolicyParameterIds(
-          nextPolicies
-            .filter((item) => item.role === 'admin' && item.can_edit)
-            .map((item) => Number(item.parameter_id))
-        )
+      if (policyVersionRef.current === startPolicyVersion) {
+        setPolicies(nextPolicies)
+        if (!policyDirtyRef.current) {
+          setSelectedPolicyParameterIds(
+            nextPolicies
+              .filter((item) => item.role === 'admin' && item.can_edit)
+              .map((item) => Number(item.parameter_id))
+          )
+        }
+      }
+      if (permVersionRef.current === startPermVersion) {
+        setPermissions(nextPermissions)
       }
 
       if (
@@ -227,42 +289,60 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         const curUser = selectedUserRef.current
         if (curUser) {
           const userAssignRes = await getUserCameraAssignments(curUser).catch(() => null)
-          if (userAssignRes) {
+          if (
+            userAssignRes &&
+            userAllocVersionRef.current === startUserAllocVersion &&
+            String(selectedUserRef.current) === String(curUser)
+          ) {
             setAssignments(userAssignRes.assignments || userAssignRes.cameras || [])
           }
         }
 
         const curParamCam = parameterCameraIdRef.current
-        if (curParamCam) {
+        if (curParamCam && paramAllocVersionRef.current === startParamAllocVersion) {
           if (!activeIds.has(String(curParamCam))) {
             setParameterCameraId('')
             setAssignedParameterIds([])
             paramAllocDirtyRef.current = false
           } else if (!paramAllocDirtyRef.current) {
             const camParamRes = await getCameraParameterAssignments(curParamCam).catch(() => null)
-            if (camParamRes) {
+            if (
+              camParamRes &&
+              paramAllocVersionRef.current === startParamAllocVersion &&
+              String(parameterCameraIdRef.current) === String(curParamCam) &&
+              !paramAllocDirtyRef.current
+            ) {
               setAssignedParameterIds(camParamRes.parameter_ids || [])
             }
           }
         }
 
         const curConfigCam = configurationCameraIdRef.current
-        if (curConfigCam) {
+        if (curConfigCam && configVersionRef.current === startConfigVersion) {
           try {
             const cfgRes = await getAssignedCameraParameters(curConfigCam)
-            const freshParams = cfgRes.parameters || []
-            setConfigurationParameters((prev) => {
-              const prevById = new Map(prev.map((item) => [Number(item.parameter_id), item]))
-              return freshParams.map((item) => {
-                const pid = Number(item.parameter_id)
-                if (dirtyConfigIdsRef.current.has(pid) && item.can_edit !== false && prevById.has(pid)) {
-                  return { ...item, value: prevById.get(pid).value }
-                }
-                return item
+            if (
+              configVersionRef.current === startConfigVersion &&
+              String(configurationCameraIdRef.current) === String(curConfigCam)
+            ) {
+              const freshParams = cfgRes.parameters || []
+              setConfigurationParameters((prev) => {
+                const prevById = new Map(prev.map((item) => [Number(item.parameter_id), item]))
+                return freshParams.map((item) => {
+                  const pid = Number(item.parameter_id)
+                  if (dirtyConfigIdsRef.current.has(pid) && item.can_edit !== false && prevById.has(pid)) {
+                    return { ...item, value: prevById.get(pid).value }
+                  }
+                  return item
+                })
               })
-            })
+            }
           } catch (cfgErr) {
-            if (cfgErr.status === 403 || cfgErr.status === 404) {
+            if (
+              configVersionRef.current === startConfigVersion &&
+              String(configurationCameraIdRef.current) === String(curConfigCam) &&
+              (cfgErr.status === 403 || cfgErr.status === 404)
+            ) {
               setConfigurationCameraId('')
               setConfigurationParameters([])
               dirtyConfigIdsRef.current.clear()
@@ -272,9 +352,9 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         }
 
         const curPerm = permissionFormRef.current
-        if (curPerm.user_id) {
+        if (curPerm.user_id && permVersionRef.current === startPermVersion) {
           const permUserRes = await getUserCameraAssignments(curPerm.user_id).catch(() => null)
-          if (permUserRes) {
+          if (permUserRes && permVersionRef.current === startPermVersion) {
             const allocRows = listFrom(permUserRes, 'assignments', ['cameras']).filter(
               (item) => String(item.status || '').toLowerCase() === 'allocated' && item.is_active !== false
             )
@@ -293,24 +373,11 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                 setError('Selected camera is no longer allocated or active for this user.')
               } else {
                 const camAssignRes = await getCameraParameterAssignments(curPerm.camera_id).catch(() => null)
-                if (camAssignRes) {
+                if (camAssignRes && permVersionRef.current === startPermVersion) {
                   const cameraParameters = listFrom(camAssignRes, 'parameters')
                   setPermissionCameraParameters(cameraParameters)
                   if (!permDirtyRef.current) {
-                    const paramIdSet = new Set(cameraParameters.map((item) => String(item.parameter_id ?? item.id)))
-                    const current = nextPermissions.filter((item) =>
-                      String(item.user_id) === String(curPerm.user_id) &&
-                      String(item.camera_id) === String(curPerm.camera_id) &&
-                      paramIdSet.has(String(item.parameter_id))
-                    )
-                    const existingLevels = {}
-                    cameraParameters.forEach((param) => {
-                      const pid = String(param.parameter_id ?? param.id)
-                      const match = current.find((item) => String(item.parameter_id) === pid)
-                      existingLevels[pid] = match ? (match.access_level === 'none' ? 'none' : 'view') : 'none'
-                    })
-                    setPermissionAccessLevels(existingLevels)
-                    setSelectedPermissionParameterIds(current.map((item) => String(item.parameter_id)))
+                    syncPermissionSelection(cameraParameters, nextPermissions, curPerm.user_id, curPerm.camera_id)
                   }
                 }
               }
@@ -340,23 +407,32 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     const timerId = window.setInterval(triggerSilentSync, LIVE_SYNC_INTERVAL_MS)
     window.addEventListener('focus', triggerSilentSync)
     document.addEventListener('visibilitychange', triggerSilentSync)
+    const onPopState = () => setSection(readSectionFromUrl())
+    window.addEventListener('popstate', onPopState)
 
     return () => {
       window.clearInterval(timerId)
       window.removeEventListener('focus', triggerSilentSync)
       document.removeEventListener('visibilitychange', triggerSilentSync)
+      window.removeEventListener('popstate', onPopState)
     }
   }, [loadDashboard])
 
   useEffect(() => {
-    if (!superAdmin && (section === 'access-policies' || section === 'cameras')) setSection('overview')
+    if (!superAdmin && (section === 'access-policies' || section === 'cameras' || section === 'users')) {
+      setSection('overview')
+    }
   }, [superAdmin, section])
 
   function handleNavigate(nextSection) {
     setSection(nextSection)
+    const nextPath = `/${nextSection}`
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath)
+    }
     clearNotice()
     setConfirmDeleteParameterId(null)
-    if (nextSection === 'overview' || nextSection === 'cameras' || nextSection === 'parameter-library' || nextSection === 'access-policies') {
+    if (nextSection === 'overview' || nextSection === 'users' || nextSection === 'cameras' || nextSection === 'parameter-library' || nextSection === 'access-policies') {
       loadDashboard({ silent: true })
     } else if (nextSection === 'configuration' && configurationCameraId) {
       selectConfigurationCamera(configurationCameraId, { preserveNotice: true })
@@ -376,12 +452,166 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     setWorking(true)
     clearNotice()
     try {
-      const result = await createCamera({ camera_name: trimmed, is_active: newCameraActive })
+      const payload = { camera_name: trimmed, is_active: newCameraActive }
+      if (newCameraIp.trim()) payload.ip_address = newCameraIp.trim()
+      if (newCameraStreamUrl.trim()) payload.stream_url = newCameraStreamUrl.trim()
+      const result = await createCamera(payload)
       setNewCameraName('')
+      setNewCameraIp('')
+      setNewCameraStreamUrl('')
       setNewCameraActive(true)
       setIsCameraFormOpen(false)
       await loadDashboard({ silent: true })
       setMessage(result.message || `Camera '${trimmed}' created successfully.`)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  function beginEditCamera(camera) {
+    setEditingCameraId(camera.id)
+    setEditCameraForm({
+      camera_name: camera.camera_name || '',
+      ip_address: camera.ip_address || '',
+      stream_url: camera.stream_url || '',
+    })
+    clearNotice()
+  }
+
+  async function handleUpdateCamera(event) {
+    event.preventDefault()
+    if (!superAdmin || !editingCameraId) return
+    setWorking(true)
+    clearNotice()
+    try {
+      const payload = {
+        camera_name: editCameraForm.camera_name.trim(),
+        ip_address: editCameraForm.ip_address.trim() || null,
+        stream_url: editCameraForm.stream_url.trim() || null,
+      }
+      const result = await updateCamera(editingCameraId, payload)
+      setEditingCameraId(null)
+      await loadDashboard({ silent: true })
+      setMessage(result.message || 'Camera updated successfully.')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  async function toggleCameraOnline(camera) {
+    if (!superAdmin) return
+    setWorking(true)
+    clearNotice()
+    try {
+      const nextOnline = camera.is_online === false
+      const result = await setCameraOnlineStatus(camera.id, nextOnline)
+      await loadDashboard({ silent: true })
+      setMessage(result.message || `${camera.camera_name} marked ${nextOnline ? 'online' : 'offline'}.`)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  async function handleCreateUser(event) {
+    event.preventDefault()
+    if (!superAdmin) return
+    setWorking(true)
+    clearNotice()
+    try {
+      const result = await createManagedUser({
+        username: newUserForm.username.trim(),
+        password: newUserForm.password,
+        full_name: newUserForm.full_name.trim(),
+        phone_number: newUserForm.phone_number.trim(),
+        age: Number(newUserForm.age),
+        role: newUserForm.role,
+      })
+      setNewUserForm({ username: '', password: '', full_name: '', phone_number: '', age: '25', role: 'user' })
+      await loadDashboard({ silent: true })
+      setMessage(result.message || 'User created successfully.')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  function beginEditUser(user) {
+    setEditingUserId(user.id)
+    setEditUserForm({
+      full_name: user.full_name || '',
+      phone_number: user.phone_number || '',
+      age: String(user.age ?? ''),
+      password: '',
+    })
+    clearNotice()
+  }
+
+  async function handleUpdateUser(event) {
+    event.preventDefault()
+    if (!superAdmin || !editingUserId) return
+    setWorking(true)
+    clearNotice()
+    try {
+      const payload = {
+        full_name: editUserForm.full_name.trim(),
+        phone_number: editUserForm.phone_number.trim(),
+        age: Number(editUserForm.age),
+      }
+      if (editUserForm.password) payload.password = editUserForm.password
+      const result = await updateManagedUser(editingUserId, payload)
+      setEditingUserId(null)
+      await loadDashboard({ silent: true })
+      setMessage(result.message || 'User updated successfully.')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  async function toggleUserActive(user) {
+    if (!superAdmin) return
+    setWorking(true)
+    clearNotice()
+    try {
+      const nextActive = user.is_active === false
+      const result = await setManagedUserActive(user.id, nextActive)
+      await loadDashboard({ silent: true })
+      setMessage(result.message || `${user.username} ${nextActive ? 'activated' : 'deactivated'}.`)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  async function handleSelectScopeAdmin(adminId) {
+    setScopeAdminId(adminId)
+    setScopeCameraIds([])
+    clearNotice()
+    if (!adminId) return
+    try {
+      const res = await getAdminCameraScope(adminId)
+      setScopeCameraIds(res.camera_ids || [])
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function saveAdminCameraScope() {
+    if (!superAdmin || !scopeAdminId) return
+    setWorking(true)
+    clearNotice()
+    try {
+      const res = await setAdminCameraScope(scopeAdminId, scopeCameraIds)
+      setMessage(res.message || 'Admin camera scope updated.')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -405,6 +635,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }
 
   async function handleUserChange(userId, { preserveNotice = false } = {}) {
+    userAllocVersionRef.current += 1
     setSelectedUser(userId)
     setAssignments([])
     setSelectedCameraIds([])
@@ -437,6 +668,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       setError('Select a user and at least one camera.')
       return
     }
+    userAllocVersionRef.current += 1
     setWorking(true)
     clearNotice()
     try {
@@ -454,6 +686,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   async function toggleAssignment(cameraId, status) {
     const action = status === 'allocated' ? 'block' : 'unblock'
+    userAllocVersionRef.current += 1
     setWorking(true)
     clearNotice()
     try {
@@ -469,6 +702,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }
 
   async function selectParameterCamera(cameraId, { preserveNotice = false } = {}) {
+    paramAllocVersionRef.current += 1
+    const requestVersion = paramAllocVersionRef.current
     paramAllocDirtyRef.current = false
     setParameterCameraId(cameraId)
     setAssignedParameterIds([])
@@ -476,13 +711,17 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     if (!cameraId) return
     try {
       const result = await getCameraParameterAssignments(cameraId)
+      if (paramAllocVersionRef.current !== requestVersion) return
       setAssignedParameterIds(result.parameter_ids || [])
     } catch (err) {
-      setError(err.message)
+      if (paramAllocVersionRef.current === requestVersion) {
+        setError(err.message)
+      }
     }
   }
 
   function toggleParameterAssignment(parameterId) {
+    paramAllocVersionRef.current += 1
     paramAllocDirtyRef.current = true
     setAssignedParameterIds((previous) => previous.includes(parameterId)
       ? previous.filter((id) => id !== parameterId)
@@ -494,6 +733,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       setError('Select a camera first.')
       return
     }
+    paramAllocVersionRef.current += 1
     setWorking(true)
     clearNotice()
     try {
@@ -516,6 +756,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }
 
   async function selectConfigurationCamera(cameraId, { preserveNotice = false } = {}) {
+    configVersionRef.current += 1
+    const requestVersion = configVersionRef.current
     dirtyConfigIdsRef.current.clear()
     setConfigurationCameraId(cameraId)
     setConfigurationParameters([])
@@ -525,19 +767,24 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     setConfigurationLoading(true)
     try {
       const result = await getAssignedCameraParameters(cameraId)
+      if (configVersionRef.current !== requestVersion) return
       setConfigurationParameters(result.parameters || [])
     } catch (err) {
+      if (configVersionRef.current !== requestVersion) return
       if (err.status === 403 || err.status === 404) {
         setConfigurationCameraId('')
         setConfigurationParameters([])
       }
       setError(err.message)
     } finally {
-      setConfigurationLoading(false)
+      if (configVersionRef.current === requestVersion) {
+        setConfigurationLoading(false)
+      }
     }
   }
 
   function changeConfigurationValue(parameterId, value) {
+    configVersionRef.current += 1
     dirtyConfigIdsRef.current.add(Number(parameterId))
     setSavedConfigurationIds((previous) => ({ ...previous, [parameterId]: false }))
     setConfigurationParameters((previous) => previous.map((item) =>
@@ -572,6 +819,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       setError('Enter a value before saving.')
       return
     }
+    configVersionRef.current += 1
+    const saveVersion = configVersionRef.current
     setSavingParameterId(parameter.parameter_id)
     clearNotice()
     try {
@@ -579,11 +828,14 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       const result = await updateAssignedCameraParameter(
         configurationCameraId, parameter.parameter_id, valueToSave
       )
-      dirtyConfigIdsRef.current.delete(Number(parameter.parameter_id))
-      setConfigurationParameters((previous) => previous.map((item) =>
-        item.parameter_id === parameter.parameter_id ? { ...item, value: result.new_value } : item
-      ))
-      setSavedConfigurationIds((previous) => ({ ...previous, [parameter.parameter_id]: true }))
+      configVersionRef.current += 1
+      if (configVersionRef.current === saveVersion + 1) {
+        dirtyConfigIdsRef.current.delete(Number(parameter.parameter_id))
+        setConfigurationParameters((previous) => previous.map((item) =>
+          item.parameter_id === parameter.parameter_id ? { ...item, value: result.new_value } : item
+        ))
+        setSavedConfigurationIds((previous) => ({ ...previous, [parameter.parameter_id]: true }))
+      }
       setMessage(`${parameter.name} saved successfully.`)
     } catch (err) {
       setError(err.message)
@@ -747,6 +999,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       setError('Only Super Admin can create new parameter definitions.')
       return
     }
+    libraryVersionRef.current += 1
     setWorking(true)
     clearNotice()
     try {
@@ -817,6 +1070,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }
 
   async function toggleDefinitionActive(parameter) {
+    libraryVersionRef.current += 1
     setWorking(true)
     clearNotice()
     setConfirmDeleteParameterId(null)
@@ -840,6 +1094,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   async function handleDeleteParameter(parameter) {
     if (!superAdmin) return
+    libraryVersionRef.current += 1
     setWorking(true)
     clearNotice()
     try {
@@ -866,6 +1121,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   function togglePolicyParameter(parameterId) {
     const id = Number(parameterId)
+    policyVersionRef.current += 1
     policyDirtyRef.current = true
     setSelectedPolicyParameterIds((previous) =>
       previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id]
@@ -879,19 +1135,24 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       setSection('overview')
       return
     }
+    policyVersionRef.current += 1
+    const saveVersion = policyVersionRef.current
     setWorking(true)
     clearNotice()
     try {
       const result = await syncAdminEditPolicies(selectedPolicyParameterIds)
-      policyDirtyRef.current = false
       const policyResult = await getParameterPolicies()
       const nextPolicies = listFrom(policyResult, 'policies')
-      setPolicies(nextPolicies)
-      setSelectedPolicyParameterIds(
-        nextPolicies
-          .filter((item) => item.role === 'admin' && item.can_edit)
-          .map((item) => Number(item.parameter_id))
-      )
+      policyVersionRef.current += 1
+      if (policyVersionRef.current === saveVersion + 1) {
+        policyDirtyRef.current = false
+        setPolicies(nextPolicies)
+        setSelectedPolicyParameterIds(
+          nextPolicies
+            .filter((item) => item.role === 'admin' && item.can_edit)
+            .map((item) => Number(item.parameter_id))
+        )
+      }
       if (configurationCameraId) {
         await selectConfigurationCamera(configurationCameraId, { preserveNotice: true })
       }
@@ -904,6 +1165,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }
 
   async function handlePermissionUserChange(userId) {
+    permVersionRef.current += 1
+    const requestVersion = permVersionRef.current
     permDirtyRef.current = false
     setPermissionForm({ user_id: userId, camera_id: '' })
     setPermissionAllocatedCameras([])
@@ -916,19 +1179,26 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     setPermissionLoading(true)
     try {
       const result = await getUserCameraAssignments(userId)
+      if (permVersionRef.current !== requestVersion) return
       const rows = listFrom(result, 'assignments', ['cameras'])
       setPermissionAllocatedCameras(rows.filter((item) =>
         String(item.status || '').toLowerCase() === 'allocated' && item.is_active !== false
       ))
     } catch (err) {
-      setError(err.message || 'Unable to load this user’s allocated cameras.')
+      if (permVersionRef.current === requestVersion) {
+        setError(err.message || 'Unable to load this user’s allocated cameras.')
+      }
     } finally {
-      setPermissionLoading(false)
+      if (permVersionRef.current === requestVersion) {
+        setPermissionLoading(false)
+      }
     }
   }
 
   async function handlePermissionCameraChange(cameraId, explicitUserId = null, { preserveNotice = false } = {}) {
     const targetUserId = explicitUserId ?? permissionForm.user_id
+    permVersionRef.current += 1
+    const requestVersion = permVersionRef.current
     permDirtyRef.current = false
     setPermissionForm({ user_id: targetUserId, camera_id: cameraId })
     setPermissionCameraParameters([])
@@ -943,45 +1213,41 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         getCameraParameterAssignments(cameraId),
         superAdmin ? getCameraPermissions() : getAdminCameraPermissions(),
       ])
+      if (permVersionRef.current !== requestVersion) return
       const cameraParameters = listFrom(assignmentsResult, 'parameters')
       const latestPermissions = listFrom(latestPermissionsResult, 'permissions', ['camera_permissions'])
       setPermissions(latestPermissions)
       setPermissionCameraParameters(cameraParameters)
-
-      const parameterIds = new Set(cameraParameters.map((item) => String(item.parameter_id ?? item.id)))
-      const current = latestPermissions.filter((item) =>
-        String(item.user_id) === String(targetUserId) &&
-        String(item.camera_id) === String(cameraId) &&
-        parameterIds.has(String(item.parameter_id))
-      )
-      const existingLevels = {}
-      cameraParameters.forEach((param) => {
-        const pid = String(param.parameter_id ?? param.id)
-        const match = current.find((item) => String(item.parameter_id) === pid)
-        // Default access for unassigned parameters is 'none' (No access).
-        existingLevels[pid] = match ? (match.access_level === 'none' ? 'none' : 'view') : 'none'
-      })
-      setPermissionAccessLevels(existingLevels)
-      setSelectedPermissionParameterIds(current.map((item) => String(item.parameter_id)))
+      syncPermissionSelection(cameraParameters, latestPermissions, targetUserId, cameraId)
     } catch (err) {
-      setError(err.message || 'Unable to load parameters assigned to this camera.')
+      if (permVersionRef.current === requestVersion) {
+        setError(err.message || 'Unable to load parameters assigned to this camera.')
+      }
     } finally {
-      setPermissionLoading(false)
+      if (permVersionRef.current === requestVersion) {
+        setPermissionLoading(false)
+      }
     }
   }
 
   function togglePermissionParameter(parameterId) {
     const id = String(parameterId)
+    permVersionRef.current += 1
     permDirtyRef.current = true
     setPermissionSavedMessage('')
-    setSelectedPermissionParameterIds((previous) => previous.includes(id)
-      ? previous.filter((value) => value !== id)
-      : [...previous, id])
-    setPermissionAccessLevels((previous) => ({ ...previous, [id]: previous[id] || 'none' }))
+    const willSelect = !selectedPermissionParameterIds.includes(id)
+    setSelectedPermissionParameterIds((previous) => (
+      willSelect ? [...previous, id] : previous.filter((value) => value !== id)
+    ))
+    setPermissionAccessLevels((previous) => ({
+      ...previous,
+      [id]: willSelect ? (previous[id] || 'none') : 'none',
+    }))
   }
 
   function changePermissionAccessLevel(parameterId, accessLevel) {
     const id = String(parameterId)
+    permVersionRef.current += 1
     permDirtyRef.current = true
     setPermissionSavedMessage('')
     setPermissionAccessLevels((previous) => ({ ...previous, [id]: accessLevel }))
@@ -992,6 +1258,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   function applyBulkPermissionAccess(accessLevel) {
     if (selectedPermissionParameterIds.length === 0) return
+    permVersionRef.current += 1
     permDirtyRef.current = true
     setPermissionSavedMessage('')
     setPermissionAccessLevels((previous) => {
@@ -1009,11 +1276,13 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       setError('Select a user and one of that user’s allocated cameras.')
       return
     }
-    if (selectedPermissionParameterIds.length === 0) {
-      setError('Select at least one camera parameter to configure.')
+    if (permissionCameraParameters.length === 0) {
+      setError('No camera parameters are assigned to this camera yet.')
       return
     }
 
+    permVersionRef.current += 1
+    const saveVersion = permVersionRef.current
     setWorking(true)
     clearNotice()
     setPermissionSavedMessage('')
@@ -1028,9 +1297,14 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         ? await saveBulkCameraPermissions(userIdNum, cameraIdNum, payloadPermissions)
         : await saveBulkAdminCameraPermissions(userIdNum, cameraIdNum, payloadPermissions)
 
-      permDirtyRef.current = false
       const latest = superAdmin ? await getCameraPermissions() : await getAdminCameraPermissions()
-      setPermissions(listFrom(latest, 'permissions', ['camera_permissions']))
+      const latestPermissions = listFrom(latest, 'permissions', ['camera_permissions'])
+      permVersionRef.current += 1
+      if (permVersionRef.current === saveVersion + 1) {
+        permDirtyRef.current = false
+        setPermissions(latestPermissions)
+        syncPermissionSelection(permissionCameraParameters, latestPermissions, userIdNum, cameraIdNum)
+      }
       const savedMessage = result.message || `Saved successfully! ${payloadPermissions.length} parameter permission(s) updated for this user and camera.`
       setPermissionSavedMessage(savedMessage)
       setMessage(savedMessage)
@@ -1081,6 +1355,30 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       const schema = parameter.configuration_schema || {}
       const min = rules.min ?? rules.minimum ?? schema.minimum
       const max = rules.max ?? rules.maximum ?? schema.maximum
+      const isInteger = (parameter.data_type || schema.data_type) === 'integer'
+      const isSlider = parameter.control_type === 'slider' || parameter.control_type === 'range'
+      const step = isInteger ? '1' : '0.01'
+      if (isSlider) {
+        const sliderMin = min ?? 0
+        const sliderMax = max ?? 100
+        const currentValue = parameter.value ?? sliderMin
+        return (
+          <div className="cc-slider-control">
+            <input
+              className="cc-slider"
+              type="range"
+              disabled={disabled}
+              min={sliderMin}
+              max={sliderMax}
+              step={step}
+              value={currentValue}
+              aria-label={parameter.name}
+              onChange={(event) => changeConfigurationValue(parameter.parameter_id, event.target.value)}
+            />
+            <span className="cc-slider-value">{currentValue}</span>
+          </div>
+        )
+      }
       return (
         <input
           className="cc-input"
@@ -1088,7 +1386,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
           disabled={disabled}
           min={min}
           max={max}
-          step={parameter.data_type === 'integer' ? '1' : 'any'}
+          step={isInteger ? '1' : 'any'}
           value={parameter.value ?? ''}
           onChange={(event) => changeConfigurationValue(parameter.parameter_id, event.target.value)}
         />
@@ -1153,6 +1451,118 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                 </>
               )}
 
+              {superAdmin && section === 'users' && (
+                <>
+                  <div className="cc-card">
+                    <div className="cc-card-heading">
+                      <div>
+                        <h2>Create User Account</h2>
+                        <p>Provision normal user or administrator accounts with explicit roles.</p>
+                      </div>
+                    </div>
+                    <form className="cc-form" onSubmit={handleCreateUser}>
+                      <div className="cc-inline-fields">
+                        <label className="cc-label">Username<input className="cc-input" required minLength={3} maxLength={100} value={newUserForm.username} onChange={(e) => setNewUserForm((p) => ({ ...p, username: e.target.value }))} placeholder="e.g. operator01" /></label>
+                        <label className="cc-label">Password<input className="cc-input" type="password" required minLength={4} value={newUserForm.password} onChange={(e) => setNewUserForm((p) => ({ ...p, password: e.target.value }))} placeholder="Min 4 characters" /></label>
+                        <label className="cc-label">Full Name<input className="cc-input" required minLength={2} maxLength={150} value={newUserForm.full_name} onChange={(e) => setNewUserForm((p) => ({ ...p, full_name: e.target.value }))} placeholder="Full name" /></label>
+                        <label className="cc-label">Phone Number<input className="cc-input" required minLength={10} maxLength={15} value={newUserForm.phone_number} onChange={(e) => setNewUserForm((p) => ({ ...p, phone_number: e.target.value }))} placeholder="10-15 digits" /></label>
+                        <label className="cc-label">Age<input className="cc-input" type="number" required min={18} max={120} value={newUserForm.age} onChange={(e) => setNewUserForm((p) => ({ ...p, age: e.target.value }))} /></label>
+                        <label className="cc-label">Role
+                          <select className="cc-input" value={newUserForm.role} onChange={(e) => setNewUserForm((p) => ({ ...p, role: e.target.value }))}>
+                            <option value="user">Normal User</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div className="cc-form-actions">
+                        <button className="primary-action" disabled={working}>{working ? 'Creating...' : '+ Create User'}</button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <div className="cc-card">
+                    <div className="cc-card-heading">
+                      <div>
+                        <h2>Registered Accounts</h2>
+                        <p>{users.length} total accounts</p>
+                      </div>
+                    </div>
+                    <div className="cc-list">
+                      {users.map((u) => (
+                        <div className="cc-library-entry" key={u.id}>
+                          <div className="cc-list-row">
+                            <div>
+                              <strong>{u.full_name} ({u.username})</strong>
+                              <small>Role: {u.role} · Phone: {u.phone_number} · Age: {u.age}</small>
+                              <span className={u.is_active !== false ? 'cc-status-active' : 'cc-status-inactive'}>
+                                {u.is_active !== false ? 'Active' : 'Deactivated'}
+                              </span>
+                            </div>
+                            <div className="cc-row-actions">
+                              <button type="button" className="cc-secondary-button" disabled={working} onClick={() => editingUserId === u.id ? setEditingUserId(null) : beginEditUser(u)}>
+                                {editingUserId === u.id ? 'Close' : 'Edit'}
+                              </button>
+                              {u.role !== 'super_admin' && (
+                                <button type="button" className={u.is_active !== false ? 'cc-danger-button' : 'cc-secondary-button'} disabled={working} onClick={() => toggleUserActive(u)}>
+                                  {u.is_active !== false ? 'Deactivate' : 'Activate'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {editingUserId === u.id && (
+                            <div className="cc-inline-editor">
+                              <form className="cc-form" onSubmit={handleUpdateUser}>
+                                <label className="cc-label">Full Name<input className="cc-input" required minLength={2} maxLength={150} value={editUserForm.full_name} onChange={(e) => setEditUserForm((p) => ({ ...p, full_name: e.target.value }))} /></label>
+                                <label className="cc-label">Phone<input className="cc-input" required minLength={10} maxLength={15} value={editUserForm.phone_number} onChange={(e) => setEditUserForm((p) => ({ ...p, phone_number: e.target.value }))} /></label>
+                                <label className="cc-label">Age<input className="cc-input" type="number" required min={18} max={120} value={editUserForm.age} onChange={(e) => setEditUserForm((p) => ({ ...p, age: e.target.value }))} /></label>
+                                <label className="cc-label">New Password (optional)<input className="cc-input" type="password" minLength={4} value={editUserForm.password} onChange={(e) => setEditUserForm((p) => ({ ...p, password: e.target.value }))} placeholder="Leave blank to keep current" /></label>
+                                <div className="cc-form-actions">
+                                  <button className="primary-action" disabled={working}>{working ? 'Saving...' : 'Save User'}</button>
+                                  <button type="button" className="cc-secondary-button" onClick={() => setEditingUserId(null)}>Cancel</button>
+                                </div>
+                              </form>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="cc-card">
+                    <div className="cc-card-heading">
+                      <div>
+                        <h2>Admin Camera Scope</h2>
+                        <p>Optionally restrict an Admin account to specific cameras (no selection means access to all cameras).</p>
+                      </div>
+                    </div>
+                    <label className="cc-label">Select Admin
+                      <select className="cc-input cc-select" value={scopeAdminId} onChange={(e) => handleSelectScopeAdmin(e.target.value)}>
+                        <option value="">Choose an admin</option>
+                        {users.filter((u) => u.role === 'admin').map((a) => (
+                          <option key={a.id} value={a.id}>{a.full_name} ({a.username})</option>
+                        ))}
+                      </select>
+                    </label>
+                    {scopeAdminId && (
+                      <>
+                        <div className="cc-grid">
+                          {cameras.map((cam) => (
+                            <label key={cam.id} className={`cc-choice ${scopeCameraIds.includes(cam.id) ? 'selected' : ''}`}>
+                              <input type="checkbox" checked={scopeCameraIds.includes(cam.id)} onChange={() => setScopeCameraIds((prev) => prev.includes(cam.id) ? prev.filter((id) => id !== cam.id) : [...prev, cam.id])} />
+                              <strong>{cam.camera_name}</strong>
+                              <small>ID {cam.id}</small>
+                            </label>
+                          ))}
+                        </div>
+                        <button type="button" className="primary-action" disabled={working} onClick={saveAdminCameraScope}>
+                          {working ? 'Saving...' : 'Save Admin Camera Scope'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+
               {superAdmin && section === 'cameras' && (
                 <>
                   <div className="cc-card">
@@ -1175,6 +1585,26 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                           placeholder="e.g. CAM 5"
                         />
                       </label>
+                      <div className="cc-inline-fields">
+                        <label className="cc-label">
+                          IP Address (optional)
+                          <input
+                            className="cc-input"
+                            value={newCameraIp}
+                            onChange={(event) => setNewCameraIp(event.target.value)}
+                            placeholder="e.g. 192.168.1.50"
+                          />
+                        </label>
+                        <label className="cc-label">
+                          Stream URL (optional)
+                          <input
+                            className="cc-input"
+                            value={newCameraStreamUrl}
+                            onChange={(event) => setNewCameraStreamUrl(event.target.value)}
+                            placeholder="e.g. rtsp://192.168.1.50:554/stream"
+                          />
+                        </label>
+                      </div>
                       <label className="cc-check">
                         <input
                           type="checkbox"
@@ -1203,22 +1633,49 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                     </div>
                     <div className="cc-list">
                       {cameras.map((camera) => (
-                        <div className="cc-list-row" key={camera.id}>
-                          <div>
-                            <strong>{camera.camera_name}</strong>
-                            <small>Camera ID: {camera.id}</small>
-                            <span className={camera.is_active ? 'cc-status-active' : 'cc-status-inactive'}>
-                              {camera.is_active ? 'Active' : 'Inactive'}
-                            </span>
+                        <div className="cc-library-entry" key={camera.id}>
+                          <div className="cc-list-row">
+                            <div>
+                              <strong>{camera.camera_name}</strong>
+                              <small>
+                                Camera ID: {camera.id}
+                                {camera.ip_address ? ` · IP: ${camera.ip_address}` : ''}
+                                {camera.stream_url ? ` · ${camera.stream_url}` : ''}
+                              </small>
+                              <span className={camera.is_active ? 'cc-status-active' : 'cc-status-inactive'}>
+                                {camera.is_active ? 'Active' : 'Inactive'} · {camera.is_online !== false ? 'Online' : 'Offline'}
+                              </span>
+                            </div>
+                            <div className="cc-row-actions">
+                              <button type="button" className="cc-secondary-button" disabled={working} onClick={() => editingCameraId === camera.id ? setEditingCameraId(null) : beginEditCamera(camera)}>
+                                {editingCameraId === camera.id ? 'Close' : 'Edit'}
+                              </button>
+                              <button type="button" className="cc-secondary-button" disabled={working} onClick={() => toggleCameraOnline(camera)}>
+                                {camera.is_online !== false ? 'Set Offline' : 'Set Online'}
+                              </button>
+                              <button
+                                type="button"
+                                className={camera.is_active ? 'cc-danger-button' : 'cc-secondary-button'}
+                                disabled={working}
+                                onClick={() => toggleCameraActive(camera)}
+                              >
+                                {camera.is_active ? 'Deactivate' : 'Activate'}
+                              </button>
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            className={camera.is_active ? 'cc-danger-button' : 'cc-secondary-button'}
-                            disabled={working}
-                            onClick={() => toggleCameraActive(camera)}
-                          >
-                            {camera.is_active ? 'Deactivate' : 'Activate'}
-                          </button>
+                          {editingCameraId === camera.id && (
+                            <div className="cc-inline-editor">
+                              <form className="cc-form" onSubmit={handleUpdateCamera}>
+                                <label className="cc-label">Camera Name<input className="cc-input" required minLength={2} maxLength={50} value={editCameraForm.camera_name} onChange={(e) => setEditCameraForm((p) => ({ ...p, camera_name: e.target.value }))} /></label>
+                                <label className="cc-label">IP Address<input className="cc-input" value={editCameraForm.ip_address} onChange={(e) => setEditCameraForm((p) => ({ ...p, ip_address: e.target.value }))} placeholder="192.168.1.50" /></label>
+                                <label className="cc-label">Stream URL<input className="cc-input" value={editCameraForm.stream_url} onChange={(e) => setEditCameraForm((p) => ({ ...p, stream_url: e.target.value }))} placeholder="rtsp://..." /></label>
+                                <div className="cc-form-actions">
+                                  <button className="primary-action" disabled={working}>{working ? 'Saving...' : 'Save Camera'}</button>
+                                  <button type="button" className="cc-secondary-button" onClick={() => setEditingCameraId(null)}>Cancel</button>
+                                </div>
+                              </form>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1310,8 +1767,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                     <div className="cc-section-heading">
                       <h3>Available parameter definitions</h3>
                       <div className="cc-row-actions">
-                        <button type="button" className="cc-secondary-button" onClick={() => { paramAllocDirtyRef.current = true; setAssignedParameterIds(catalog.map((p) => p.id)) }} disabled={!catalog.length}>Select all</button>
-                        <button type="button" className="cc-secondary-button" onClick={() => { paramAllocDirtyRef.current = true; setAssignedParameterIds([]) }} disabled={!assignedParameterIds.length}>Clear</button>
+                        <button type="button" className="cc-secondary-button" onClick={() => { paramAllocVersionRef.current += 1; paramAllocDirtyRef.current = true; setAssignedParameterIds(catalog.map((p) => p.id)) }} disabled={!catalog.length}>Select all</button>
+                        <button type="button" className="cc-secondary-button" onClick={() => { paramAllocVersionRef.current += 1; paramAllocDirtyRef.current = true; setAssignedParameterIds([]) }} disabled={!assignedParameterIds.length}>Clear</button>
                         <span>{assignedParameterIds.length} selected · {catalog.length} available</span>
                       </div>
                     </div>
@@ -1506,8 +1963,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                     <div className="cc-section-heading">
                       <h3>Select parameters Admin can edit</h3>
                       <div className="cc-row-actions">
-                        <button type="button" className="cc-secondary-button" onClick={() => { policyDirtyRef.current = true; setSelectedPolicyParameterIds(definitions.map((p) => Number(p.id))) }} disabled={!definitions.length}>Select all</button>
-                        <button type="button" className="cc-secondary-button" onClick={() => { policyDirtyRef.current = true; setSelectedPolicyParameterIds([]) }} disabled={!selectedPolicyParameterIds.length}>Clear all</button>
+                        <button type="button" className="cc-secondary-button" onClick={() => { policyVersionRef.current += 1; policyDirtyRef.current = true; setSelectedPolicyParameterIds(definitions.map((p) => Number(p.id))) }} disabled={!definitions.length}>Select all</button>
+                        <button type="button" className="cc-secondary-button" onClick={() => { policyVersionRef.current += 1; policyDirtyRef.current = true; setSelectedPolicyParameterIds([]) }} disabled={!selectedPolicyParameterIds.length}>Clear all</button>
                         <span>{selectedPolicyParameterIds.length} editable · {definitions.length} total</span>
                       </div>
                     </div>
@@ -1579,8 +2036,27 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                       <div className="cc-section-heading">
                         <h3>3. Select camera parameters and set access</h3>
                         <div className="cc-row-actions">
-                          <button type="button" className="cc-secondary-button" onClick={() => { permDirtyRef.current = true; setSelectedPermissionParameterIds(permissionCameraParameters.map((item) => String(item.parameter_id ?? item.id))) }} disabled={!permissionCameraParameters.length}>Select all</button>
-                          <button type="button" className="cc-secondary-button" onClick={() => { permDirtyRef.current = true; setSelectedPermissionParameterIds([]) }} disabled={!selectedPermissionParameterIds.length}>Clear</button>
+                          <button type="button" className="cc-secondary-button" onClick={() => { permVersionRef.current += 1; permDirtyRef.current = true; setSelectedPermissionParameterIds(permissionCameraParameters.map((item) => String(item.parameter_id ?? item.id))) }} disabled={!permissionCameraParameters.length}>Select all</button>
+                          <button
+                            type="button"
+                            className="cc-secondary-button"
+                            onClick={() => {
+                              permVersionRef.current += 1
+                              permDirtyRef.current = true
+                              setPermissionSavedMessage('')
+                              setSelectedPermissionParameterIds([])
+                              setPermissionAccessLevels((previous) => {
+                                const next = { ...previous }
+                                permissionCameraParameters.forEach((item) => {
+                                  next[String(item.parameter_id ?? item.id)] = 'none'
+                                })
+                                return next
+                              })
+                            }}
+                            disabled={!selectedPermissionParameterIds.length}
+                          >
+                            Clear
+                          </button>
                           {selectedPermissionParameterIds.length > 0 && (
                             <>
                               <button type="button" className="cc-secondary-button" onClick={() => applyBulkPermissionAccess('view')}>Set selected: View only</button>
@@ -1590,7 +2066,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                           <span>{selectedPermissionParameterIds.length} selected · {permissionCameraParameters.length} assigned to camera</span>
                         </div>
                       </div>
-                      <p className="cc-helper-text">Only parameters assigned to the selected camera are listed. Default is No access. Grant View only for parameters the user may view (users never get Edit access).</p>
+                      <p className="cc-helper-text">Only parameters assigned to the selected camera are listed. Default is No access. Tick parameters to set View only or No access; unticked parameters are cleared to No access and hidden from the user view.</p>
                       {permissionCameraParameters.length === 0 ? (
                         <p className="empty-message">No parameter definitions have been allocated to this camera yet. Use Camera Parameter Allocation first.</p>
                       ) : (
@@ -1635,8 +2111,12 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                           })}
                         </div>
                       )}
-                      <button className="primary-action" disabled={working || permissionLoading || selectedPermissionParameterIds.length === 0} onClick={savePermission}>
-                        {working ? 'Saving permissions...' : `Save permissions for ${selectedPermissionParameterIds.length} selected parameter(s)`}
+                      <button className="primary-action" disabled={working || permissionLoading || permissionCameraParameters.length === 0} onClick={savePermission}>
+                        {working
+                          ? 'Saving permissions...'
+                          : selectedPermissionParameterIds.length === 0
+                            ? 'Save permissions (set all to No access)'
+                            : `Save permissions for ${selectedPermissionParameterIds.length} selected parameter(s)`}
                       </button>
                       {permissionSavedMessage && (
                         <div className="cc-permission-saved" role="status" aria-live="polite">

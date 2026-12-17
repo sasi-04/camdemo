@@ -33,9 +33,9 @@ async function tryRefreshAccessToken() {
   return refreshPromise
 }
 
-function expireSession() {
+function expireSession(reason = '') {
   sessionStorage.clear()
-  window.dispatchEvent(new Event('auth-expired'))
+  window.dispatchEvent(new CustomEvent('auth-expired', { detail: { reason } }))
 }
 
 export async function apiRequest(endpoint, options = {}) {
@@ -83,7 +83,24 @@ export async function apiRequest(endpoint, options = {}) {
       throw err
     }
     const detail = data.detail
-    const err = new Error(typeof detail === 'string' ? detail : `Request failed (${response.status}).`)
+    let detailMessage = ''
+    if (typeof detail === 'string') {
+      detailMessage = detail
+    } else if (Array.isArray(detail) && detail.length > 0) {
+      const first = detail[0]
+      detailMessage = typeof first === 'string' ? first : first?.msg || ''
+    }
+    if (
+      response.status === 403 &&
+      detailMessage.toLowerCase().includes('account is deactivated')
+    ) {
+      const deactivatedMessage = 'Your account has been deactivated. Please contact an administrator.'
+      expireSession(deactivatedMessage)
+      const err = new Error(deactivatedMessage)
+      err.status = 403
+      throw err
+    }
+    const err = new Error(detailMessage || `Request failed (${response.status}).`)
     err.status = response.status
     throw err
   }
@@ -97,12 +114,25 @@ export function asList(data, key) {
 }
 
 export const getMyCameras = () => apiRequest('/camera/my-cameras')
-export const getAdminUsers = () => apiRequest('/admin/users')
-export const getAdminCameras = () => apiRequest('/admin/cameras')
+export const getAdminUsers = (params = '') => apiRequest(`/admin/users${params}`)
+export const getAdminCameras = (params = '') => apiRequest(`/admin/cameras${params}`)
+export const createManagedUser = (body) =>
+  apiRequest('/super-admin/users', { method: 'POST', body: JSON.stringify(body) })
+export const updateManagedUser = (userId, body) =>
+  apiRequest(`/super-admin/users/${userId}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const setManagedUserActive = (userId, active) =>
+  apiRequest(`/super-admin/users/${userId}/${active ? 'activate' : 'deactivate'}`, { method: 'PATCH' })
 export const createCamera = (body) =>
   apiRequest('/super-admin/cameras', { method: 'POST', body: JSON.stringify(body) })
+export const updateCamera = (cameraId, body) =>
+  apiRequest(`/super-admin/cameras/${cameraId}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const setCameraOnlineStatus = (cameraId, isOnline) =>
+  apiRequest(`/super-admin/cameras/${cameraId}/status`, { method: 'PATCH', body: JSON.stringify({ is_online: isOnline }) })
 export const setCameraActive = (cameraId, active) =>
   apiRequest(`/super-admin/cameras/${cameraId}/${active ? 'activate' : 'deactivate'}`, { method: 'PATCH' })
+export const getAdminCameraScope = (adminId) => apiRequest(`/super-admin/admins/${adminId}/cameras`)
+export const setAdminCameraScope = (adminId, cameraIds) =>
+  apiRequest(`/super-admin/admins/${adminId}/cameras`, { method: 'POST', body: JSON.stringify({ camera_ids: cameraIds }) })
 export const getUserCameraAssignments = (userId) => apiRequest(`/admin/users/${userId}/cameras`)
 
 export const allocateCamerasToUser = (userId, cameraIds) =>
@@ -169,7 +199,7 @@ export const saveCameraPermission = (body) =>
 export const saveBulkCameraPermissions = (userId, cameraId, permissions) =>
   apiRequest('/super-admin/camera-permissions/bulk', {
     method: 'PUT',
-    body: JSON.stringify({ user_id: userId, camera_id: cameraId, permissions }),
+    body: JSON.stringify({ user_id: userId, camera_id: cameraId, permissions, replace_all: true }),
   })
 
 // Admin management endpoints. Admin receives the same management screens as
@@ -194,5 +224,5 @@ export const saveAdminCameraPermission = (body) =>
 export const saveBulkAdminCameraPermissions = (userId, cameraId, permissions) =>
   apiRequest('/admin/camera-permissions/bulk', {
     method: 'PUT',
-    body: JSON.stringify({ user_id: userId, camera_id: cameraId, permissions }),
+    body: JSON.stringify({ user_id: userId, camera_id: cameraId, permissions, replace_all: true }),
   })

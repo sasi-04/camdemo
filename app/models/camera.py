@@ -16,7 +16,24 @@ class Camera(Base):
         nullable=False
     )
 
+    ip_address = Column(
+        String(45),
+        nullable=True
+    )
+
+    stream_url = Column(
+        String(255),
+        nullable=True
+    )
+
     is_active = Column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true"
+    )
+
+    is_online = Column(
         Boolean,
         nullable=False,
         default=True,

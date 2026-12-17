@@ -1,9 +1,13 @@
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.dependencies import get_db, get_current_admin
+from app.models.admin_camera_assignment import AdminCameraAssignment
 from app.models.user import User
 from app.models.camera import Camera
 from app.models.camera_assignment import CameraAssignment
@@ -26,13 +30,35 @@ class CameraAllocationRequest(BaseModel):
 
 @router.get("/users")
 def get_all_users(
+    page: Optional[int] = Query(default=None, ge=1),
+    limit: Optional[int] = Query(default=None, ge=1, le=200),
+    search: Optional[str] = Query(default=None),
+    role: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
-    users = db.query(User).order_by(User.id.desc()).all()
+    query = db.query(User)
+    if search:
+        term = f"%{search.strip().lower()}%"
+        query = query.filter(
+            func.lower(User.username).like(term) | func.lower(User.full_name).like(term)
+        )
+    if role:
+        query = query.filter(User.role == role)
+
+    total = query.count()
+    query = query.order_by(User.id.desc())
+    if page is not None or limit is not None:
+        eff_page = page or 1
+        eff_limit = limit or 20
+        query = query.offset((eff_page - 1) * eff_limit).limit(eff_limit)
+
+    users = query.all()
 
     return {
-        "total_users": len(users),
+        "total_users": total,
+        "page": page or 1,
+        "limit": limit or total,
         "users": [
             {
                 "id": user.id,
@@ -40,7 +66,8 @@ def get_all_users(
                 "full_name": user.full_name,
                 "phone_number": user.phone_number,
                 "age": user.age,
-                "role": user.role
+                "role": user.role,
+                "is_active": getattr(user, "is_active", True),
             }
             for user in users
         ]
@@ -53,18 +80,48 @@ def get_all_users(
 
 @router.get("/cameras")
 def get_all_cameras(
+    page: Optional[int] = Query(default=None, ge=1),
+    limit: Optional[int] = Query(default=None, ge=1, le=200),
+    search: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
-    cameras = db.query(Camera).order_by(Camera.id).all()
+    query = db.query(Camera)
+    if admin.role == "admin":
+        scoped_ids = [
+            row.camera_id
+            for row in db.query(AdminCameraAssignment.camera_id)
+            .filter(AdminCameraAssignment.admin_id == admin.id)
+            .all()
+        ]
+        if scoped_ids:
+            query = query.filter(Camera.id.in_(scoped_ids))
+
+    if search:
+        term = f"%{search.strip().lower()}%"
+        query = query.filter(func.lower(Camera.camera_name).like(term))
+
+    total = query.count()
+    query = query.order_by(Camera.id)
+    if page is not None or limit is not None:
+        eff_page = page or 1
+        eff_limit = limit or 20
+        query = query.offset((eff_page - 1) * eff_limit).limit(eff_limit)
+
+    cameras = query.all()
 
     return {
-        "total_cameras": len(cameras),
+        "total_cameras": total,
+        "page": page or 1,
+        "limit": limit or total,
         "cameras": [
             {
                 "id": camera.id,
                 "camera_name": camera.camera_name,
-                "is_active": camera.is_active
+                "ip_address": getattr(camera, "ip_address", None),
+                "stream_url": getattr(camera, "stream_url", None),
+                "is_active": camera.is_active,
+                "is_online": getattr(camera, "is_online", True),
             }
             for camera in cameras
         ]
