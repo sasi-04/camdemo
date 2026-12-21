@@ -1,7 +1,9 @@
 
 import logging
+import time
+from uuid import uuid4
 
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import text
@@ -34,7 +36,10 @@ from app.models.configuration_log import ConfigurationLog
 from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.core.rate_limiter import limiter
-from app.services.mqtt_client import start_mqtt, stop_mqtt
+from app.services.mqtt_client import start_mqtt, stop_mqtt, get_mqtt_status
+from app.services.redis_queue import check_redis_health, close_redis_client
+from app.services.monitoring_service import record_api_request
+from app.services.ws_manager import ws_manager
 
 
 # Configure logging
@@ -49,6 +54,11 @@ def ensure_schema_columns() -> None:
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS ip_address VARCHAR(45)",
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS stream_url VARCHAR(255)",
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS is_online BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMPTZ",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_message_at TIMESTAMPTZ",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_error VARCHAR(255)",
+        "ALTER TABLE passenger_validations ADD COLUMN IF NOT EXISTS message_id VARCHAR(64)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_passenger_validations_message_id ON passenger_validations (message_id)",
     ]
     with engine.begin() as conn:
         for stmt in statements:
@@ -74,6 +84,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
 
 
@@ -88,6 +99,24 @@ app.add_exception_handler(
 app.add_middleware(SlowAPIMiddleware)
 
 
+@app.middleware("http")
+async def record_request_metrics(request: Request, call_next):
+    incoming_id = (request.headers.get("X-Request-ID") or "").strip()
+    req_id = incoming_id[:64] if incoming_id else str(uuid4())
+    request.state.request_id = req_id
+    t0 = time.perf_counter()
+    try:
+        response = await call_next(request)
+        duration_ms = (time.perf_counter() - t0) * 1000.0
+        record_api_request(duration_ms, response.status_code)
+        response.headers["X-Request-ID"] = req_id
+        return response
+    except Exception:
+        duration_ms = (time.perf_counter() - t0) * 1000.0
+        record_api_request(duration_ms, 500)
+        raise
+
+
 # Register API routes
 app.include_router(api_router, prefix="/api/v1")
 
@@ -96,6 +125,7 @@ app.include_router(api_router, prefix="/api/v1")
 @app.on_event("startup")
 async def startup_event():
     logger.info("Login API started successfully")
+    ws_manager.start_pubsub_listener()
     start_mqtt()
 
 
@@ -103,7 +133,9 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     logger.info("Login API shutting down")
+    await ws_manager.stop_pubsub_listener()
     stop_mqtt()
+    close_redis_client()
 
 
 # Public home endpoint
@@ -121,10 +153,16 @@ def home():
 def health(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
+        redis_health = check_redis_health()
+        mqtt_status = get_mqtt_status()
+        overall = "healthy" if redis_health.get("connected") else "degraded"
 
         return {
-            "status": "healthy",
-            "database": "connected"
+            "status": overall,
+            "database": "connected",
+            "redis": redis_health.get("status", "disconnected"),
+            "mqtt": "connected" if mqtt_status.get("connected") else "disconnected",
+            "websocket_connections": ws_manager.active_count(),
         }
 
     except Exception:
@@ -132,7 +170,8 @@ def health(db: Session = Depends(get_db)):
 
         return {
             "status": "unhealthy",
-            "database": "disconnected"
+            "database": "disconnected",
+            "redis": check_redis_health().get("status", "disconnected"),
         }
 
 

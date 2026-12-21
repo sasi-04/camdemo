@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Camera, LayoutDashboard, Radio, Settings, Sliders, WifiOff } from 'lucide-react'
+import { AppShell } from '../components/layout/AppShell'
+import { Badge, DisconnectedBanner } from '../components/ui'
+import { SettingsSection } from './sections/SettingsSection'
+import { wsService } from '../services/wsService'
 import {
   getMyCameras,
   getAssignedCameraParameters,
@@ -6,7 +11,7 @@ import {
 import '../styles/parameter-management.css'
 
 const LIVE_SYNC_INTERVAL_MS = 3000
-const USER_SECTIONS = new Set(['overview', 'cameras', 'configuration'])
+const USER_SECTIONS = new Set(['overview', 'cameras', 'configuration', 'settings'])
 
 function readUserSectionFromUrl() {
   const seg = window.location.pathname.replace(/^\/+|\/+$/g, '')
@@ -23,6 +28,7 @@ function UserDashboard({ session, onLogout }) {
   const [loading, setLoading] = useState(true)
   const [parameterLoading, setParameterLoading] = useState(false)
   const [error, setError] = useState('')
+  const [wsStatus, setWsStatus] = useState(() => wsService.getStatus())
 
   const sectionRef = useRef(section)
   const selectedCameraRef = useRef(selectedCamera)
@@ -144,13 +150,27 @@ function UserDashboard({ session, onLogout }) {
     const onPopState = () => setSection(readUserSectionFromUrl())
     window.addEventListener('popstate', onPopState)
 
+    const token = session?.access_token || sessionStorage.getItem('access_token')
+    const unsubStatus = wsService.onStatusChange(setWsStatus)
+    const unsubEvents = wsService.subscribe((envelope) => {
+      if (envelope.event === 'ws.reconnected' || envelope.event === 'camera.status') {
+        void syncUserState({ silent: true })
+      }
+    })
+    if (token) {
+      wsService.connect(token)
+    }
+
     return () => {
+      unsubStatus()
+      unsubEvents()
+      wsService.disconnect()
       window.clearInterval(timerId)
       window.removeEventListener('focus', triggerSilentSync)
       document.removeEventListener('visibilitychange', triggerSilentSync)
       window.removeEventListener('popstate', onPopState)
     }
-  }, [syncUserState])
+  }, [syncUserState, session?.access_token])
 
   const availableCameras = cameras.filter(
     (camera) => camera.status === 'allocated'
@@ -229,10 +249,12 @@ function UserDashboard({ session, onLogout }) {
     if (window.location.pathname !== path) {
       window.history.pushState({}, '', path)
     }
-    if (nextSection === 'overview' || nextSection === 'cameras') {
+    if (nextSection === 'overview' || nextSection === 'cameras' || nextSection === 'settings') {
       cameraViewVersionRef.current += 1
       setSection(nextSection)
-      void syncUserState({ silent: true })
+      if (nextSection !== 'settings') {
+        void syncUserState({ silent: true })
+      }
     } else if (nextSection === 'configuration') {
       if (selectedCamera) {
         setSection('configuration')
@@ -288,81 +310,67 @@ function UserDashboard({ session, onLogout }) {
     )
   }
 
+  const userNavGroups = [
+    {
+      id: 'workspace',
+      label: 'CAMERAS & PARAMETERS',
+      items: [
+        ['overview', 'Overview', LayoutDashboard],
+        ['cameras', 'My Cameras', Camera],
+        ['configuration', 'Camera Parameters', Sliders],
+      ],
+    },
+    {
+      id: 'account',
+      label: 'PREFERENCES',
+      items: [
+        ['settings', 'Settings', Settings],
+      ],
+    },
+  ]
+  const userNavItems = userNavGroups.flatMap((group) => group.items)
+
+  const pageTitle =
+    section === 'overview'
+      ? 'Dashboard Overview'
+      : section === 'cameras'
+        ? 'My Cameras'
+        : section === 'settings'
+          ? 'Settings'
+          : 'Camera Parameters'
+
+  const wsBadge =
+    wsStatus === 'connected' ? (
+      <Badge tone="success" icon={Radio}>WS Connected</Badge>
+    ) : wsStatus === 'reconnecting' || wsStatus === 'connecting' ? (
+      <Badge tone="warning" icon={Radio}>Reconnecting</Badge>
+    ) : wsStatus === 'unsupported' ? (
+      <Badge tone="info" icon={Radio}>Live Sync</Badge>
+    ) : (
+      <Badge tone="error" icon={WifiOff}>WS Disconnected</Badge>
+    )
+
   return (
-    <div className="admin-layout cc-layout">
-      <aside className="admin-sidebar">
-        <div className="admin-brand">
-          <div className="brand-icon">C</div>
-          <div>
-            <h2>Camera Control</h2>
-            <span>User Portal</span>
-          </div>
-        </div>
-
-        <div className="sidebar-label">MAIN MENU</div>
-
-        <nav className="admin-navigation">
-          <button
-            className={section === 'overview' ? 'nav-item active' : 'nav-item'}
-            onClick={() => handleSelectSection('overview')}
-          >
-            Overview
-          </button>
-
-          <button
-            className={section === 'cameras' ? 'nav-item active' : 'nav-item'}
-            onClick={() => handleSelectSection('cameras')}
-          >
-            My Cameras
-          </button>
-
-          <button
-            className={section === 'configuration' ? 'nav-item active' : 'nav-item'}
-            onClick={() => handleSelectSection('configuration')}
-          >
-            Camera Parameters
-          </button>
-        </nav>
-
-        <div className="sidebar-bottom">
-          <div className="admin-profile">
-            <div className="profile-avatar">
-              {(session.username || 'U')[0].toUpperCase()}
-            </div>
-            <div>
-              <strong>{session.username}</strong>
-              <span>Standard User</span>
-            </div>
-          </div>
-
-          <button className="sidebar-logout" onClick={onLogout}>
-            Logout
-          </button>
-        </div>
-      </aside>
-
-      <main className="admin-main">
-        <header className="admin-topbar">
-          <div>
-            <span className="breadcrumb">My Account /</span>
-            <h1>
-              {section === 'overview'
-                ? 'Dashboard Overview'
-                : section === 'cameras'
-                  ? 'My Cameras'
-                  : 'Camera Parameters'}
-            </h1>
-          </div>
-
-          <div className="topbar-user">
-            <div className="topbar-avatar">
-              {(session.username || 'U')[0].toUpperCase()}
-            </div>
-            <span>{session.username}</span>
-          </div>
-        </header>
-
-        <section className="admin-content">
+    <AppShell
+      brandTitle="Camera Control"
+      brandSubtitle="User Portal"
+      breadcrumb="My Account /"
+      pageTitle={pageTitle}
+      navItems={userNavItems}
+      navGroups={userNavGroups}
+      activeSection={section}
+      onNavigate={handleSelectSection}
+      session={session}
+      roleLabel="Standard User"
+      connectionBadge={wsBadge}
+      onLogout={onLogout}
+    >
+          {wsStatus === 'disconnected' && session?.access_token && (
+            <DisconnectedBanner
+              label="Real-time WebSocket disconnected."
+              detail="Reconnecting automatically; 3s REST sync fallback active."
+            />
+          )}
           {error && (
             <div className="admin-alert error">
               {error}
@@ -455,7 +463,10 @@ function UserDashboard({ session, onLogout }) {
                       </p>
                     )}
                   </div>
-                </>
+                  {section === 'settings' && (
+                <SettingsSection session={session} roleLabel="Standard User" />
+              )}
+            </>
               )}
 
               {section === 'cameras' && (
@@ -513,7 +524,10 @@ function UserDashboard({ session, onLogout }) {
                             >
                               View parameters
                             </button>
-                          </>
+                            {section === 'settings' && (
+                <SettingsSection session={session} roleLabel="Standard User" />
+              )}
+            </>
                         )}
                       </article>
                     ))}
@@ -601,11 +615,12 @@ function UserDashboard({ session, onLogout }) {
                   )}
                 </div>
               )}
+              {section === 'settings' && (
+                <SettingsSection session={session} roleLabel="Standard User" />
+              )}
             </>
           )}
-        </section>
-      </main>
-    </div>
+    </AppShell>
   )
 }
 

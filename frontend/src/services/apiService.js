@@ -226,3 +226,35 @@ export const saveBulkAdminCameraPermissions = (userId, cameraId, permissions) =>
     method: 'PUT',
     body: JSON.stringify({ user_id: userId, camera_id: cameraId, permissions, replace_all: true }),
   })
+
+export const getQueueStatus = () => apiRequest('/queue/status')
+export const getQueueDlq = (limit = 50) => apiRequest(`/queue/dlq?limit=${limit}`)
+export const reprocessDlqEntry = (entryId) =>
+  apiRequest(`/queue/dlq/${encodeURIComponent(entryId)}/reprocess`, { method: 'POST' })
+export const getQueueMessages = ({ source = 'all', search = '', page = 1, limit = 25 } = {}) => {
+  const qs = new URLSearchParams({ source, search, page: String(page), limit: String(limit) })
+  return apiRequest(`/queue/messages?${qs.toString()}`)
+}
+export const pauseWorkerProcessing = () => apiRequest('/queue/worker/pause', { method: 'POST' })
+export const resumeWorkerProcessing = () => apiRequest('/queue/worker/resume', { method: 'POST' })
+export const getQueueAudit = (limit = 50) => apiRequest(`/queue/audit?limit=${limit}`)
+
+export const getPassengerValidations = (limit = 50) => apiRequest(`/passenger/validations?limit=${limit}`)
+export const getPassengerValidationsPaged = ({ page = 1, limit = 25, search = '', bus_id = '', is_valid = '' } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (bus_id) qs.set('bus_id', bus_id)
+  if (is_valid !== '' && is_valid !== null && is_valid !== undefined) qs.set('is_valid', String(is_valid))
+  return apiRequest(`/passenger/validations/paged?${qs.toString()}`)
+}
+
+export const getSystemMonitoring = () => apiRequest('/monitoring/system')
+export const getMonitoringAlerts = () => apiRequest('/monitoring/alerts')
+export const acknowledgeMonitoringAlert = (alertId) =>
+  apiRequest(`/monitoring/alerts/${encodeURIComponent(alertId)}/acknowledge`, { method: 'POST' })
+export const getMonitoringThresholds = () => apiRequest('/monitoring/thresholds')
+export const updateMonitoringThresholds = (warning, critical) =>
+  apiRequest('/monitoring/thresholds', {
+    method: 'PUT',
+    body: JSON.stringify({ warning: Number(warning), critical: Number(critical) }),
+  })

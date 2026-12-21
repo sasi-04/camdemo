@@ -1,5 +1,5 @@
 
-from sqlalchemy import Column, Integer, String, Boolean
+from sqlalchemy import Column, DateTime, Integer, String, Boolean
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -38,6 +38,21 @@ class Camera(Base):
         nullable=False,
         default=True,
         server_default="true"
+    )
+
+    last_heartbeat_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    last_message_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    last_error = Column(
+        String(255),
+        nullable=True
     )
 
     assignments = relationship(

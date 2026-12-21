@@ -21,6 +21,28 @@ class Settings(BaseSettings):
     MQTT_PASSWORD: str = ""
     MQTT_TOPIC: str = "bus/+/passenger/validation"
     MQTT_CLIENT_ID: str = "passenger-validation-api"
+    MQTT_QOS: int = 1
+    MQTT_MAX_PAYLOAD_BYTES: int = 16384
+    MQTT_IGNORE_RETAINED: bool = False
+
+    # Redis & Stream Queue configuration
+    REDIS_URL: str = "redis://redis:6379/0"
+    REDIS_STREAM_NAME: str = "camera:messages"
+    REDIS_CONSUMER_GROUP: str = "camera:processors"
+    REDIS_DLQ_STREAM: str = "camera:messages:dlq"
+    REDIS_CONSUMER_NAME: str = "worker-1"
+    REDIS_BATCH_SIZE: int = 1
+    REDIS_BLOCK_MS: int = 5000
+    REDIS_PENDING_IDLE_MS: int = 30000
+    REDIS_SOCKET_TIMEOUT: float = 10.0
+    REDIS_SOCKET_CONNECT_TIMEOUT: float = 5.0
+    QUEUE_WARNING_THRESHOLD: int = 1000
+    QUEUE_CRITICAL_THRESHOLD: int = 5000
+
+    # Retry & Dead-Letter Queue configuration
+    MESSAGE_MAX_RETRIES: int = 5
+    MESSAGE_RETRY_BASE_DELAY: int = 2
+    MESSAGE_RETRY_MAX_DELAY: int = 60
 
     model_config = SettingsConfigDict(
         env_file=".env",

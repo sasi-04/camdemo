@@ -122,6 +122,9 @@ def get_all_cameras(
                 "stream_url": getattr(camera, "stream_url", None),
                 "is_active": camera.is_active,
                 "is_online": getattr(camera, "is_online", True),
+                "last_heartbeat_at": getattr(camera, "last_heartbeat_at", None),
+                "last_message_at": getattr(camera, "last_message_at", None),
+                "last_error": getattr(camera, "last_error", None),
             }
             for camera in cameras
         ]

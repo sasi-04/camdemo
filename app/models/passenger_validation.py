@@ -18,6 +18,9 @@ class PassengerValidation(Base):
 
     id = Column(Integer, primary_key=True, index=True)
 
+    # Unique message identifier for idempotent queue processing (nullable for legacy rows)
+    message_id = Column(String(64), nullable=True, unique=True, index=True)
+
     # Bus identifier, stored as text to preserve values such as 001
     bus_id = Column(String(20), nullable=False, index=True)
 

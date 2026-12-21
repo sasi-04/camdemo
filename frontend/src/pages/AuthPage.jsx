@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import FormInput from '../components/FormInput'
 import AuthMessage from '../components/AuthMessage'
+import { ThemeSwitcher } from '../components/ui'
 import { loginUser, registerUser } from '../services/authService'
 
 function AuthPage({ onLogin, initialNotice = '' }) {
@@ -102,6 +103,9 @@ function AuthPage({ onLogin, initialNotice = '' }) {
 
   return (
     <main className="auth-page">
+      <div className="auth-topbar-controls">
+        <ThemeSwitcher />
+      </div>
       <section className="auth-card">
         <div className="auth-header">
           <h1>{isRegister ? 'Create Account' : 'Welcome Back'}</h1>

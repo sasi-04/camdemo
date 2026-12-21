@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { ThemeProvider } from './context/ThemeContext'
+import { PreferencesProvider } from './context/PreferencesContext'
+import { wsService } from './services/wsService'
 import AuthPage from './pages/AuthPage'
 import AdminDashboard from './pages/AdminDashboard'
 import SuperAdminDashboard from './pages/SuperAdminDashboard'
@@ -27,6 +30,7 @@ function App() {
 
   useEffect(() => {
     const handleExpired = (event) => {
+      wsService.disconnect()
       sessionStorage.clear()
       window.history.replaceState({}, '', '/')
       setAuthNotice(event?.detail?.reason || '')
@@ -54,6 +58,7 @@ function App() {
   }
 
   async function handleLogout() {
+    wsService.disconnect()
     const token = sessionStorage.getItem('access_token')
     try {
       if (token) {
@@ -72,17 +77,21 @@ function App() {
     }
   }
 
-  if (!session) return <AuthPage onLogin={handleLogin} initialNotice={authNotice} />
-
-  if (session.role === 'super_admin') {
-    return <SuperAdminDashboard session={session} onLogout={handleLogout} />
-  }
-
-  if (session.role === 'admin') {
-    return <AdminDashboard session={session} onLogout={handleLogout} />
-  }
-
-  return <UserDashboard session={session} onLogout={handleLogout} />
+  return (
+    <ThemeProvider>
+      <PreferencesProvider>
+        {!session ? (
+          <AuthPage onLogin={handleLogin} initialNotice={authNotice} />
+        ) : session.role === 'super_admin' ? (
+          <SuperAdminDashboard session={session} onLogout={handleLogout} />
+        ) : session.role === 'admin' ? (
+          <AdminDashboard session={session} onLogout={handleLogout} />
+        ) : (
+          <UserDashboard session={session} onLogout={handleLogout} />
+        )}
+      </PreferencesProvider>
+    </ThemeProvider>
+  )
 }
 
 export default App

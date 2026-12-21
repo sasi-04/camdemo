@@ -8,3 +8,4 @@ pwdlib[argon2]
 PyJWT
 slowapi
 paho-mqtt
+redis>=5.0.0

@@ -1,8 +1,13 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import UserDashboard from '../pages/UserDashboard'
 import ManagementDashboard from '../pages/ManagementDashboard'
+import { Badge, DataTable, Dialog, EmptyState } from '../components/ui'
+import { ReportsHistorySection, escapeCsvCell } from '../pages/sections/ReportsHistorySection'
+import { PreferencesProvider } from '../context/PreferencesContext'
+import { ThemeProvider } from '../context/ThemeContext'
+import { wsService } from '../services/wsService'
 import * as apiService from '../services/apiService'
 
 function mockFetchJson(impl) {
@@ -849,5 +854,336 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     refreshedCheckboxes = screen.getAllByRole('checkbox')
     expect(refreshedCheckboxes[0]).not.toBeChecked()
     expect(refreshedCheckboxes[1]).not.toBeChecked()
+  })
+
+  it('displays Queue & Validations tab with Redis metrics, DLQ entries, and passenger validations', async () => {
+    mockBaseManagementApis()
+    vi.spyOn(apiService, 'getQueueStatus').mockResolvedValue({
+      redis: { connected: true, status: 'connected' },
+      mqtt: { connected: true, topic: 'bus/+/passenger/validation', qos: 1 },
+      stream_name: 'camera:messages',
+      dlq_stream: 'camera:messages:dlq',
+      stream_length: 3,
+      pending_count: 1,
+      dlq_length: 1,
+      worker: { alive: true },
+      metrics: { messages_received: 12, messages_processed: 11, db_inserts: 10, retry_attempts: 2, validation_rejections: 1, duplicates_skipped: 0 },
+    })
+    vi.spyOn(apiService, 'getQueueDlq').mockResolvedValue({
+      messages: [
+        { dlq_id: '100-0', topic: 'bus/001/passenger/validation', raw_payload: '201001#Sasi#sasi_test', retry_count: '5', last_error: 'DB timeout' },
+      ],
+    })
+    vi.spyOn(apiService, 'getPassengerValidations').mockResolvedValue([
+      { id: 1, bus_id: '001', username: 'user01', passenger_name: 'Arun Kumar', status_code: '201', is_valid: true, message_id: 'msg-1', received_at: '2026-12-18T10:00:00Z' },
+    ])
+    const reprocessSpy = vi.spyOn(apiService, 'reprocessDlqEntry').mockResolvedValue({ dlq_id: '100-0' })
+
+    render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
+    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Queue Management' })[0])
+    await waitFor(() => expect(screen.getByText('MQTT → Redis → Worker Pipeline')).toBeInTheDocument())
+    expect(screen.getByText('10 saved')).toBeInTheDocument()
+    expect(screen.getByText('201001#Sasi#sasi_test')).toBeInTheDocument()
+    expect(screen.getByText('Arun Kumar')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reprocess' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Replay' }))
+    await waitFor(() => expect(reprocessSpy).toHaveBeenCalledWith('100-0'))
+  })
+
+  it('navigates across Live Camera Status, Message Explorer, System Monitoring, Alerts, Reports, and Settings', async () => {
+    mockBaseManagementApis()
+    vi.spyOn(apiService, 'getQueueStatus').mockResolvedValue({
+      redis: { connected: true, status: 'connected' },
+      mqtt: { connected: false, broker_host: 'emqx-edge', broker_port: 1883, topic: 'bus/+/passenger/validation', qos: 1 },
+      active_queue_count: 2,
+      unread_count: 2,
+      stream_length: 5,
+      pending_count: 0,
+      dlq_length: 1,
+      alert_level: 'normal',
+      worker: { alive: true, consumer: 'worker-1', status: 'running' },
+      metrics: { messages_received: 5, messages_processed: 4, db_inserts: 4, retry_attempts: 1, validation_rejections: 0, duplicates_skipped: 0 },
+    })
+    vi.spyOn(apiService, 'getQueueDlq').mockResolvedValue({
+      messages: [
+        { dlq_id: '200-0', topic: 'bus/002/passenger/validation', raw_payload: '201002#Test#user02', retry_count: '5', last_error: 'DB timeout' },
+      ],
+    })
+    vi.spyOn(apiService, 'getPassengerValidations').mockResolvedValue([
+      { id: 1, bus_id: '001', username: 'user01', passenger_name: 'Arun Kumar', status_code: '201', is_valid: true, validation_reason: 'Passenger verified successfully', message_id: 'msg-1', received_at: '2026-12-18T10:00:00Z' },
+    ])
+
+    render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
+    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+
+    // Live Camera Status
+    fireEvent.click(screen.getByRole('button', { name: 'Live Camera Status' }))
+    await waitFor(() => expect(screen.getByText('Total Cameras')).toBeInTheDocument())
+    fireEvent.click(screen.getAllByRole('button', { name: 'Inspect' })[0])
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    // Message Explorer
+    fireEvent.click(screen.getByRole('button', { name: 'Message Explorer' }))
+    await waitFor(() => expect(screen.getByText('msg-1')).toBeInTheDocument())
+    fireEvent.click(screen.getAllByRole('button', { name: 'Payload' })[0])
+    expect(screen.getByText('201002#Test#user02')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    // System Monitoring
+    fireEvent.click(screen.getByRole('button', { name: 'System Monitoring' }))
+    await waitFor(() => expect(screen.getByText('Infrastructure & Service Monitoring')).toBeInTheDocument())
+
+    // Alerts & Notifications (detects MQTT disconnected + DLQ non-empty from real status)
+    fireEvent.click(screen.getByRole('button', { name: 'Alerts & Notifications' }))
+    await waitFor(() => expect(screen.getByText('EMQX MQTT subscriber disconnected')).toBeInTheDocument())
+    expect(screen.getByText('Dead-letter queue requires operator review')).toBeInTheDocument()
+
+    // Reports & History
+    fireEvent.click(screen.getByRole('button', { name: 'Reports & History' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled())
+
+    // Settings
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    await waitFor(() => expect(screen.getByText('Operator Profile')).toBeInTheDocument())
+  })
+})
+
+describe('Design System & Theme Foundation', () => {
+  it('switches between Light and Dark themes and persists selection in localStorage', () => {
+    localStorage.clear()
+    render(<App />)
+
+    const darkBtn = screen.getByRole('button', { name: 'Dark theme' })
+    fireEvent.click(darkBtn)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(localStorage.getItem('cc_theme')).toBe('dark')
+
+    const lightBtn = screen.getByRole('button', { name: 'Light theme' })
+    fireEvent.click(lightBtn)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(localStorage.getItem('cc_theme')).toBe('light')
+  })
+
+  it('restores persisted Dark theme on mount', () => {
+    localStorage.setItem('cc_theme', 'dark')
+    render(<App />)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    localStorage.clear()
+  })
+
+  it('renders DataTable, Badge, EmptyState, and Dialog primitives cleanly', () => {
+    const onConfirm = vi.fn()
+    const onClose = vi.fn()
+    render(
+      <div>
+        <Badge tone="success">Healthy</Badge>
+        <DataTable
+          columns={[
+            { key: 'id', header: 'ID', numeric: true },
+            { key: 'name', header: 'Camera' },
+          ]}
+          rows={[{ id: 1, name: 'CAM 1' }]}
+        />
+        <EmptyState title="No alerts" description="All services healthy" />
+        <Dialog open title="Confirm Replay" onConfirm={onConfirm} onClose={onClose}>
+          <p>Replay this message?</p>
+        </Dialog>
+      </div>
+    )
+    expect(screen.getByText('Healthy')).toBeInTheDocument()
+    expect(screen.getByText('CAM 1')).toBeInTheDocument()
+    expect(screen.getByText('No alerts')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles WebSocket connect, event dedupe, malformed payloads, reconnect, and disconnect cleanup', () => {
+    vi.useFakeTimers()
+    const createdSockets = []
+    class MockWebSocket {
+      static OPEN = 1
+      constructor(url) {
+        this.url = url
+        this.readyState = MockWebSocket.OPEN
+        this.sent = []
+        createdSockets.push(this)
+      }
+      send(data) { this.sent.push(data) }
+      close() { this.readyState = 3 }
+    }
+    vi.stubGlobal('WebSocket', MockWebSocket)
+
+    const received = []
+    const statuses = []
+    const unsubEvt = wsService.subscribe((e) => received.push(e))
+    const unsubSt = wsService.onStatusChange((s) => statuses.push(s))
+
+    wsService.connect('jwt-token-1')
+    expect(createdSockets).toHaveLength(1)
+    expect(createdSockets[0].url).toContain('/api/v1/ws?token=jwt-token-1')
+
+    createdSockets[0].onopen()
+    expect(wsService.getStatus()).toBe('connected')
+
+    // Valid + duplicate event_id + malformed JSON
+    createdSockets[0].onmessage({ data: JSON.stringify({ event: 'queue.updated', event_id: 'ev-1', data: { active_queue_count: 5 } }) })
+    createdSockets[0].onmessage({ data: JSON.stringify({ event: 'queue.updated', event_id: 'ev-1', data: { active_queue_count: 5 } }) })
+    createdSockets[0].onmessage({ data: 'not-valid-json' })
+    expect(received).toHaveLength(1)
+    expect(received[0].data.active_queue_count).toBe(5)
+
+    // Unexpected close triggers reconnect backoff
+    createdSockets[0].onclose({ code: 1006 })
+    expect(wsService.getStatus()).toBe('reconnecting')
+    vi.advanceTimersByTime(1100)
+    expect(createdSockets).toHaveLength(2)
+
+    wsService.disconnect()
+    expect(wsService.getStatus()).toBe('disconnected')
+    expect(statuses).toContain('connected')
+
+    unsubEvt()
+    unsubSt()
+    vi.unstubAllGlobals()
+  })
+
+  it('supports Pause Worker confirmation and Alert Acknowledge actions in ManagementDashboard', async () => {
+    vi.spyOn(apiService, 'getAdminUsers').mockResolvedValue({ users: [] })
+    vi.spyOn(apiService, 'getAdminCameras').mockResolvedValue({ cameras: [{ id: 1, camera_name: 'CAM 1', is_active: true, is_online: false }] })
+    vi.spyOn(apiService, 'getSuperAdminParameters').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getParameterTypes').mockResolvedValue({ parameter_types: [] })
+    vi.spyOn(apiService, 'getParameterPolicies').mockResolvedValue({ policies: [] })
+    vi.spyOn(apiService, 'getCameraPermissions').mockResolvedValue({ permissions: [] })
+    vi.spyOn(apiService, 'getQueueStatus').mockResolvedValue({
+      redis: { connected: true, status: 'connected' },
+      mqtt: { connected: false, broker_host: 'emqx-edge', broker_port: 1883, topic: 'bus/+/passenger/validation', qos: 1 },
+      active_queue_count: 0,
+      unread_count: 0,
+      stream_length: 0,
+      pending_count: 0,
+      dlq_length: 0,
+      alert_level: 'normal',
+      worker: { alive: true, paused: false, consumer: 'worker-1', status: 'running' },
+      metrics: { messages_received: 0, messages_processed: 0, db_inserts: 0, retry_attempts: 0, validation_rejections: 0, duplicates_skipped: 0 },
+    })
+    vi.spyOn(apiService, 'getQueueDlq').mockResolvedValue({ messages: [] })
+    vi.spyOn(apiService, 'getPassengerValidations').mockResolvedValue([])
+    vi.spyOn(apiService, 'getQueueAudit').mockResolvedValue({ entries: [] })
+    vi.spyOn(apiService, 'getSystemMonitoring').mockResolvedValue(null)
+    vi.spyOn(apiService, 'getMonitoringAlerts').mockResolvedValue({
+      active_count: 1,
+      alerts: [{ alert_id: 'mqtt-disconnected', severity: 'critical', title: 'EMQX MQTT subscriber disconnected', source: 'EMQX', description: 'Offline', timestamp: '2026-12-18T10:00:00Z', status: 'active', acknowledged: false }],
+      history: [],
+    })
+    const pauseSpy = vi.spyOn(apiService, 'pauseWorkerProcessing').mockResolvedValue({ paused: true })
+    const ackSpy = vi.spyOn(apiService, 'acknowledgeMonitoringAlert').mockResolvedValue({ acknowledged: true })
+
+    render(<ManagementDashboard session={{ username: 'superadmin', user_id: '15', role: 'super_admin' }} onLogout={vi.fn()} superAdmin />)
+    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Queue Management' })[0])
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pause Processing' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Pause Processing' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Pause' }))
+    await waitFor(() => expect(pauseSpy).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Alerts & Notifications' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Acknowledge' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }))
+    await waitFor(() => expect(ackSpy).toHaveBeenCalledWith('mqtt-disconnected'))
+  })
+
+  it('splits sidebar navigation into functional groups according to role and use', async () => {
+    vi.spyOn(apiService, 'getAdminUsers').mockResolvedValue({ users: [] })
+    vi.spyOn(apiService, 'getAdminCameras').mockResolvedValue({ cameras: [] })
+    vi.spyOn(apiService, 'getSuperAdminParameters').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getAdminParameterCatalog').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getAdminParameterLibrary').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getParameterTypes').mockResolvedValue({ parameter_types: [] })
+    vi.spyOn(apiService, 'getAdminParameterTypes').mockResolvedValue({ parameter_types: [] })
+    vi.spyOn(apiService, 'getParameterPolicies').mockResolvedValue({ policies: [] })
+    vi.spyOn(apiService, 'getCameraPermissions').mockResolvedValue({ permissions: [] })
+    vi.spyOn(apiService, 'getAdminCameraPermissions').mockResolvedValue({ permissions: [] })
+    vi.spyOn(apiService, 'getQueueStatus').mockResolvedValue(null)
+    vi.spyOn(apiService, 'getQueueDlq').mockResolvedValue({ messages: [] })
+    vi.spyOn(apiService, 'getPassengerValidations').mockResolvedValue([])
+    vi.spyOn(apiService, 'getQueueAudit').mockResolvedValue({ entries: [] })
+    vi.spyOn(apiService, 'getSystemMonitoring').mockResolvedValue(null)
+    vi.spyOn(apiService, 'getMonitoringAlerts').mockResolvedValue({ active_count: 0, alerts: [], history: [] })
+    vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({ cameras: [] })
+
+    const { unmount } = render(
+      <ManagementDashboard session={{ username: 'superadmin', user_id: '15', role: 'super_admin' }} onLogout={vi.fn()} superAdmin />,
+    )
+    await waitFor(() => expect(screen.getByRole('group', { name: 'MONITORING & OPERATIONS' })).toBeInTheDocument())
+
+    expect(within(screen.getByRole('group', { name: 'MONITORING & OPERATIONS' })).getByRole('button', { name: 'Live Camera Status' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'MQTT & REDIS PIPELINE' })).getByRole('button', { name: 'Queue Management' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'CAMERA & PARAMETERS' })).getByRole('button', { name: 'Camera Management' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ACCESS & GOVERNANCE' })).getByRole('button', { name: 'Role Access Policies' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'PREFERENCES' })).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+    unmount()
+
+    const { unmount: unmountAdmin } = render(
+      <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
+    )
+    await waitFor(() => expect(screen.getByRole('group', { name: 'CAMERA & PARAMETERS' })).toBeInTheDocument())
+    expect(within(screen.getByRole('group', { name: 'CAMERA & PARAMETERS' })).queryByRole('button', { name: 'Camera Management' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ACCESS & GOVERNANCE' })).queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
+    unmountAdmin()
+
+    render(<UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('group', { name: 'CAMERAS & PARAMETERS' })).toBeInTheDocument())
+    expect(within(screen.getByRole('group', { name: 'CAMERAS & PARAMETERS' })).getByRole('button', { name: 'My Cameras' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'PREFERENCES' })).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+  })
+
+  it('protects CSV exports against formula injection and renders Tamil/Unicode safely with accessible Dialog Escape handling', () => {
+    expect(escapeCsvCell('=CMD()')).toBe("'=CMD()")
+    expect(escapeCsvCell('+1+1')).toBe("'+1+1")
+    expect(escapeCsvCell('-2*3')).toBe("'-2*3")
+    expect(escapeCsvCell('@SUM(A1)')).toBe("'@SUM(A1)")
+    expect(escapeCsvCell('=1,2"3')).toBe(`"'=1,2""3"`)
+    expect(escapeCsvCell('Arun, "K"')).toBe('"Arun, ""K"""')
+
+    const onClose = vi.fn()
+    render(
+      <ThemeProvider>
+        <PreferencesProvider>
+          <ReportsHistorySection
+            validations={[
+              {
+                id: 1,
+                bus_id: '001',
+                username: 'user_ta',
+                passenger_name: 'அருண் குமார் <script>alert(1)</script>',
+                status_code: '201',
+                is_valid: true,
+                validation_reason: 'ok',
+                message_id: 'msg-unicode-1',
+                received_at: '2026-12-18T10:00:00Z',
+              },
+            ]}
+            queueStatus={{ metrics: { db_inserts: 1, validation_rejections: 0, duplicates_skipped: 0 } }}
+            onRefresh={vi.fn()}
+          />
+          <Dialog open onClose={onClose} title="Confirm Action" confirmLabel="Confirm">
+            Are you sure?
+          </Dialog>
+        </PreferencesProvider>
+      </ThemeProvider>,
+    )
+
+    expect(screen.getByText('அருண் குமார் <script>alert(1)</script>')).toBeInTheDocument()
+    const dlg = screen.getByRole('dialog')
+    expect(dlg).toHaveAttribute('aria-modal', 'true')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

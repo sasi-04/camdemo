@@ -445,7 +445,7 @@ def test_mqtt_message_processing_and_lifecycle(db_session):
     # Test on_connect subscription and duplicate start_mqtt guard
     mock_client = MagicMock()
     mqtt_client.on_connect(mock_client, None, None, 0, None)
-    mock_client.subscribe.assert_called_once_with(settings.MQTT_TOPIC)
+    mock_client.subscribe.assert_called_once_with(settings.MQTT_TOPIC, qos=settings.MQTT_QOS)
 
     with patch("app.services.mqtt_client.mqtt.Client", return_value=mock_client):
         mqtt_client.mqtt_client = None

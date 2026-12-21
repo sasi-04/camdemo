@@ -20,8 +20,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# 6. Copy application source
+# 6. Copy application source & migrations
 COPY ./app ./app
+COPY alembic.ini .
+COPY ./alembic ./alembic
 
 # 7. Give application user ownership
 RUN chown -R appuser:appgroup /code

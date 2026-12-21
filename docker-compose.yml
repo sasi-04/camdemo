@@ -1,4 +1,3 @@
-
 services:
   api:
     build:
@@ -16,16 +15,28 @@ services:
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
 
-      # MQTT Configuration
+      # External EMQX MQTT Configuration
       MQTT_BROKER_HOST: ${MQTT_BROKER_HOST:-emqx-edge}
       MQTT_BROKER_PORT: ${MQTT_BROKER_PORT:-1883}
       MQTT_USERNAME: ${MQTT_USERNAME:-mqtt_test}
       MQTT_PASSWORD: ${MQTT_PASSWORD}
       MQTT_TOPIC: ${MQTT_TOPIC:-bus/+/passenger/validation}
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-passenger-validation-api}
+      MQTT_QOS: ${MQTT_QOS:-1}
+
+      # Redis Queue Configuration
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_STREAM_NAME: ${REDIS_STREAM_NAME:-camera:messages}
+      REDIS_CONSUMER_GROUP: ${REDIS_CONSUMER_GROUP:-camera:processors}
+      REDIS_DLQ_STREAM: ${REDIS_DLQ_STREAM:-camera:messages:dlq}
+      REDIS_CONSUMER_NAME: ${REDIS_CONSUMER_NAME:-worker-1}
+      REDIS_SOCKET_TIMEOUT: ${REDIS_SOCKET_TIMEOUT:-10.0}
+      REDIS_SOCKET_CONNECT_TIMEOUT: ${REDIS_SOCKET_CONNECT_TIMEOUT:-5.0}
 
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
     restart: unless-stopped
@@ -54,6 +65,108 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: login_worker
+
+    command: ["python", "-m", "app.services.message_worker"]
+
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET}
+
+      # Redis Queue & Retry Configuration
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_STREAM_NAME: ${REDIS_STREAM_NAME:-camera:messages}
+      REDIS_CONSUMER_GROUP: ${REDIS_CONSUMER_GROUP:-camera:processors}
+      REDIS_DLQ_STREAM: ${REDIS_DLQ_STREAM:-camera:messages:dlq}
+      REDIS_CONSUMER_NAME: ${REDIS_CONSUMER_NAME:-worker-1}
+      REDIS_BATCH_SIZE: ${REDIS_BATCH_SIZE:-1}
+      REDIS_BLOCK_MS: ${REDIS_BLOCK_MS:-5000}
+      REDIS_PENDING_IDLE_MS: ${REDIS_PENDING_IDLE_MS:-30000}
+      REDIS_SOCKET_TIMEOUT: ${REDIS_SOCKET_TIMEOUT:-10.0}
+      REDIS_SOCKET_CONNECT_TIMEOUT: ${REDIS_SOCKET_CONNECT_TIMEOUT:-5.0}
+      MESSAGE_MAX_RETRIES: ${MESSAGE_MAX_RETRIES:-5}
+      MESSAGE_RETRY_BASE_DELAY: ${MESSAGE_RETRY_BASE_DELAY:-2}
+      MESSAGE_RETRY_MAX_DELAY: ${MESSAGE_RETRY_MAX_DELAY:-60}
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    restart: unless-stopped
+    init: true
+    read_only: true
+
+    tmpfs:
+      - /tmp
+
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -m
+        - app.services.message_worker
+        - --healthcheck
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+
+    container_name: login_redis
+
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - "60"
+      - "1000"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+
+    volumes:
+      - redis_data:/data
+
+    restart: unless-stopped
+
+    healthcheck:
+      test:
+        - CMD
+        - redis-cli
+        - ping
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   db:
     image: postgres:18
@@ -90,3 +203,4 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:

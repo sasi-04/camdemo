@@ -22,6 +22,7 @@ from app.schemas.super_admin import (
     ParameterTypeCreate,
     ParameterTypeUpdate,
 )
+from app.services import event_bus
 
 password_hash = PasswordHash.recommended()
 
@@ -377,6 +378,11 @@ def set_camera_online_status(
         raise HTTPException(status_code=404, detail="Camera not found")
     camera.is_online = data.is_online
     db.commit()
+    event_bus.publish_event(
+        "camera.status",
+        {"camera_id": camera.id, "camera_name": camera.camera_name, "is_online": camera.is_online, "is_active": camera.is_active},
+        roles=["admin", "super_admin", "user"],
+    )
     return {
         "message": f"Camera '{camera.camera_name}' is now {'online' if data.is_online else 'offline'}",
         "id": camera.id,
@@ -401,6 +407,12 @@ def activate_camera(
         db.rollback()
         raise HTTPException(status_code=500, detail="Unable to activate camera")
 
+    event_bus.publish_event(
+        "camera.status",
+        {"camera_id": camera.id, "camera_name": camera.camera_name, "is_online": getattr(camera, "is_online", True), "is_active": True},
+        roles=["admin", "super_admin", "user"],
+    )
+
     return {
         "message": f"Camera '{camera.camera_name}' activated successfully",
         "id": camera.id,
@@ -424,6 +436,12 @@ def deactivate_camera(
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Unable to deactivate camera")
+
+    event_bus.publish_event(
+        "camera.status",
+        {"camera_id": camera.id, "camera_name": camera.camera_name, "is_online": getattr(camera, "is_online", True), "is_active": False},
+        roles=["admin", "super_admin", "user"],
+    )
 
     return {
         "message": f"Camera '{camera.camera_name}' deactivated successfully",

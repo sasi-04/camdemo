@@ -37,6 +37,8 @@ def _configure_test_env() -> tuple[str, str, str]:
     test_db_url = f"postgresql+psycopg://{pg_user}:{pg_pass}@localhost:5433/{TEST_DB_NAME}"
     os.environ["DATABASE_URL"] = test_db_url
     os.environ["JWT_SECRET"] = jwt_secret
+    os.environ.setdefault("REDIS_SOCKET_CONNECT_TIMEOUT", "0.2")
+    os.environ.setdefault("REDIS_SOCKET_TIMEOUT", "0.5")
     return pg_user, pg_pass, test_db_url
 
 

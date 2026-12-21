@@ -1,5 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Activity,
+  Bell,
+  Camera,
+  Database,
+  FileBarChart2,
+  KeyRound,
+  LayoutDashboard,
+  ListChecks,
+  MessageSquareText,
+  Radio,
+  Server,
+  Settings,
+  ShieldCheck,
+  Sliders,
+  UserCheck,
+  UserCog,
+  Users,
+  WifiOff,
+} from 'lucide-react'
+import { AppShell } from '../components/layout/AppShell'
+import { Badge, DisconnectedBanner } from '../components/ui'
+import { wsService } from '../services/wsService'
+import { OverviewSection } from './sections/OverviewSection'
+import { LiveCameraStatusSection } from './sections/LiveCameraStatusSection'
+import { PassengerValidationSection } from './sections/PassengerValidationSection'
+import { MessageExplorerSection } from './sections/MessageExplorerSection'
+import { QueueManagementSection } from './sections/QueueManagementSection'
+import { SystemMonitoringSection } from './sections/SystemMonitoringSection'
+import { AlertsSection } from './sections/AlertsSection'
+import { ReportsHistorySection } from './sections/ReportsHistorySection'
+import { SettingsSection } from './sections/SettingsSection'
+import {
   allocateCamerasToUser,
   changeCameraAssignmentStatus,
   createCamera,
@@ -35,22 +67,75 @@ import {
   setCameraParameterActive,
   setAdminParameterActive,
   getAssignedCameraParameters,
+  getQueueStatus,
+  getQueueDlq,
+  reprocessDlqEntry,
+  pauseWorkerProcessing,
+  resumeWorkerProcessing,
+  getQueueAudit,
+  getPassengerValidations,
+  getSystemMonitoring,
+  getMonitoringAlerts,
+  acknowledgeMonitoringAlert,
+  updateMonitoringThresholds,
 } from '../services/apiService'
 import '../styles/parameter-management.css'
 
 const LIVE_SYNC_INTERVAL_MS = 3000
 
-const NAV_SHARED = [
-  ['overview', 'Overview'],
-  ['users', 'User Management'],
-  ['cameras', 'Camera Management'],
-  ['users-cameras', 'User & Camera Allocation'],
-  ['parameter-allocation', 'Camera Parameter Allocation'],
-  ['configuration', 'Camera Configuration'],
-  ['parameter-library', 'Parameter Library'],
-  ['access-policies', 'Role Access Policies'],
-  ['user-permissions', 'User Parameter Permissions'],
+const SUPER_ADMIN_ONLY_SECTIONS = new Set(['access-policies', 'cameras', 'users'])
+
+const NAV_GROUPS = [
+  {
+    id: 'monitoring',
+    label: 'MONITORING & OPERATIONS',
+    items: [
+      ['overview', 'Overview', LayoutDashboard],
+      ['live-cameras', 'Live Camera Status', Radio],
+      ['passenger-validation', 'Passenger Validation', UserCheck],
+      ['alerts', 'Alerts & Notifications', Bell],
+    ],
+  },
+  {
+    id: 'pipeline',
+    label: 'MQTT & REDIS PIPELINE',
+    items: [
+      ['message-explorer', 'Message Explorer', MessageSquareText],
+      ['queue-monitor', 'Queue Management', Activity],
+      ['system-monitoring', 'System Monitoring', Server],
+      ['reports', 'Reports & History', FileBarChart2],
+    ],
+  },
+  {
+    id: 'configuration',
+    label: 'CAMERA & PARAMETERS',
+    items: [
+      ['cameras', 'Camera Management', Camera],
+      ['parameter-library', 'Parameter Library', Database],
+      ['parameter-allocation', 'Camera Parameter Allocation', ListChecks],
+      ['configuration', 'Camera Configuration', Sliders],
+    ],
+  },
+  {
+    id: 'access',
+    label: 'ACCESS & GOVERNANCE',
+    items: [
+      ['users', 'User Management', Users],
+      ['users-cameras', 'User & Camera Allocation', UserCog],
+      ['user-permissions', 'User Parameter Permissions', KeyRound],
+      ['access-policies', 'Role Access Policies', ShieldCheck],
+    ],
+  },
+  {
+    id: 'account',
+    label: 'PREFERENCES',
+    items: [
+      ['settings', 'Settings', Settings],
+    ],
+  },
 ]
+
+const NAV_SHARED = NAV_GROUPS.flatMap((group) => group.items)
 
 const VALID_SECTIONS = new Set(NAV_SHARED.map(([id]) => id))
 
@@ -98,6 +183,15 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   const [definitions, setDefinitions] = useState([])
   const [policies, setPolicies] = useState([])
   const [permissions, setPermissions] = useState([])
+  const [queueStatus, setQueueStatus] = useState(null)
+  const [dlqMessages, setDlqMessages] = useState([])
+  const [passengerValidations, setPassengerValidations] = useState([])
+  const [auditEntries, setAuditEntries] = useState([])
+  const [systemMonitoring, setSystemMonitoring] = useState(null)
+  const [alertsPayload, setAlertsPayload] = useState(null)
+  const [reprocessingDlqId, setReprocessingDlqId] = useState(null)
+  const [workerControlBusy, setWorkerControlBusy] = useState(false)
+  const [wsStatus, setWsStatus] = useState(() => wsService.getStatus())
   const [loading, setLoading] = useState(true)
   const [working, setWorking] = useState(false)
   const [message, setMessage] = useState('')
@@ -175,9 +269,20 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   permissionFormRef.current = permissionForm
   editingParameterIdRef.current = editingParameterId
 
-  const navItems = superAdmin
-    ? NAV_SHARED
-    : NAV_SHARED.filter(([id]) => id !== 'access-policies' && id !== 'cameras' && id !== 'users')
+  const navGroups = useMemo(
+    () =>
+      NAV_GROUPS.map((group) => ({
+        ...group,
+        items: superAdmin
+          ? group.items
+          : group.items.filter(([id]) => !SUPER_ADMIN_ONLY_SECTIONS.has(id)),
+      })).filter((group) => group.items.length > 0),
+    [superAdmin],
+  )
+  const navItems = useMemo(
+    () => navGroups.flatMap((group) => group.items),
+    [navGroups],
+  )
   const normalUsers = useMemo(
     () => users.filter((user) => user.role === 'user'),
     [users]
@@ -237,7 +342,21 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       setError('')
     }
     try {
-      const [userResult, cameraResult, catalogResult, libraryResult, typesResult, policyResult, permissionResult] = await Promise.all([
+      const [
+        userResult,
+        cameraResult,
+        catalogResult,
+        libraryResult,
+        typesResult,
+        policyResult,
+        permissionResult,
+        queueResult,
+        dlqResult,
+        validationsResult,
+        auditResult,
+        monitoringResult,
+        alertsResult,
+      ] = await Promise.all([
         getAdminUsers(),
         getAdminCameras(),
         superAdmin ? getSuperAdminParameters() : getAdminParameterCatalog(),
@@ -245,7 +364,31 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         superAdmin ? getParameterTypes() : getAdminParameterTypes(),
         superAdmin ? getParameterPolicies() : Promise.resolve({ policies: [] }),
         superAdmin ? getCameraPermissions() : getAdminCameraPermissions(),
+        getQueueStatus().catch(() => null),
+        getQueueDlq(20).catch(() => null),
+        getPassengerValidations(25).catch(() => null),
+        getQueueAudit(30).catch(() => null),
+        getSystemMonitoring().catch(() => null),
+        getMonitoringAlerts().catch(() => null),
       ])
+      if (queueResult && typeof queueResult === 'object') {
+        setQueueStatus(queueResult)
+      }
+      if (dlqResult && Array.isArray(dlqResult.messages)) {
+        setDlqMessages(dlqResult.messages)
+      }
+      if (Array.isArray(validationsResult)) {
+        setPassengerValidations(validationsResult)
+      }
+      if (auditResult && Array.isArray(auditResult.entries)) {
+        setAuditEntries(auditResult.entries)
+      }
+      if (monitoringResult && typeof monitoringResult === 'object') {
+        setSystemMonitoring(monitoringResult)
+      }
+      if (alertsResult && Array.isArray(alertsResult.alerts)) {
+        setAlertsPayload(alertsResult)
+      }
       const nextUsers = listFrom(userResult, 'users')
       const nextCameras = listFrom(cameraResult, 'cameras')
       const nextCatalog = listFrom(catalogResult, 'parameters')
@@ -410,13 +553,65 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     const onPopState = () => setSection(readSectionFromUrl())
     window.addEventListener('popstate', onPopState)
 
+    let wsRefreshTimer = null
+    const scheduleWsRefresh = () => {
+      if (wsRefreshTimer) return
+      wsRefreshTimer = window.setTimeout(() => {
+        wsRefreshTimer = null
+        void loadDashboard({ silent: true })
+      }, 250)
+    }
+
+    const token = session?.access_token || sessionStorage.getItem('access_token')
+    const unsubStatus = wsService.onStatusChange(setWsStatus)
+    const unsubEvents = wsService.subscribe((envelope) => {
+      if (envelope.event === 'camera.status' && envelope.data?.camera_id) {
+        setCameras((prev) =>
+          prev.map((cam) =>
+            Number(cam.id) === Number(envelope.data.camera_id)
+              ? {
+                  ...cam,
+                  is_online: envelope.data.is_online ?? cam.is_online,
+                  is_active: envelope.data.is_active ?? cam.is_active,
+                }
+              : cam
+          )
+        )
+      } else if (envelope.event === 'worker.status' && envelope.data) {
+        setQueueStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                worker: { ...prev.worker, ...envelope.data },
+              }
+            : prev
+        )
+      } else if (
+        envelope.event === 'ws.reconnected' ||
+        envelope.event === 'queue.updated' ||
+        envelope.event === 'message.processed' ||
+        envelope.event === 'message.dlq' ||
+        envelope.event === 'alert.resolved' ||
+        envelope.event === 'alert.created'
+      ) {
+        scheduleWsRefresh()
+      }
+    })
+    if (token) {
+      wsService.connect(token)
+    }
+
     return () => {
+      if (wsRefreshTimer) window.clearTimeout(wsRefreshTimer)
+      unsubStatus()
+      unsubEvents()
+      wsService.disconnect()
       window.clearInterval(timerId)
       window.removeEventListener('focus', triggerSilentSync)
       document.removeEventListener('visibilitychange', triggerSilentSync)
       window.removeEventListener('popstate', onPopState)
     }
-  }, [loadDashboard])
+  }, [loadDashboard, session?.access_token])
 
   useEffect(() => {
     if (!superAdmin && (section === 'access-policies' || section === 'cameras' || section === 'users')) {
@@ -432,7 +627,20 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     }
     clearNotice()
     setConfirmDeleteParameterId(null)
-    if (nextSection === 'overview' || nextSection === 'users' || nextSection === 'cameras' || nextSection === 'parameter-library' || nextSection === 'access-policies') {
+    if (
+      nextSection === 'overview' ||
+      nextSection === 'users' ||
+      nextSection === 'cameras' ||
+      nextSection === 'live-cameras' ||
+      nextSection === 'parameter-library' ||
+      nextSection === 'access-policies' ||
+      nextSection === 'passenger-validation' ||
+      nextSection === 'message-explorer' ||
+      nextSection === 'queue-monitor' ||
+      nextSection === 'system-monitoring' ||
+      nextSection === 'alerts' ||
+      nextSection === 'reports'
+    ) {
       loadDashboard({ silent: true })
     } else if (nextSection === 'configuration' && configurationCameraId) {
       selectConfigurationCamera(configurationCameraId, { preserveNotice: true })
@@ -1403,52 +1611,60 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     )
   }
 
-  return (
-    <div className="admin-layout cc-layout">
-      <aside className="admin-sidebar">
-        <div className="admin-brand"><div className="brand-icon">C</div><div><h2>Camera Control</h2><span>{superAdmin ? 'Super Admin Console' : 'Admin Portal'}</span></div></div>
-        <div className="sidebar-label">MAIN MENU</div>
-        <nav className="admin-navigation">
-          {navItems.map(([id, label]) => (
-            <button key={id} className={section === id ? 'nav-item active' : 'nav-item'} onClick={() => handleNavigate(id)}>{label}</button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="admin-profile"><div className="profile-avatar">{(session.username || 'A')[0].toUpperCase()}</div><div><strong>{session.username}</strong><span>{superAdmin ? 'Super Administrator' : 'Administrator'}</span></div></div>
-          <button className="sidebar-logout" onClick={onLogout}>Logout</button>
-        </div>
-      </aside>
+  const wsBadge =
+    wsStatus === 'connected' ? (
+      <Badge tone="success" icon={Radio}>WS Connected</Badge>
+    ) : wsStatus === 'reconnecting' || wsStatus === 'connecting' ? (
+      <Badge tone="warning" icon={Radio}>Reconnecting</Badge>
+    ) : wsStatus === 'unsupported' ? (
+      <Badge tone="info" icon={Radio}>Live Sync</Badge>
+    ) : (
+      <Badge tone="error" icon={WifiOff}>WS Disconnected</Badge>
+    )
 
-      <main className="admin-main">
-        <header className="admin-topbar"><div><span className="breadcrumb">{superAdmin ? 'Super Administration /' : 'Management /'}</span><h1>{navItems.find(([id]) => id === section)?.[1] || 'Dashboard'}</h1></div><div className="topbar-user"><div className="topbar-avatar">{(session.username || 'A')[0].toUpperCase()}</div><span>{session.username}</span></div></header>
-        <section className="admin-content">
+  return (
+    <AppShell
+      brandTitle="Camera Control"
+      brandSubtitle={superAdmin ? 'Super Admin Console' : 'Admin Portal'}
+      breadcrumb={superAdmin ? 'Super Administration /' : 'Management /'}
+      pageTitle={navItems.find(([id]) => id === section)?.[1] || 'Dashboard'}
+      navItems={navItems}
+      navGroups={navGroups}
+      activeSection={section}
+      onNavigate={handleNavigate}
+      session={session}
+      roleLabel={superAdmin ? 'Super Administrator' : 'Administrator'}
+      connectionBadge={wsBadge}
+      onLogout={onLogout}
+    >
+          {wsStatus === 'disconnected' && session?.access_token && (
+            <DisconnectedBanner
+              label="Real-time WebSocket disconnected."
+              detail="Reconnecting automatically; REST fallback active."
+            />
+          )}
           {error && <div className="admin-alert error">{error}<button onClick={() => setError('')}>×</button></div>}
           {message && <div className="admin-alert success">{message}<button onClick={() => setMessage('')}>×</button></div>}
           {loading ? <div className="admin-loading">Loading management console...</div> : (
             <>
               {section === 'overview' && (
-                <>
-                  <div className="welcome-section"><div><h2>Welcome back, {session.username}!</h2><p>{superAdmin ? 'Manage parameter definitions, camera assignments, Admin edit policies, and user permissions.' : 'Manage camera assignments, parameter configuration, and user permissions.'}</p></div><button className="refresh-button" onClick={() => loadDashboard()}>Refresh</button></div>
-                  <div className="overview-grid">
-                    <article className="overview-card"><span>Normal Users</span><strong>{normalUsers.length}</strong><small>Registered user accounts</small></article>
-                    <article className="overview-card"><span>Registered Cameras</span><strong>{cameras.length}</strong><small>{activeCameras.length} active cameras</small></article>
-                    <article className="overview-card"><span>Parameter Definitions</span><strong>{definitions.length}</strong><small>{activeDefinitionsCount} active in library</small></article>
-                    {superAdmin && <article className="overview-card"><span>Admin Editable Policies</span><strong>{adminEditableCount}</strong><small>Admin can always view all parameters</small></article>}
-                    <article className="overview-card"><span>User View Grants</span><strong>{userViewGrantCount}</strong><small>Active user camera-parameter views</small></article>
-                  </div>
-                  <div className="cc-card">
-                    <h2>Management workflow</h2>
-                    <div className="cc-quick-grid">
-                      {superAdmin && <button onClick={() => handleNavigate('cameras')}><strong>0. Camera management</strong><span>Add new cameras or activate/deactivate existing ones.</span></button>}
-                      <button onClick={() => handleNavigate('users-cameras')}><strong>1. Allocate cameras</strong><span>Assign, block, or unblock cameras for registered users.</span></button>
-                      <button onClick={() => handleNavigate('parameter-allocation')}><strong>2. Camera parameter allocation</strong><span>Assign multiple parameters to each camera.</span></button>
-                      <button onClick={() => handleNavigate('configuration')}><strong>3. Configure values</strong><span>Read and update assigned camera parameter values.</span></button>
-                      <button onClick={() => handleNavigate('parameter-library')}><strong>4. Manage parameter library</strong><span>Create, edit, activate/deactivate, or delete definitions.</span></button>
-                      {superAdmin && <button onClick={() => handleNavigate('access-policies')}><strong>5. Role access policies</strong><span>Grant or revoke Admin edit access across parameters.</span></button>}
-                      <button onClick={() => handleNavigate('user-permissions')}><strong>{superAdmin ? '6.' : '5.'} User parameter permissions</strong><span>Set View only or No access per user and camera.</span></button>
-                    </div>
-                  </div>
-                </>
+                <OverviewSection
+                  session={session}
+                  superAdmin={superAdmin}
+                  normalUsers={normalUsers}
+                  cameras={cameras}
+                  activeCameras={activeCameras}
+                  definitions={definitions}
+                  activeDefinitionsCount={activeDefinitionsCount}
+                  adminEditableCount={adminEditableCount}
+                  userViewGrantCount={userViewGrantCount}
+                  queueStatus={queueStatus}
+                  dlqMessages={dlqMessages}
+                  passengerValidations={passengerValidations}
+                  wsStatus={wsStatus}
+                  onRefresh={() => loadDashboard()}
+                  onNavigate={handleNavigate}
+                />
               )}
 
               {superAdmin && section === 'users' && (
@@ -2127,11 +2343,129 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                   )}
                 </div>
               )}
+
+              {section === 'live-cameras' && (
+                <LiveCameraStatusSection
+                  cameras={cameras}
+                  onRefresh={() => loadDashboard()}
+                />
+              )}
+
+              {section === 'passenger-validation' && (
+                <PassengerValidationSection
+                  validations={passengerValidations}
+                  onRefresh={() => loadDashboard()}
+                />
+              )}
+
+              {section === 'message-explorer' && (
+                <MessageExplorerSection
+                  validations={passengerValidations}
+                  dlqMessages={dlqMessages}
+                  onRefresh={() => loadDashboard()}
+                />
+              )}
+
+              {section === 'queue-monitor' && (
+                <QueueManagementSection
+                  queueStatus={queueStatus}
+                  dlqMessages={dlqMessages}
+                  passengerValidations={passengerValidations}
+                  auditEntries={auditEntries}
+                  reprocessingDlqId={reprocessingDlqId}
+                  workerControlBusy={workerControlBusy}
+                  onRefresh={() => loadDashboard()}
+                  onToggleWorkerPause={async (shouldPause) => {
+                    setWorkerControlBusy(true)
+                    clearNotice()
+                    try {
+                      if (shouldPause) {
+                        await pauseWorkerProcessing()
+                        setMessage('Background worker processing paused.')
+                      } else {
+                        await resumeWorkerProcessing()
+                        setMessage('Background worker processing resumed.')
+                      }
+                      await loadDashboard({ silent: true })
+                    } catch (err) {
+                      setError(err.message || 'Unable to change worker state.')
+                    } finally {
+                      setWorkerControlBusy(false)
+                    }
+                  }}
+                  onReprocessDlq={async (dlqId) => {
+                    setReprocessingDlqId(dlqId)
+                    clearNotice()
+                    try {
+                      await reprocessDlqEntry(dlqId)
+                      setMessage(`Requeued DLQ message ${dlqId} for processing.`)
+                      await loadDashboard({ silent: true })
+                    } catch (err) {
+                      setError(err.message || 'Failed to reprocess DLQ entry.')
+                    } finally {
+                      setReprocessingDlqId(null)
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'system-monitoring' && (
+                <SystemMonitoringSection
+                  queueStatus={queueStatus}
+                  systemMonitoring={systemMonitoring}
+                  wsStatus={wsStatus}
+                  onRefresh={() => loadDashboard()}
+                />
+              )}
+
+              {section === 'alerts' && (
+                <AlertsSection
+                  superAdmin={superAdmin}
+                  queueStatus={queueStatus}
+                  cameras={cameras}
+                  dlqMessages={dlqMessages}
+                  alertsPayload={alertsPayload}
+                  onAcknowledgeAlert={async (alertId) => {
+                    clearNotice()
+                    try {
+                      await acknowledgeMonitoringAlert(alertId)
+                      setMessage(`Alert '${alertId}' acknowledged.`)
+                      await loadDashboard({ silent: true })
+                    } catch (err) {
+                      setError(err.message || 'Unable to acknowledge alert.')
+                    }
+                  }}
+                  onUpdateThresholds={async (warning, critical) => {
+                    clearNotice()
+                    try {
+                      await updateMonitoringThresholds(warning, critical)
+                      setMessage(`Updated thresholds (warning=${warning}, critical=${critical}).`)
+                      await loadDashboard({ silent: true })
+                    } catch (err) {
+                      setError(err.message || 'Unable to update thresholds.')
+                    }
+                  }}
+                  onRefresh={() => loadDashboard()}
+                />
+              )}
+
+              {section === 'reports' && (
+                <ReportsHistorySection
+                  validations={passengerValidations}
+                  queueStatus={queueStatus}
+                  onRefresh={() => loadDashboard()}
+                />
+              )}
+
+              {section === 'settings' && (
+                <SettingsSection
+                  session={session}
+                  roleLabel={superAdmin ? 'Super Administrator' : 'Administrator'}
+                />
+              )}
             </>
           )}
-        </section>
-      </main>
-    </div>
+    </AppShell>
   )
 }
 
