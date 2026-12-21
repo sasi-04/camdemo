@@ -1186,4 +1186,52 @@ describe('Design System & Theme Foundation', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('uses Fare Evasion brand logos on auth and dashboards and toggles collapsed sidebar', async () => {
+    const { unmount: unmountAuth } = render(<App />)
+    const authLogo = screen.getByAltText('Fare Evasion Detection System')
+    expect(authLogo).toHaveAttribute('src', '/logo.png')
+    unmountAuth()
+
+    vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({ cameras: [] })
+    localStorage.removeItem('cc_sidebar_collapsed')
+
+    const { container, unmount: unmountUser } = render(
+      <UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />,
+    )
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toBeInTheDocument())
+    const userLogo = container.querySelector('.brand-logo-img')
+    expect(userLogo).toHaveAttribute('src', '/logo-mark.png')
+
+    const userSidebar = screen.getByRole('complementary', { name: 'Primary navigation' })
+    expect(userSidebar).not.toHaveClass('collapsed')
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
+    expect(userSidebar).toHaveClass('collapsed')
+    expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument()
+    unmountUser()
+
+    vi.spyOn(apiService, 'getAdminUsers').mockResolvedValue({ users: [] })
+    vi.spyOn(apiService, 'getAdminCameras').mockResolvedValue({ cameras: [] })
+    vi.spyOn(apiService, 'getAdminParameterCatalog').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getAdminParameterLibrary').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getAdminParameterTypes').mockResolvedValue({ parameter_types: [] })
+    vi.spyOn(apiService, 'getAdminCameraPermissions').mockResolvedValue({ permissions: [] })
+    vi.spyOn(apiService, 'getQueueStatus').mockResolvedValue(null)
+    vi.spyOn(apiService, 'getQueueDlq').mockResolvedValue({ messages: [] })
+    vi.spyOn(apiService, 'getPassengerValidations').mockResolvedValue([])
+    vi.spyOn(apiService, 'getQueueAudit').mockResolvedValue({ entries: [] })
+    vi.spyOn(apiService, 'getSystemMonitoring').mockResolvedValue(null)
+    vi.spyOn(apiService, 'getMonitoringAlerts').mockResolvedValue({ active_count: 0, alerts: [], history: [] })
+
+    const { container: adminContainer } = render(
+      <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
+    )
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toBeInTheDocument())
+    const adminSidebar = screen.getByRole('complementary', { name: 'Primary navigation' })
+    expect(adminSidebar).toHaveClass('collapsed')
+    expect(adminContainer.querySelector('.brand-logo-img')).toHaveAttribute('src', '/logo-mark.png')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+    expect(adminSidebar).not.toHaveClass('collapsed')
+    localStorage.removeItem('cc_sidebar_collapsed')
+  })
 })

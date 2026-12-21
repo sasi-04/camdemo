@@ -107,6 +107,13 @@ function AuthPage({ onLogin, initialNotice = '' }) {
         <ThemeSwitcher />
       </div>
       <section className="auth-card">
+        <div className="auth-brand">
+          <img
+            src="/logo.png"
+            alt="Fare Evasion Detection System"
+            className="auth-logo-img"
+          />
+        </div>
         <div className="auth-header">
           <h1>{isRegister ? 'Create Account' : 'Welcome Back'}</h1>
 

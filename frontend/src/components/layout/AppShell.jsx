@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  Camera,
   ChevronLeft,
   ChevronRight,
   LogOut,
@@ -68,12 +67,14 @@ export function AppShell({
         aria-label="Primary navigation"
       >
         <div className="admin-brand">
-          <div className="brand-icon" aria-hidden="true">
-            <Camera size={18} strokeWidth={2} />
-          </div>
-          <div className="admin-brand-text">
-            <h2>{brandTitle}</h2>
-            <span>{brandSubtitle}</span>
+          <div className="brand-identity">
+            <div className="brand-icon" aria-hidden="true">
+              <img src="/logo-mark.png" alt="" className="brand-logo-img" />
+            </div>
+            <div className="admin-brand-text">
+              <h2>{brandTitle}</h2>
+              <span>{brandSubtitle}</span>
+            </div>
           </div>
           <button
             type="button"
@@ -133,7 +134,10 @@ export function AppShell({
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="admin-profile">
+          <div
+            className="admin-profile"
+            title={collapsed ? `${session?.username || ''} (${roleLabel})`.trim() : undefined}
+          >
             <div className="profile-avatar" aria-hidden="true">{initial}</div>
             <div className="admin-profile-text">
               <strong>{session?.username}</strong>
@@ -141,7 +145,13 @@ export function AppShell({
             </div>
           </div>
 
-          <button type="button" className="sidebar-logout" onClick={onLogout}>
+          <button
+            type="button"
+            className="sidebar-logout"
+            onClick={onLogout}
+            aria-label="Logout"
+            title={collapsed ? 'Logout' : undefined}
+          >
             <LogOut size={15} strokeWidth={1.75} aria-hidden="true" />
             <span className="sidebar-logout-label">Logout</span>
           </button>

@@ -31,28 +31,49 @@
   position: sticky;
   top: 0;
   height: 100vh;
+  overflow: hidden;
+  transition: width 0.18s ease, min-width 0.18s ease, padding 0.18s ease;
 }
 
 .admin-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 8px;
   padding: 2px 4px;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
+}
+
+.brand-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.admin-brand-text {
+  min-width: 0;
 }
 
 .brand-icon {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
+  padding: 3px;
   border-radius: var(--radius-md);
-  background: var(--accent);
-  color: #ffffff;
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
-  font-weight: 700;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brand-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .admin-brand h2 {
@@ -77,10 +98,13 @@
 }
 
 .admin-navigation {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .nav-item {
@@ -142,10 +166,17 @@
   flex-shrink: 0;
 }
 
+.admin-profile-text {
+  min-width: 0;
+}
+
 .admin-profile strong {
   display: block;
   font-size: 13px;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .admin-profile span {
@@ -153,6 +184,9 @@
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-logout {

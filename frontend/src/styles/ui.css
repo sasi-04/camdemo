@@ -580,6 +580,7 @@
 
 .ui-shell-collapse-btn {
   margin-left: auto;
+  flex-shrink: 0;
 }
 
 .ui-shell-drawer-backdrop {
@@ -589,7 +590,8 @@
 .admin-sidebar.collapsed {
   width: var(--sidebar-collapsed-width);
   min-width: var(--sidebar-collapsed-width);
-  padding: 18px 10px;
+  padding: 16px 10px;
+  align-items: center;
 }
 
 .sidebar-nav-group {
@@ -618,18 +620,91 @@
   display: none;
 }
 
-.admin-sidebar.collapsed .sidebar-group-divider {
-  margin: 6px;
-}
-
-.admin-sidebar.collapsed .nav-item,
-.admin-sidebar.collapsed .sidebar-logout {
-  justify-content: center;
-  padding: 10px;
-}
-
 .admin-sidebar.collapsed .admin-brand {
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
+  gap: 8px;
+  padding: 0 0 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.admin-sidebar.collapsed .brand-identity {
+  justify-content: center;
+  gap: 0;
+}
+
+.admin-sidebar.collapsed .ui-shell-collapse-btn {
+  margin-left: 0;
+  width: 40px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+}
+
+.admin-sidebar.collapsed .admin-navigation {
+  width: 100%;
+  align-items: center;
+  gap: 4px;
+  scrollbar-width: none;
+}
+
+.admin-sidebar.collapsed .admin-navigation::-webkit-scrollbar {
+  display: none;
+}
+
+.admin-sidebar.collapsed .sidebar-nav-group {
+  width: 100%;
+  align-items: center;
+  gap: 4px;
+}
+
+.admin-sidebar.collapsed .sidebar-group-divider {
+  width: 28px;
+  margin: 6px auto;
+}
+
+.admin-sidebar.collapsed .nav-item {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin: 0 auto;
+  justify-content: center;
+  align-items: center;
+  gap: 0;
+}
+
+.admin-sidebar.collapsed .nav-item svg {
+  flex-shrink: 0;
+}
+
+.admin-sidebar.collapsed .sidebar-bottom {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 12px;
+}
+
+.admin-sidebar.collapsed .admin-profile {
+  width: 100%;
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  margin-bottom: 10px;
+}
+
+.admin-sidebar.collapsed .sidebar-logout {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin: 0 auto;
+  justify-content: center;
+  align-items: center;
+  gap: 0;
 }
 
 @media (max-width: 900px) {
@@ -641,7 +716,8 @@
     display: none;
   }
 
-  .admin-sidebar {
+  .admin-sidebar,
+  .admin-sidebar.collapsed {
     position: fixed;
     top: 0;
     left: 0;
@@ -649,8 +725,67 @@
     z-index: 200;
     width: var(--sidebar-width);
     min-width: var(--sidebar-width);
+    padding: 18px 14px;
+    align-items: stretch;
     transform: translateX(-100%);
     transition: transform 0.2s ease;
+  }
+
+  .admin-sidebar.collapsed .admin-brand-text,
+  .admin-sidebar.collapsed .sidebar-label,
+  .admin-sidebar.collapsed .sidebar-group-label,
+  .admin-sidebar.collapsed .nav-item-label,
+  .admin-sidebar.collapsed .admin-profile-text,
+  .admin-sidebar.collapsed .sidebar-logout-label {
+    display: block;
+  }
+
+  .admin-sidebar.collapsed .admin-brand {
+    flex-direction: row;
+    justify-content: space-between;
+    padding: 2px 4px;
+    margin-bottom: 20px;
+    border-bottom: none;
+  }
+
+  .admin-sidebar.collapsed .brand-identity {
+    gap: 10px;
+  }
+
+  .admin-sidebar.collapsed .admin-navigation,
+  .admin-sidebar.collapsed .sidebar-nav-group,
+  .admin-sidebar.collapsed .sidebar-bottom {
+    align-items: stretch;
+  }
+
+  .admin-sidebar.collapsed .sidebar-group-divider {
+    width: auto;
+    margin: 8px 10px 6px;
+  }
+
+  .admin-sidebar.collapsed .nav-item {
+    width: 100%;
+    height: auto;
+    padding: 9px 11px;
+    margin: 0;
+    justify-content: flex-start;
+    gap: 10px;
+  }
+
+  .admin-sidebar.collapsed .admin-profile {
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 4px;
+    margin-bottom: 10px;
+  }
+
+  .admin-sidebar.collapsed .sidebar-logout {
+    width: 100%;
+    height: auto;
+    padding: 8px 11px;
+    margin: 0;
+    justify-content: flex-start;
+    gap: 8px;
   }
 
   .admin-sidebar.mobile-open {
