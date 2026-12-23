@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Camera, CameraOff, Play, ShieldAlert, Square, Video } from 'lucide-react'
 import { Badge, Button, Select } from '../../components/ui'
-import { createTestCameraSession, unstreamTestCameraSession } from '../../services/apiService'
+import {
+  createTestCameraSession,
+  getTestCameraPipelineStatus,
+  unstreamTestCameraSession,
+} from '../../services/apiService'
+import { wsService } from '../../services/wsService'
 
 const RESOLUTIONS = {
   '320x240': { width: 320, height: 240 },
@@ -33,10 +38,14 @@ export function TestCameraSection() {
   const [durationSeconds, setDurationSeconds] = useState(0)
   const [counters, setCounters] = useState({
     framesSent: 0,
+    framesQueued: 0,
+    framesProcessing: 0,
     framesProcessed: 0,
     framesFailed: 0,
     framesDropped: 0,
   })
+  const [queueDepth, setQueueDepth] = useState(0)
+  const [workerStatus, setWorkerStatus] = useState('unknown')
   const [latestResult, setLatestResult] = useState(null)
   const [finalSummary, setFinalSummary] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -156,6 +165,57 @@ export function TestCameraSection() {
       void stopStreamAndRelease({ notifyBackend: true })
     }
   }, [stopStreamAndRelease])
+
+  // Load live backend Redis queue / worker status on mount and subscribe to worker events via wsService.
+  useEffect(() => {
+    let cancelled = false
+    if (typeof getTestCameraPipelineStatus === 'function') {
+      void getTestCameraPipelineStatus()
+        .then((st) => {
+          if (cancelled || !st) return
+          setQueueDepth(st.queue_depth ?? 0)
+          setWorkerStatus(st.worker_status || 'unknown')
+        })
+        .catch(() => {})
+    }
+
+    const unsub = wsService.subscribe((envelope) => {
+      if (envelope.event !== 'test_camera.event') return
+      const data = envelope.data || {}
+      if (sessionIdRef.current && data.session_id !== sessionIdRef.current) return
+      const payload = data.payload || {}
+      if (data.event_type === 'worker_processing') {
+        setProcessingStatus('Processing')
+        setCounters((prev) => ({ ...prev, framesProcessing: prev.framesProcessing + 1 }))
+      } else if (data.event_type === 'frame_processed') {
+        setProcessingStatus('Processing')
+        if (payload.result) setLatestResult(payload.result)
+        setQueueDepth(payload.queue_depth ?? 0)
+        setCounters((prev) => ({
+          ...prev,
+          framesProcessing: Math.max(0, prev.framesProcessing - 1),
+          framesProcessed: payload.frames_processed ?? prev.framesProcessed + 1,
+          framesFailed: payload.frames_failed ?? prev.framesFailed,
+          framesDropped: payload.frames_dropped ?? prev.framesDropped,
+        }))
+      } else if (data.event_type === 'frame_failed' || data.event_type === 'dlq' || data.event_type === 'retry') {
+        setProcessingStatus('Processing Failed')
+        if (payload.error) setErrorMessage(payload.error)
+        if (payload.queue_depth != null) setQueueDepth(payload.queue_depth)
+        setCounters((prev) => ({
+          ...prev,
+          framesProcessing: Math.max(0, prev.framesProcessing - 1),
+          framesProcessed: payload.frames_processed ?? prev.framesProcessed,
+          framesFailed: payload.frames_failed ?? prev.framesFailed,
+        }))
+      }
+    })
+
+    return () => {
+      cancelled = true
+      unsub()
+    }
+  }, [])
 
   // Attach MediaStream to preview element when permission is granted.
   useEffect(() => {
@@ -287,7 +347,14 @@ export function TestCameraSection() {
     setFinalSummary(null)
     setLatestResult(null)
     setDurationSeconds(0)
-    setCounters({ framesSent: 0, framesProcessed: 0, framesFailed: 0, framesDropped: 0 })
+    setCounters({
+      framesSent: 0,
+      framesQueued: 0,
+      framesProcessing: 0,
+      framesProcessed: 0,
+      framesFailed: 0,
+      framesDropped: 0,
+    })
     setBusy(true)
 
     try {
@@ -320,7 +387,19 @@ export function TestCameraSection() {
         try {
           const envelope = JSON.parse(evt.data)
           const data = envelope?.data || {}
-          if (envelope.event === 'frame.result' && data.result) {
+          if (envelope.event === 'frame.queued') {
+            setProcessingStatus('Processing')
+            if (data.queue_depth != null) setQueueDepth(data.queue_depth)
+            if (data.worker_status) setWorkerStatus(data.worker_status)
+            if (data.summary) {
+              setCounters((prev) => ({
+                ...prev,
+                framesSent: data.summary.frames_sent ?? prev.framesSent,
+                framesQueued: data.summary.frames_queued ?? prev.framesQueued + 1,
+                framesDropped: data.summary.frames_dropped ?? prev.framesDropped,
+              }))
+            }
+          } else if (envelope.event === 'frame.result' && data.result) {
             setProcessingStatus('Processing')
             setLatestResult(data.result)
             if (data.summary) {
@@ -429,12 +508,24 @@ export function TestCameraSection() {
           <div className="ui-kpi-value">{counters.framesSent}</div>
         </div>
         <div className="ui-kpi-card">
+          <div className="ui-kpi-head">Frames Queued</div>
+          <div className="ui-kpi-value">{counters.framesQueued}</div>
+        </div>
+        <div className="ui-kpi-card">
+          <div className="ui-kpi-head">Frames Processing</div>
+          <div className="ui-kpi-value">{counters.framesProcessing}</div>
+        </div>
+        <div className="ui-kpi-card">
           <div className="ui-kpi-head">Frames Processed</div>
           <div className="ui-kpi-value">{counters.framesProcessed}</div>
         </div>
         <div className="ui-kpi-card">
           <div className="ui-kpi-head">Frames Failed</div>
           <div className="ui-kpi-value">{counters.framesFailed}</div>
+        </div>
+        <div className="ui-kpi-card">
+          <div className="ui-kpi-head">Redis Queue / Worker</div>
+          <div className="ui-kpi-value">{queueDepth} / {workerStatus}</div>
         </div>
       </div>
 

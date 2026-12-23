@@ -95,6 +95,17 @@ class WebSocketConnectionManager:
                             try:
                                 envelope = json.loads(raw)
                                 if isinstance(envelope, dict):
+                                    # Relay worker-originated Test Camera events to MQTT via API's single mqtt_api_prod connection.
+                                    if envelope.get("event") == "test_camera.event":
+                                        tdata = envelope.get("data") or {}
+                                        if not tdata.get("_mqtt_already_published") and tdata.get("session_id") and tdata.get("channel"):
+                                            from app.services.test_camera_service import publish_test_camera_mqtt
+                                            publish_test_camera_mqtt(
+                                                str(tdata["session_id"]),
+                                                str(tdata["channel"]),
+                                                tdata.get("payload") or {},
+                                                retain=bool(tdata.get("retain", False)),
+                                            )
                                     await self.broadcast_envelope(envelope)
                             except Exception:
                                 logger.debug("Malformed Pub/Sub event skipped", exc_info=True)

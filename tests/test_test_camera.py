@@ -143,35 +143,46 @@ def test_test_camera_websocket_flow_and_auth(client, db_session):
             with client.websocket_connect(f"/api/v1/super-admin/test-camera/ws/{sid}?token={admin_token}"):
                 pass
 
-        # Super Admin WS receives stream.started, processes valid frame, drops too-fast frame, handles unstream
-        with client.websocket_connect(f"/api/v1/super-admin/test-camera/ws/{sid}?token={sa_token}") as ws:
-            started = ws.receive_json()
-            assert started["event"] == "stream.started"
+        # Super Admin WS receives stream.started, enqueues valid frame to test_camera:jobs, drops too-fast frame, handles unstream
+        from tests.test_redis_pipeline import FakeRedisStreamClient
+        fake_r = FakeRedisStreamClient()
+        orig_xadd = fake_r.xadd
+        fake_r.xadd = lambda name, fields, maxlen=None, approximate=True, **kw: orig_xadd(name, fields)
+        kv = {}
+        fake_r.set = lambda k, v, ex=None: kv.__setitem__(k, v)
+        fake_r.get = lambda k: kv.get(k)
+        fake_r.delete = lambda k: kv.pop(k, None)
+        fake_r.hgetall = lambda k: {"status": "running", "alive": "true"}
 
-            ws.send_json({
-                "type": "frame",
-                "content_type": "image/jpeg",
-                "data_base64": VALID_JPEG_B64,
-                "width": 640,
-                "height": 480,
-            })
-            frame_res = ws.receive_json()
-            assert frame_res["event"] == "frame.result"
-            assert frame_res["data"]["summary"]["frames_processed"] == 1
+        with patch("app.services.redis_queue.get_redis_client", return_value=fake_r):
+            with client.websocket_connect(f"/api/v1/super-admin/test-camera/ws/{sid}?token={sa_token}") as ws:
+                started = ws.receive_json()
+                assert started["event"] == "stream.started"
 
-            # Immediate second frame hits rate limit and is dropped safely
-            ws.send_json({
-                "type": "frame",
-                "content_type": "image/jpeg",
-                "data_base64": VALID_JPEG_B64,
-            })
-            dropped = ws.receive_json()
-            assert dropped["event"] == "frame.dropped"
+                ws.send_json({
+                    "type": "frame",
+                    "content_type": "image/jpeg",
+                    "data_base64": VALID_JPEG_B64,
+                    "width": 640,
+                    "height": 480,
+                })
+                frame_res = ws.receive_json()
+                assert frame_res["event"] == "frame.queued"
+                assert frame_res["data"]["summary"]["frames_queued"] == 1
 
-            ws.send_json({"type": "unstream"})
-            stopped = ws.receive_json()
-            assert stopped["event"] == "stream.stopped"
-            assert stopped["data"]["stream_status"] == "Stream Stopped"
+                # Immediate second frame hits rate limit and is dropped safely
+                ws.send_json({
+                    "type": "frame",
+                    "content_type": "image/jpeg",
+                    "data_base64": VALID_JPEG_B64,
+                })
+                dropped = ws.receive_json()
+                assert dropped["event"] == "frame.dropped"
+
+                ws.send_json({"type": "unstream"})
+                stopped = ws.receive_json()
+                assert stopped["event"] == "stream.stopped"
+                assert stopped["data"]["stream_status"] == "Stream Stopped"
 
         # MQTT payload must never contain raw base64 image data
         for call in mock_mqtt.publish.call_args_list:

@@ -12,7 +12,7 @@ from redis.exceptions import RedisError
 from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.db.database import SessionLocal
-from app.services import event_bus, passenger_processor, redis_queue
+from app.services import event_bus, passenger_processor, redis_queue, test_camera_queue, test_camera_service
 from app.services.passenger_processor import TemporaryProcessingError
 
 logger = logging.getLogger(__name__)
@@ -188,6 +188,69 @@ def process_stream_entry(
         db.close()
 
 
+def process_test_camera_entry(
+    entry_id: str,
+    fields: dict[str, str],
+    *,
+    client=None,
+    session_factory: Callable[[], Any] = SessionLocal,
+) -> str:
+    """
+    Process a single Test Camera job from the isolated `test_camera:jobs` Redis stream.
+    Handles retries with backoff and dead-letter queueing without touching `camera:messages`.
+    """
+    job_id = fields.get("job_id") or entry_id
+    session_id = fields.get("session_id") or ""
+    frame_key = fields.get("frame_key") or ""
+    db = session_factory()
+    try:
+        res = test_camera_service.process_queued_test_camera_job(
+            db,
+            fields,
+            redis_client=client,
+        )
+        test_camera_queue.ack_test_camera_job(entry_id, job_id, frame_key, client=client)
+        return res.get("outcome", "processed")
+    except Exception as exc:
+        db.rollback()
+        safe_err = redis_queue.sanitize_error_message(f"{type(exc).__name__}: {exc}")
+        retry_count, _delay = test_camera_queue.record_test_camera_retry(job_id, safe_err, client=client)
+        if retry_count >= test_camera_queue.TEST_CAMERA_MAX_RETRIES:
+            test_camera_queue.move_test_camera_job_to_dlq(entry_id, fields, safe_err, retry_count, client=client)
+            test_camera_service.emit_test_camera_event(
+                session_id=session_id,
+                channel="errors",
+                event_type="dlq",
+                payload={
+                    "session_id": session_id,
+                    "job_id": job_id,
+                    "event_type": "dlq",
+                    "retry_count": retry_count,
+                    "error": safe_err,
+                },
+                redis_client=client,
+                direct_mqtt=False,
+            )
+            return "dlq"
+        test_camera_service.emit_test_camera_event(
+            session_id=session_id,
+            channel="errors",
+            event_type="retry",
+            payload={
+                "session_id": session_id,
+                "job_id": job_id,
+                "event_type": "retry",
+                "retry_count": retry_count,
+                "error": safe_err,
+            },
+            redis_client=client,
+            direct_mqtt=False,
+        )
+        return "retry_scheduled"
+    finally:
+        db.close()
+
+
 def run_worker_iteration(
     *,
     consumer_name: Optional[str] = None,
@@ -250,6 +313,26 @@ def run_worker_iteration(
             last_message_id=fields.get("message_id") or entry_id,
             client=client,
         )
+
+    # Also drain isolated Test Camera jobs without blocking passenger-validation processing.
+    try:
+        tc_entries = test_camera_queue.read_test_camera_jobs(
+            consumer_name=consumer,
+            count=count,
+            client=client,
+        )
+        for tc_entry_id, tc_fields in tc_entries:
+            if stop_event is not None and stop_event.is_set():
+                break
+            process_test_camera_entry(
+                tc_entry_id,
+                tc_fields,
+                client=client,
+                session_factory=session_factory,
+            )
+    except Exception:
+        logger.debug("Test camera queue poll skipped", exc_info=True)
+
     return outcomes
 
 

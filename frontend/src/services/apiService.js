@@ -256,6 +256,8 @@ export const createTestCameraSession = ({ target_fps = 1, resolution = '640x480'
     method: 'POST',
     body: JSON.stringify({ target_fps, resolution }),
   })
+export const getTestCameraPipelineStatus = () =>
+  apiRequest('/super-admin/test-camera/status')
 export const unstreamTestCameraSession = (sessionId) =>
   apiRequest(`/super-admin/test-camera/sessions/${encodeURIComponent(sessionId)}/unstream`, {
     method: 'POST',

@@ -5,6 +5,12 @@ import * as apiService from '../services/apiService'
 
 vi.mock('../services/apiService', () => ({
   createTestCameraSession: vi.fn(),
+  getTestCameraPipelineStatus: vi.fn().mockResolvedValue({
+    queue_depth: 0,
+    pending_count: 0,
+    dlq_length: 0,
+    worker_status: 'running',
+  }),
   unstreamTestCameraSession: vi.fn(),
 }))
 

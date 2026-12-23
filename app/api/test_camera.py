@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from app.api.ws import _authenticate_ws_user, _extract_ws_token
 from app.dependencies import get_current_super_admin
 from app.models.user import User
+from app.services import redis_queue, test_camera_queue
 from app.services.test_camera_service import test_camera_manager, utc_now_iso
 
 router = APIRouter()
@@ -38,6 +39,26 @@ def create_test_camera_session(
         resolution=cfg.resolution,
     )
     return session.to_summary()
+
+
+@router.get("/test-camera/status")
+def get_test_camera_pipeline_status(
+    current_user: User = Depends(get_current_super_admin),
+):
+    depth = test_camera_queue.get_test_camera_queue_depth()
+    hb = redis_queue.get_worker_heartbeat()
+    return {
+        "processing_mode": "validation_only",
+        "processing_note": "No AI/CV inference model configured yet.",
+        "stream_name": test_camera_queue.TEST_CAMERA_STREAM,
+        "dlq_stream": test_camera_queue.TEST_CAMERA_DLQ_STREAM,
+        "queue_depth": depth["stream_length"],
+        "pending_count": depth["pending_count"],
+        "dlq_length": depth["dlq_length"],
+        "worker_status": hb.get("status", "unknown"),
+        "worker_alive": bool(hb.get("alive", False)),
+        "timestamp": utc_now_iso(),
+    }
 
 
 @router.get("/test-camera/sessions/{session_id}")
@@ -126,7 +147,7 @@ async def test_camera_websocket(websocket: WebSocket, session_id: str):
 
             if msg_type == "frame":
                 try:
-                    outcome = test_camera_manager.process_frame(
+                    outcome = test_camera_manager.enqueue_frame(
                         session_id,
                         user.id,
                         content_type=str(msg.get("content_type") or ""),
