@@ -251,6 +251,16 @@ export const getQueueAudit = (limit = 50, { time_range = '' } = {}) => {
 export const disconnectMqtt = () => apiRequest('/admin/mqtt/disconnect', { method: 'POST' })
 export const reconnectMqtt = () => apiRequest('/admin/mqtt/reconnect', { method: 'POST' })
 
+export const createTestCameraSession = ({ target_fps = 1, resolution = '640x480' } = {}) =>
+  apiRequest('/super-admin/test-camera/sessions', {
+    method: 'POST',
+    body: JSON.stringify({ target_fps, resolution }),
+  })
+export const unstreamTestCameraSession = (sessionId) =>
+  apiRequest(`/super-admin/test-camera/sessions/${encodeURIComponent(sessionId)}/unstream`, {
+    method: 'POST',
+  })
+
 export const getPassengerValidations = (limit = 50, { time_range = '' } = {}) => {
   const qs = new URLSearchParams({ limit: String(limit) })
   if (time_range) qs.set('time_range', time_range)

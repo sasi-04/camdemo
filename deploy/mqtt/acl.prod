@@ -10,6 +10,7 @@ topic write bus/+/passenger/ack
 topic write system/status
 topic write system/health
 topic write system/errors
+topic write system/test-camera/#
 
 # General production validator publisher (compat / fleet testing)
 user mqtt_validator_prod

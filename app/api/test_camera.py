@@ -1,0 +1,152 @@
+"""
+Super Admin-only Test Camera HTTP & WebSocket endpoints.
+Completely isolated from production cameras and passenger ticket validation.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from pydantic import BaseModel, Field
+
+from app.api.ws import _authenticate_ws_user, _extract_ws_token
+from app.dependencies import get_current_super_admin
+from app.models.user import User
+from app.services.test_camera_service import test_camera_manager, utc_now_iso
+
+router = APIRouter()
+
+
+class StartTestCameraRequest(BaseModel):
+    target_fps: int = Field(default=1, ge=1, le=2)
+    resolution: Literal["320x240", "640x480", "1280x720"] = "640x480"
+
+
+@router.post("/test-camera/sessions")
+def create_test_camera_session(
+    body: Optional[StartTestCameraRequest] = None,
+    current_user: User = Depends(get_current_super_admin),
+):
+    cfg = body or StartTestCameraRequest()
+    session = test_camera_manager.start_session(
+        owner_user_id=current_user.id,
+        owner_ref=f"sa-{current_user.id}",
+        target_fps=cfg.target_fps,
+        resolution=cfg.resolution,
+    )
+    return session.to_summary()
+
+
+@router.get("/test-camera/sessions/{session_id}")
+def get_test_camera_session(
+    session_id: str,
+    current_user: User = Depends(get_current_super_admin),
+):
+    session = test_camera_manager.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test camera session not found")
+    if session.owner_user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session belongs to another Super Admin")
+    return session.to_summary()
+
+
+@router.post("/test-camera/sessions/{session_id}/unstream")
+def unstream_test_camera_session(
+    session_id: str,
+    current_user: User = Depends(get_current_super_admin),
+):
+    try:
+        session = test_camera_manager.stop_session(session_id, current_user.id)
+    except PermissionError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session belongs to another Super Admin")
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test camera session not found")
+    return session.to_summary()
+
+
+def _envelope(event: str, data: dict) -> dict:
+    return {
+        "event": event,
+        "event_id": str(uuid.uuid4()),
+        "timestamp": utc_now_iso(),
+        "data": data,
+    }
+
+
+@router.websocket("/test-camera/ws/{session_id}")
+async def test_camera_websocket(websocket: WebSocket, session_id: str):
+    token = _extract_ws_token(websocket)
+    user, error_code = _authenticate_ws_user(token)
+    if user is None:
+        await websocket.close(code=error_code or 4401)
+        return
+    if user.role != "super_admin":
+        await websocket.close(code=4403)
+        return
+
+    session = test_camera_manager.get_session(session_id)
+    if session is None:
+        await websocket.close(code=4404)
+        return
+    if session.owner_user_id != user.id:
+        await websocket.close(code=4403)
+        return
+
+    await websocket.accept()
+    await websocket.send_json(_envelope("stream.started", session.to_summary()))
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                await websocket.send_json(
+                    _envelope("frame.error", {"status": "Processing Failed", "error": "Invalid JSON message"})
+                )
+                continue
+
+            if not isinstance(msg, dict):
+                continue
+
+            msg_type = str(msg.get("type") or "").strip().lower()
+            if msg_type == "ping":
+                await websocket.send_json(_envelope("pong", {}))
+                continue
+
+            if msg_type == "unstream":
+                stopped = test_camera_manager.stop_session(session_id, user.id)
+                await websocket.send_json(
+                    _envelope("stream.stopped", stopped.to_summary() if stopped else {"stream_status": "Stream Stopped"})
+                )
+                break
+
+            if msg_type == "frame":
+                try:
+                    outcome = test_camera_manager.process_frame(
+                        session_id,
+                        user.id,
+                        content_type=str(msg.get("content_type") or ""),
+                        data_base64=str(msg.get("data_base64") or ""),
+                        width=msg.get("width") if isinstance(msg.get("width"), int) else None,
+                        height=msg.get("height") if isinstance(msg.get("height"), int) else None,
+                    )
+                    await websocket.send_json(_envelope(outcome["event"], outcome))
+                except PermissionError:
+                    await websocket.close(code=4403)
+                    return
+                except KeyError:
+                    await websocket.send_json(
+                        _envelope("frame.error", {"status": "Processing Failed", "error": "Session not found"})
+                    )
+                    break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        try:
+            test_camera_manager.stop_session(session_id, user.id)
+        except Exception:
+            pass

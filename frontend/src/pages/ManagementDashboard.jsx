@@ -17,6 +17,7 @@ import {
   UserCheck,
   UserCog,
   Users,
+  Video,
   WifiOff,
 } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
@@ -31,6 +32,7 @@ import { SystemMonitoringSection } from './sections/SystemMonitoringSection'
 import { AlertsSection } from './sections/AlertsSection'
 import { ReportsHistorySection } from './sections/ReportsHistorySection'
 import { SettingsSection } from './sections/SettingsSection'
+import { TestCameraSection } from './sections/TestCameraSection'
 import {
   allocateCamerasToUser,
   changeCameraAssignmentStatus,
@@ -85,7 +87,7 @@ import '../styles/parameter-management.css'
 
 const LIVE_SYNC_INTERVAL_MS = 3000
 
-const SUPER_ADMIN_ONLY_SECTIONS = new Set(['access-policies', 'cameras', 'users'])
+const SUPER_ADMIN_ONLY_SECTIONS = new Set(['access-policies', 'cameras', 'users', 'test-camera'])
 
 const NAV_GROUPS = [
   {
@@ -113,6 +115,7 @@ const NAV_GROUPS = [
     label: 'CAMERA & PARAMETERS',
     items: [
       ['cameras', 'Camera Management', Camera],
+      ['test-camera', 'Test Camera', Video],
       ['parameter-library', 'Parameter Library', Database],
       ['parameter-allocation', 'Camera Parameter Allocation', ListChecks],
       ['configuration', 'Camera Configuration', Sliders],
@@ -2492,6 +2495,10 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                   queueStatus={queueStatus}
                   onRefresh={() => loadDashboard()}
                 />
+              )}
+
+              {section === 'test-camera' && superAdmin && (
+                <TestCameraSection />
               )}
 
               {section === 'settings' && (
