@@ -11,6 +11,7 @@ import redis
 from redis.exceptions import RedisError, ResponseError
 
 from app.core.config import settings
+from app.services.time_filter import parse_iso_utc, resolve_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -509,15 +510,27 @@ def move_to_dlq(
     return dlq_entry_id
 
 
-def list_dlq_messages(limit: int = 50, client: Optional[redis.Redis] = None) -> list[dict[str, Any]]:
-    """Inspect recent messages in the dead-letter stream without removing them."""
+def list_dlq_messages(
+    limit: int = 50,
+    time_range: Optional[str] = None,
+    client: Optional[redis.Redis] = None,
+) -> list[dict[str, Any]]:
+    """Inspect messages in the dead-letter stream without removing them."""
     r = client or get_redis_client()
-    entries = r.xrevrange(settings.REDIS_DLQ_STREAM, max="+", min="-", count=limit)
+    cutoff = resolve_time_range(time_range)
+    scan_count = max(limit, 1000) if cutoff is not None or time_range == "all" else limit
+    entries = r.xrevrange(settings.REDIS_DLQ_STREAM, max="+", min="-", count=scan_count)
     results = []
     for entry_id, fields in entries:
         item = dict(fields)
         item["dlq_id"] = str(entry_id)
+        if cutoff is not None:
+            ts = parse_iso_utc(item.get("received_at") or item.get("failed_at"))
+            if ts is None or ts < cutoff:
+                continue
         results.append(item)
+        if len(results) >= limit:
+            break
     return results
 
 
@@ -637,19 +650,32 @@ def record_queue_audit(
     return entry
 
 
-def list_queue_audit(limit: int = 50, client: Optional[redis.Redis] = None) -> list[dict[str, Any]]:
-    """Return recent queue operator audit log entries."""
+def list_queue_audit(
+    limit: int = 50,
+    time_range: Optional[str] = None,
+    client: Optional[redis.Redis] = None,
+) -> list[dict[str, Any]]:
+    """Return queue operator audit log entries filtered by optional time_range."""
     r = client or get_redis_client()
+    cutoff = resolve_time_range(time_range)
+    fetch_end = 499 if cutoff is not None or time_range == "all" else max(0, limit - 1)
     try:
-        raw_items = r.lrange(QUEUE_AUDIT_LIST_KEY, 0, max(0, limit - 1))
+        raw_items = r.lrange(QUEUE_AUDIT_LIST_KEY, 0, fetch_end)
     except (RedisError, AttributeError):
         return []
     results = []
     for raw in raw_items:
         try:
-            results.append(json.loads(raw))
+            entry = json.loads(raw)
         except Exception:
-            pass
+            continue
+        if cutoff is not None:
+            ts = parse_iso_utc(entry.get("timestamp"))
+            if ts is None or ts < cutoff:
+                continue
+        results.append(entry)
+        if len(results) >= limit:
+            break
     return results
 
 
@@ -680,23 +706,34 @@ def list_stream_messages(
     *,
     source: str = "all",
     search: str = "",
+    time_range: Optional[str] = None,
     page: int = 1,
     limit: int = 25,
     client: Optional[redis.Redis] = None,
 ) -> dict[str, Any]:
-    """Server-side filtered & paginated inspection of Redis stream and DLQ entries."""
+    """
+    Server-side filtered & paginated inspection of Redis stream and DLQ entries.
+    Active pending messages are NEVER excluded by time_range filters.
+    """
     r = client or get_redis_client()
     items: list[dict[str, Any]] = []
     pending_ids: set[str] = set()
+    cutoff = resolve_time_range(time_range)
+    scan_count = 5000 if time_range == "all" else 1000
 
     try:
-        pend = r.xpending_range(settings.REDIS_STREAM_NAME, settings.REDIS_CONSUMER_GROUP, min="-", max="+", count=200)
+        pend = r.xpending_range(settings.REDIS_STREAM_NAME, settings.REDIS_CONSUMER_GROUP, min="-", max="+", count=500)
         pending_ids = {str(p.get("message_id")) for p in pend if isinstance(p, dict)}
     except Exception:
         pass
 
     if source in ("all", "dlq"):
-        for entry_id, fields in r.xrevrange(settings.REDIS_DLQ_STREAM, max="+", min="-", count=300):
+        for entry_id, fields in r.xrevrange(settings.REDIS_DLQ_STREAM, max="+", min="-", count=scan_count):
+            ts_str = fields.get("received_at") or fields.get("failed_at")
+            if cutoff is not None:
+                ts = parse_iso_utc(ts_str)
+                if ts is None or ts < cutoff:
+                    continue
             items.append({
                 "stream_id": str(entry_id),
                 "source": "dlq",
@@ -709,15 +746,21 @@ def list_stream_messages(
                 "qos": int(fields.get("qos", 0) or 0),
                 "retry_count": int(fields.get("retry_count", 0) or 0),
                 "failure_reason": fields.get("last_error", ""),
-                "received_at": fields.get("received_at") or fields.get("failed_at"),
+                "received_at": ts_str,
             })
 
     if source in ("all", "stream", "pending"):
-        for entry_id, fields in r.xrevrange(settings.REDIS_STREAM_NAME, max="+", min="-", count=300):
+        for entry_id, fields in r.xrevrange(settings.REDIS_STREAM_NAME, max="+", min="-", count=scan_count):
             eid = str(entry_id)
             is_pend = eid in pending_ids
             if source == "pending" and not is_pend:
                 continue
+            ts_str = fields.get("received_at")
+            # Never hide currently pending messages behind a historical time filter.
+            if cutoff is not None and not is_pend:
+                ts = parse_iso_utc(ts_str)
+                if ts is None or ts < cutoff:
+                    continue
             items.append({
                 "stream_id": eid,
                 "source": "stream",
@@ -730,7 +773,7 @@ def list_stream_messages(
                 "qos": int(fields.get("qos", 0) or 0),
                 "retry_count": int(fields.get("retry_count", 0) or 0),
                 "failure_reason": "",
-                "received_at": fields.get("received_at"),
+                "received_at": ts_str,
             })
 
     q = (search or "").strip().lower()
@@ -748,6 +791,7 @@ def list_stream_messages(
         "total": total,
         "page": page,
         "limit": limit,
+        "time_range": time_range or "all",
         "items": items[start:end],
     }
 

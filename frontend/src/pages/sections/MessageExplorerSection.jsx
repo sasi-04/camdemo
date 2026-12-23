@@ -1,6 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
-import { Badge, Button, DataTable, Dialog, Input, Select } from '../../components/ui'
+import {
+  Badge,
+  Button,
+  DataTable,
+  DEFAULT_TIME_RANGE,
+  Dialog,
+  Input,
+  Select,
+  TimeRangeFilter,
+  getTimeRangeCutoff,
+} from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
 import { getPassengerValidationsPaged, getQueueMessages } from '../../services/apiService'
 
@@ -12,12 +22,15 @@ export function MessageExplorerSection({
   const { formatTimestamp } = usePreferences()
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [timeRange, setTimeRange] = useState(DEFAULT_TIME_RANGE)
   const [page, setPage] = useState(1)
   const [serverData, setServerData] = useState(null)
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState(null)
+  const reqIdRef = useRef(0)
 
   const fetchServerMessages = useCallback(async () => {
+    const reqId = ++reqIdRef.current
     setLoading(true)
     try {
       if (statusFilter === 'processed' || statusFilter === 'rejected') {
@@ -26,7 +39,9 @@ export function MessageExplorerSection({
           limit: 20,
           search,
           is_valid: statusFilter === 'processed',
+          time_range: timeRange,
         })
+        if (reqId !== reqIdRef.current) return
         if (res && Array.isArray(res.items)) {
           setServerData({
             total: res.total ?? res.items.length,
@@ -47,7 +62,8 @@ export function MessageExplorerSection({
         }
       } else {
         const source = statusFilter === 'dlq' ? 'dlq' : statusFilter === 'pending' ? 'pending' : 'all'
-        const res = await getQueueMessages({ source, search, page, limit: 20 })
+        const res = await getQueueMessages({ source, search, time_range: timeRange, page, limit: 20 })
+        if (reqId !== reqIdRef.current) return
         if (res && Array.isArray(res.items)) {
           setServerData({
             total: res.total ?? res.items.length,
@@ -69,17 +85,19 @@ export function MessageExplorerSection({
       }
       setServerData(null)
     } catch {
+      if (reqId !== reqIdRef.current) return
       setServerData(null)
     } finally {
-      setLoading(false)
+      if (reqId === reqIdRef.current) setLoading(false)
     }
-  }, [page, search, statusFilter])
+  }, [page, search, statusFilter, timeRange])
 
   useEffect(() => {
     void fetchServerMessages()
   }, [fetchServerMessages])
 
   const fallbackMessages = useMemo(() => {
+    const cutoff = getTimeRangeCutoff(timeRange)
     const committed = validations.map((v) => ({
       key: `db-${v.id}`,
       message_id: v.message_id || `legacy-${v.id}`,
@@ -108,12 +126,16 @@ export function MessageExplorerSection({
 
     const q = search.trim().toLowerCase()
     return [...failed, ...committed].filter((item) => {
+      if (cutoff && item.status !== 'pending' && item.received_at) {
+        const dt = new Date(item.received_at)
+        if (Number.isNaN(dt.getTime()) || dt < cutoff) return false
+      }
       if (statusFilter !== 'all' && item.status !== statusFilter) return false
       if (!q) return true
       const hay = `${item.message_id} ${item.topic} ${item.raw_payload} ${item.failure_reason} ${item.bus_id}`.toLowerCase()
       return hay.includes(q)
     })
-  }, [validations, dlqMessages, search, statusFilter])
+  }, [validations, dlqMessages, search, statusFilter, timeRange])
 
   const rows = serverData ? serverData.items : fallbackMessages
   const totalCount = serverData ? serverData.total : fallbackMessages.length
@@ -123,6 +145,13 @@ export function MessageExplorerSection({
     <div className="ui-section-stack">
       <div className="ui-toolbar">
         <div className="ui-toolbar-filters">
+          <TimeRangeFilter
+            value={timeRange}
+            onChange={(val) => {
+              setPage(1)
+              setTimeRange(val)
+            }}
+          />
           <Input
             label="Search messages"
             placeholder="Message ID, topic, payload, bus ID..."

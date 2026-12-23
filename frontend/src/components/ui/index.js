@@ -12,4 +12,10 @@ export {
   ToastNotice,
 } from './StateBanner'
 export { ThemeSwitcher } from './ThemeSwitcher'
+export {
+  DEFAULT_TIME_RANGE,
+  TIME_RANGE_OPTIONS,
+  TimeRangeFilter,
+  getTimeRangeCutoff,
+} from './TimeRangeFilter'
 export { Tooltip } from './Tooltip'

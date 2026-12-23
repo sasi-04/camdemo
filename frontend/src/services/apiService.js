@@ -228,23 +228,49 @@ export const saveBulkAdminCameraPermissions = (userId, cameraId, permissions) =>
   })
 
 export const getQueueStatus = () => apiRequest('/queue/status')
-export const getQueueDlq = (limit = 50) => apiRequest(`/queue/dlq?limit=${limit}`)
+export const getQueueDlq = (limit = 50, { time_range = '' } = {}) => {
+  const qs = new URLSearchParams({ limit: String(limit) })
+  if (time_range) qs.set('time_range', time_range)
+  return apiRequest(`/queue/dlq?${qs.toString()}`)
+}
 export const reprocessDlqEntry = (entryId) =>
   apiRequest(`/queue/dlq/${encodeURIComponent(entryId)}/reprocess`, { method: 'POST' })
-export const getQueueMessages = ({ source = 'all', search = '', page = 1, limit = 25 } = {}) => {
+export const getQueueMessages = ({ source = 'all', search = '', time_range = '', page = 1, limit = 25 } = {}) => {
   const qs = new URLSearchParams({ source, search, page: String(page), limit: String(limit) })
+  if (time_range) qs.set('time_range', time_range)
   return apiRequest(`/queue/messages?${qs.toString()}`)
 }
 export const pauseWorkerProcessing = () => apiRequest('/queue/worker/pause', { method: 'POST' })
 export const resumeWorkerProcessing = () => apiRequest('/queue/worker/resume', { method: 'POST' })
-export const getQueueAudit = (limit = 50) => apiRequest(`/queue/audit?limit=${limit}`)
+export const getQueueAudit = (limit = 50, { time_range = '' } = {}) => {
+  const qs = new URLSearchParams({ limit: String(limit) })
+  if (time_range) qs.set('time_range', time_range)
+  return apiRequest(`/queue/audit?${qs.toString()}`)
+}
 
-export const getPassengerValidations = (limit = 50) => apiRequest(`/passenger/validations?limit=${limit}`)
-export const getPassengerValidationsPaged = ({ page = 1, limit = 25, search = '', bus_id = '', is_valid = '' } = {}) => {
+export const disconnectMqtt = () => apiRequest('/admin/mqtt/disconnect', { method: 'POST' })
+export const reconnectMqtt = () => apiRequest('/admin/mqtt/reconnect', { method: 'POST' })
+
+export const getPassengerValidations = (limit = 50, { time_range = '' } = {}) => {
+  const qs = new URLSearchParams({ limit: String(limit) })
+  if (time_range) qs.set('time_range', time_range)
+  return apiRequest(`/passenger/validations?${qs.toString()}`)
+}
+export const getPassengerValidationsPaged = ({
+  page = 1,
+  limit = 25,
+  search = '',
+  bus_id = '',
+  is_valid = '',
+  ticket_type = '',
+  time_range = '',
+} = {}) => {
   const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
   if (search) qs.set('search', search)
   if (bus_id) qs.set('bus_id', bus_id)
   if (is_valid !== '' && is_valid !== null && is_valid !== undefined) qs.set('is_valid', String(is_valid))
+  if (ticket_type && ticket_type !== 'all') qs.set('ticket_type', ticket_type)
+  if (time_range) qs.set('time_range', time_range)
   return apiRequest(`/passenger/validations/paged?${qs.toString()}`)
 }
 

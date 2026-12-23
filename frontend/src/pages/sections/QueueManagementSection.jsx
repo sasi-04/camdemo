@@ -1,7 +1,16 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pause, Play, RefreshCw, RotateCcw } from 'lucide-react'
-import { Badge, Button, DataTable, Dialog } from '../../components/ui'
+import {
+  Badge,
+  Button,
+  DataTable,
+  DEFAULT_TIME_RANGE,
+  Dialog,
+  TimeRangeFilter,
+  getTimeRangeCutoff,
+} from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
+import { getPassengerValidationsPaged, getQueueAudit, getQueueDlq } from '../../services/apiService'
 
 export function QueueManagementSection({
   queueStatus,
@@ -17,6 +26,71 @@ export function QueueManagementSection({
   const { formatTimestamp } = usePreferences()
   const [confirmItem, setConfirmItem] = useState(null)
   const [confirmWorkerAction, setConfirmWorkerAction] = useState(null)
+  const [timeRange, setTimeRange] = useState(DEFAULT_TIME_RANGE)
+  const [filteredHistory, setFilteredHistory] = useState(null)
+  const [loadingHistory, setLoadingHistory] = useState(false)
+  const reqIdRef = useRef(0)
+
+  const fetchFilteredHistory = useCallback(async () => {
+    const reqId = ++reqIdRef.current
+    setLoadingHistory(true)
+    try {
+      const [dlqRes, auditRes, valRes] = await Promise.allSettled([
+        getQueueDlq(200, { time_range: timeRange }),
+        getQueueAudit(200, { time_range: timeRange }),
+        getPassengerValidationsPaged({ page: 1, limit: 50, time_range: timeRange }),
+      ])
+      if (reqId !== reqIdRef.current) return
+      setFilteredHistory({
+        dlq: dlqRes.status === 'fulfilled' && Array.isArray(dlqRes.value?.messages) ? dlqRes.value.messages : null,
+        audit: auditRes.status === 'fulfilled' && Array.isArray(auditRes.value?.entries) ? auditRes.value.entries : null,
+        validations: valRes.status === 'fulfilled' && Array.isArray(valRes.value?.items) ? valRes.value.items : null,
+      })
+    } catch {
+      if (reqId !== reqIdRef.current) return
+      setFilteredHistory(null)
+    } finally {
+      if (reqId === reqIdRef.current) setLoadingHistory(false)
+    }
+  }, [timeRange])
+
+  useEffect(() => {
+    void fetchFilteredHistory()
+  }, [fetchFilteredHistory])
+
+  const displayedDlq = useMemo(() => {
+    if (filteredHistory?.dlq) return filteredHistory.dlq
+    const cutoff = getTimeRangeCutoff(timeRange)
+    if (!cutoff) return dlqMessages
+    return dlqMessages.filter((d) => {
+      const raw = d.received_at || d.failed_at
+      if (!raw) return false
+      const dt = new Date(raw)
+      return !Number.isNaN(dt.getTime()) && dt >= cutoff
+    })
+  }, [filteredHistory, dlqMessages, timeRange])
+
+  const displayedAudit = useMemo(() => {
+    if (filteredHistory?.audit) return filteredHistory.audit
+    const cutoff = getTimeRangeCutoff(timeRange)
+    if (!cutoff) return auditEntries
+    return auditEntries.filter((a) => {
+      if (!a.timestamp) return false
+      const dt = new Date(a.timestamp)
+      return !Number.isNaN(dt.getTime()) && dt >= cutoff
+    })
+  }, [filteredHistory, auditEntries, timeRange])
+
+  const displayedValidations = useMemo(() => {
+    if (filteredHistory?.validations) return filteredHistory.validations
+    const cutoff = getTimeRangeCutoff(timeRange)
+    if (!cutoff) return passengerValidations
+    return passengerValidations.filter((v) => {
+      if (!v.received_at) return false
+      const dt = new Date(v.received_at)
+      return !Number.isNaN(dt.getTime()) && dt >= cutoff
+    })
+  }, [filteredHistory, passengerValidations, timeRange])
 
   const metrics = queueStatus?.metrics || {}
   const workerPaused = Boolean(queueStatus?.worker?.paused)
@@ -32,9 +106,10 @@ export function QueueManagementSection({
       <div className="welcome-section">
         <div>
           <h2>MQTT → Redis → Worker Pipeline</h2>
-          <p>Live Redis Stream queue depth, consumer group controls, and dead-letter queue recovery.</p>
+          <p>Live active queue status is always visible; time filter applies to historical DLQ, audit, and validation records.</p>
         </div>
         <div className="cc-row-actions">
+          <TimeRangeFilter value={timeRange} onChange={setTimeRange} />
           <Badge tone={alertTone}>Alert: {queueStatus?.alert_level || 'normal'}</Badge>
           {onToggleWorkerPause && (
             <Button
@@ -46,7 +121,13 @@ export function QueueManagementSection({
               <span>{workerPaused ? 'Resume Processing' : 'Pause Processing'}</span>
             </Button>
           )}
-          <Button variant="secondary" onClick={onRefresh}>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              void fetchFilteredHistory()
+              onRefresh?.()
+            }}
+          >
             <RefreshCw size={14} aria-hidden="true" />
             <span>Refresh</span>
           </Button>
@@ -116,7 +197,8 @@ export function QueueManagementSection({
               ),
             },
           ]}
-          rows={dlqMessages}
+          rows={displayedDlq}
+          loading={loadingHistory && displayedDlq.length === 0}
           emptyTitle="No dead-letter messages"
           emptyDescription="Failed messages exceeding the retry limit appear here."
         />
@@ -139,7 +221,8 @@ export function QueueManagementSection({
             { key: 'outcome', header: 'Outcome' },
             { key: 'details', header: 'Details' },
           ]}
-          rows={auditEntries}
+          rows={displayedAudit}
+          loading={loadingHistory && displayedAudit.length === 0}
           emptyTitle="No operator audit records"
           emptyDescription="Queue control actions and alert acknowledgements are recorded here."
         />
@@ -175,7 +258,8 @@ export function QueueManagementSection({
               render: (row) => formatTimestamp(row.received_at),
             },
           ]}
-          rows={passengerValidations}
+          rows={displayedValidations}
+          loading={loadingHistory && displayedValidations.length === 0}
           emptyTitle="No passenger validations stored yet"
           emptyDescription="Validated passenger records appear here after worker commit."
         />

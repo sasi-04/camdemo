@@ -1,7 +1,17 @@
-import { useMemo, useState } from 'react'
-import { Download, RefreshCw } from 'lucide-react'
-import { Badge, Button, DataTable, Input, Select } from '../../components/ui'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, Download, RefreshCw } from 'lucide-react'
+import {
+  Badge,
+  Button,
+  DataTable,
+  DEFAULT_TIME_RANGE,
+  Input,
+  Select,
+  TimeRangeFilter,
+  getTimeRangeCutoff,
+} from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
+import { getPassengerValidationsPaged } from '../../services/apiService'
 
 export function escapeCsvCell(value) {
   let str = String(value ?? '')
@@ -15,35 +25,114 @@ export function escapeCsvCell(value) {
   return str
 }
 
+function getTicketCount(rawPayload) {
+  if (!rawPayload) return 1
+  const parts = String(rawPayload).trim().split('#')
+  if (parts.length === 4) {
+    const n = Number.parseInt(parts[2].trim(), 10)
+    if (Number.isInteger(n) && n >= 1) return n
+  }
+  return 1
+}
+
 export function ReportsHistorySection({ validations = [], queueStatus, onRefresh }) {
   const { formatTimestamp } = usePreferences()
   const [busFilter, setBusFilter] = useState('')
   const [userFilter, setUserFilter] = useState('')
   const [outcomeFilter, setOutcomeFilter] = useState('all')
+  const [ticketType, setTicketType] = useState('all')
+  const [timeRange, setTimeRange] = useState(DEFAULT_TIME_RANGE)
+  const [page, setPage] = useState(1)
+  const [serverData, setServerData] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const reqIdRef = useRef(0)
 
-  const filtered = useMemo(() => {
+  const fetchReports = useCallback(async () => {
+    const reqId = ++reqIdRef.current
+    setLoading(true)
+    try {
+      const res = await getPassengerValidationsPaged({
+        page,
+        limit: 25,
+        bus_id: busFilter.trim(),
+        search: userFilter.trim(),
+        is_valid: outcomeFilter === 'all' ? '' : outcomeFilter === 'valid',
+        ticket_type: ticketType,
+        time_range: timeRange,
+      })
+      if (reqId !== reqIdRef.current) return
+      if (res && Array.isArray(res.items)) {
+        setServerData(res)
+      } else {
+        setServerData(null)
+      }
+    } catch {
+      if (reqId !== reqIdRef.current) return
+      setServerData(null)
+    } finally {
+      if (reqId === reqIdRef.current) setLoading(false)
+    }
+  }, [page, busFilter, userFilter, outcomeFilter, ticketType, timeRange])
+
+  useEffect(() => {
+    void fetchReports()
+  }, [fetchReports])
+
+  const fallbackRows = useMemo(() => {
     const busQ = busFilter.trim().toLowerCase()
     const userQ = userFilter.trim().toLowerCase()
+    const cutoff = getTimeRangeCutoff(timeRange)
     return validations.filter((row) => {
+      if (cutoff && row.received_at) {
+        const dt = new Date(row.received_at)
+        if (Number.isNaN(dt.getTime()) || dt < cutoff) return false
+      }
       if (busQ && !String(row.bus_id || '').toLowerCase().includes(busQ)) return false
       if (userQ && !`${row.username} ${row.passenger_name}`.toLowerCase().includes(userQ)) return false
       if (outcomeFilter === 'valid' && !row.is_valid) return false
       if (outcomeFilter === 'invalid' && row.is_valid) return false
+      const count = row.ticket_count ?? getTicketCount(row.raw_payload)
+      if (ticketType === 'single' && count > 1) return false
+      if (ticketType === 'group' && count <= 1) return false
       return true
     })
-  }, [validations, busFilter, userFilter, outcomeFilter])
+  }, [validations, busFilter, userFilter, outcomeFilter, ticketType, timeRange])
+
+  const rows = serverData ? serverData.items : fallbackRows
+  const totalCount = serverData ? serverData.total ?? rows.length : fallbackRows.length
+  const totalPages = Math.max(1, Math.ceil(totalCount / 25))
+
+  const summary = useMemo(() => {
+    if (serverData?.summary) return serverData.summary
+    let valid_count = 0
+    let invalid_count = 0
+    let single_count = 0
+    let group_count = 0
+    for (const r of fallbackRows) {
+      if (r.is_valid) valid_count += 1
+      else invalid_count += 1
+      const c = r.ticket_count ?? getTicketCount(r.raw_payload)
+      if (c > 1) group_count += 1
+      else single_count += 1
+    }
+    return { total: fallbackRows.length, valid_count, invalid_count, single_count, group_count }
+  }, [serverData, fallbackRows])
 
   function handleExportCsv() {
-    const headers = ['id', 'bus_id', 'username', 'passenger_name', 'status_code', 'is_valid', 'validation_reason', 'message_id', 'received_at']
+    const headers = ['id', 'bus_id', 'username', 'passenger_name', 'ticket_count', 'status_code', 'is_valid', 'validation_reason', 'message_id', 'received_at']
     const lines = [
       headers.join(','),
-      ...filtered.map((row) => headers.map((h) => escapeCsvCell(row[h])).join(',')),
+      ...rows.map((row) =>
+        headers
+          .map((h) => escapeCsvCell(h === 'ticket_count' ? row.ticket_count ?? getTicketCount(row.raw_payload) : row[h]))
+          .join(',')
+      ),
     ]
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `passenger_validations_${new Date().toISOString().slice(0, 10)}.csv`
+    link.download = `passenger_validations_${timeRange}_${new Date().toISOString().slice(0, 10)}.csv`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -56,16 +145,20 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
     <div className="ui-section-stack">
       <div className="ui-kpi-grid">
         <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Matching Rows</div>
-          <div className="ui-kpi-value">{filtered.length}</div>
+          <div className="ui-kpi-head">Total Passengers</div>
+          <div className="ui-kpi-value">{summary.total}</div>
         </div>
         <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Total DB Inserts</div>
-          <div className="ui-kpi-value">{metrics.db_inserts ?? 0}</div>
+          <div className="ui-kpi-head">Valid Passengers</div>
+          <div className="ui-kpi-value">{summary.valid_count}</div>
         </div>
         <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Rejections</div>
-          <div className="ui-kpi-value">{metrics.validation_rejections ?? 0}</div>
+          <div className="ui-kpi-head">Invalid Passengers</div>
+          <div className="ui-kpi-value">{summary.invalid_count}</div>
+        </div>
+        <div className="ui-kpi-card">
+          <div className="ui-kpi-head">Single / Group Tickets</div>
+          <div className="ui-kpi-value">{summary.single_count} / {summary.group_count}</div>
         </div>
         <div className="ui-kpi-card">
           <div className="ui-kpi-head">Duplicates Prevented</div>
@@ -75,34 +168,68 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
 
       <div className="ui-toolbar">
         <div className="ui-toolbar-filters">
+          <TimeRangeFilter
+            value={timeRange}
+            onChange={(val) => {
+              setPage(1)
+              setTimeRange(val)
+            }}
+          />
           <Input
             label="Filter by Bus ID"
             placeholder="e.g. 001"
             value={busFilter}
-            onChange={(e) => setBusFilter(e.target.value)}
+            onChange={(e) => {
+              setPage(1)
+              setBusFilter(e.target.value)
+            }}
           />
           <Input
             label="Filter by Passenger / User"
             placeholder="Username or full name"
             value={userFilter}
-            onChange={(e) => setUserFilter(e.target.value)}
+            onChange={(e) => {
+              setPage(1)
+              setUserFilter(e.target.value)
+            }}
           />
           <Select
             label="Validation Result"
             value={outcomeFilter}
-            onChange={(e) => setOutcomeFilter(e.target.value)}
+            onChange={(e) => {
+              setPage(1)
+              setOutcomeFilter(e.target.value)
+            }}
           >
             <option value="all">All results</option>
             <option value="valid">Valid only</option>
             <option value="invalid">Rejected only</option>
           </Select>
+          <Select
+            label="Ticket Type"
+            value={ticketType}
+            onChange={(e) => {
+              setPage(1)
+              setTicketType(e.target.value)
+            }}
+          >
+            <option value="all">All tickets</option>
+            <option value="single">Single ticket</option>
+            <option value="group">Group ticket</option>
+          </Select>
         </div>
         <div className="cc-row-actions">
-          <Button variant="secondary" onClick={onRefresh}>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              void fetchReports()
+              onRefresh?.()
+            }}
+          >
             <RefreshCw size={14} aria-hidden="true" />
             <span>Refresh</span>
           </Button>
-          <Button variant="primary" disabled={filtered.length === 0} onClick={handleExportCsv}>
+          <Button variant="primary" disabled={rows.length === 0} onClick={handleExportCsv}>
             <Download size={14} aria-hidden="true" />
             <span>Export CSV</span>
           </Button>
@@ -110,11 +237,20 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
       </div>
 
       <DataTable
+        loading={loading && rows.length === 0}
         columns={[
           { key: 'id', header: 'ID', numeric: true },
           { key: 'bus_id', header: 'Bus ID', mono: true },
           { key: 'username', header: 'Username' },
           { key: 'passenger_name', header: 'Passenger Name' },
+          {
+            key: 'ticket_count',
+            header: 'Ticket',
+            render: (row) => {
+              const count = row.ticket_count ?? getTicketCount(row.raw_payload)
+              return count > 1 ? `Group (${count})` : 'Single (1)'
+            },
+          },
           {
             key: 'status_code',
             header: 'Status',
@@ -127,10 +263,26 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
           { key: 'message_id', header: 'Message ID', mono: true, render: (r) => r.message_id || 'legacy' },
           { key: 'received_at', header: 'Received At', render: (r) => formatTimestamp(r.received_at) },
         ]}
-        rows={filtered}
+        rows={rows}
         emptyTitle="No report records"
-        emptyDescription="Adjust filters or wait for validated passenger messages."
+        emptyDescription="No historical records match the selected time period and filters."
       />
+
+      {totalPages > 1 && (
+        <div className="cc-row-actions" style={{ justifyContent: 'space-between' }}>
+          <span className="cc-helper-text" style={{ margin: 0 }}>
+            Page {page} of {totalPages} ({totalCount} total)
+          </span>
+          <div className="cc-row-actions">
+            <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+              <ChevronLeft size={14} /> Previous
+            </Button>
+            <Button variant="secondary" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+              Next <ChevronRight size={14} />
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

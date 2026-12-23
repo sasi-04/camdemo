@@ -1,9 +1,12 @@
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from redis.exceptions import RedisError
 
 from app.dependencies import get_current_admin
 from app.models.user import User
 from app.services import event_bus, mqtt_client, redis_queue
+from app.services.time_filter import TimeRangeValue
 
 router = APIRouter()
 
@@ -13,7 +16,13 @@ def get_queue_status(
     current_user: User = Depends(get_current_admin),
 ):
     """Return Redis queue health, stream lengths, pending counts, worker status, and counters."""
-    status_data = redis_queue.get_queue_status()
+    try:
+        status_data = redis_queue.get_queue_status()
+    except RedisError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Redis queue is currently unavailable",
+        )
     status_data["mqtt"] = mqtt_client.get_mqtt_status()
     return status_data
 
@@ -22,15 +31,19 @@ def get_queue_status(
 def list_queue_messages(
     source: str = Query(default="all", pattern="^(all|stream|dlq|pending)$"),
     search: str = Query(default="", max_length=120),
+    time_range: Optional[TimeRangeValue] = Query(default=None),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=25, ge=1, le=100),
     current_user: User = Depends(get_current_admin),
 ):
-    """Server-side filtered and paginated inspection of Redis stream and DLQ entries."""
+    """Server-side filtered and paginated inspection of Redis stream and DLQ entries.
+    Active pending messages are never hidden by historical time_range filters.
+    """
     try:
         return redis_queue.list_stream_messages(
             source=source,
             search=search,
+            time_range=time_range,
             page=page,
             limit=limit,
         )
@@ -43,14 +56,16 @@ def list_queue_messages(
 
 @router.get("/dlq")
 def get_dlq_messages(
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=500),
+    time_range: Optional[TimeRangeValue] = Query(default=None),
     current_user: User = Depends(get_current_admin),
 ):
-    """Inspect recent dead-letter queue entries without modifying them."""
+    """Inspect dead-letter queue entries without modifying them."""
     try:
-        messages = redis_queue.list_dlq_messages(limit=limit)
+        messages = redis_queue.list_dlq_messages(limit=limit, time_range=time_range)
         return {
             "dlq_stream": redis_queue.settings.REDIS_DLQ_STREAM,
+            "time_range": time_range or "all",
             "count": len(messages),
             "messages": messages,
         }
@@ -150,13 +165,18 @@ def resume_worker_processing(
 
 @router.get("/audit")
 def get_queue_audit_log(
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=500),
+    time_range: Optional[TimeRangeValue] = Query(default=None),
     current_user: User = Depends(get_current_admin),
 ):
     """Return auditable operator queue and alert actions."""
     try:
-        entries = redis_queue.list_queue_audit(limit=limit)
-        return {"count": len(entries), "entries": entries}
+        entries = redis_queue.list_queue_audit(limit=limit, time_range=time_range)
+        return {
+            "time_range": time_range or "all",
+            "count": len(entries),
+            "entries": entries,
+        }
     except RedisError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
