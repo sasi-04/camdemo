@@ -1,0 +1,24 @@
+[Unit]
+Description=Camera Control Host & Docker MQTT System Monitoring Agent
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/camera-control-monitor
+Environment=MONITOR_CREDENTIALS_FILE=/opt/camera-control/mqtt/prod/.credentials.env
+Environment=MONITOR_MQTT_HOST=13.60.166.237
+Environment=MONITOR_MQTT_PORT=8883
+Environment=MONITOR_CA_CERTS=/opt/camera-control/mqtt/prod/certs/ca.crt
+Environment=MONITOR_CLIENT_ID=cam-system-monitor-prod
+Environment=MONITOR_INTERVAL_SECONDS=15
+Environment=MONITOR_API_HEALTH_URL=http://127.0.0.1:8000/health
+ExecStart=/opt/camera-control-monitor/venv/bin/python /opt/camera-control/deploy/monitoring/system_monitor_agent.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
