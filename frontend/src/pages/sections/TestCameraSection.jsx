@@ -168,13 +168,21 @@ export function TestCameraSection() {
     setErrorMessage('')
     setFinalSummary(null)
 
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      setPermissionStatus('Camera Not Available')
+      setErrorMessage(
+        'HTTPS is required for laptop webcam access. This page is opened over an insecure HTTP connection, so the browser hides webcam APIs. Open the application over HTTPS (or localhost) and try again.'
+      )
+      return
+    }
+
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
       typeof navigator.mediaDevices.getUserMedia !== 'function'
     ) {
       setPermissionStatus('Camera Not Available')
-      setErrorMessage('This browser does not support webcam access.')
+      setErrorMessage('This browser does not support the required webcam API (navigator.mediaDevices.getUserMedia).')
       return
     }
 

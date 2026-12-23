@@ -29,6 +29,10 @@ describe('TestCameraSection permission and lifecycle controls', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     sessionStorage.setItem('access_token', 'test-token')
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: true,
+    })
     getUserMediaMock = vi.fn()
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
@@ -90,5 +94,36 @@ describe('TestCameraSection permission and lifecycle controls', () => {
 
     await waitFor(() => expect(screen.getAllByText('Permission Denied').length).toBeGreaterThan(0))
     expect(screen.getByText(/browser site settings/i)).toBeInTheDocument()
+  })
+
+  it('explains that HTTPS is required on insecure HTTP contexts', async () => {
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: false,
+    })
+    render(<TestCameraSection />)
+    fireEvent.click(screen.getByRole('button', { name: /request camera permission/i }))
+
+    await waitFor(() => expect(screen.getByText(/HTTPS is required for laptop webcam access/i)).toBeInTheDocument())
+    expect(getUserMediaMock).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes missing webcam and camera-in-use errors', async () => {
+    const notFound = new Error('No camera')
+    notFound.name = 'NotFoundError'
+    getUserMediaMock.mockRejectedValueOnce(notFound)
+
+    const { unmount } = render(<TestCameraSection />)
+    fireEvent.click(screen.getByRole('button', { name: /request camera permission/i }))
+    await waitFor(() => expect(screen.getByText(/No webcam was detected/i)).toBeInTheDocument())
+    unmount()
+
+    const inUse = new Error('Busy')
+    inUse.name = 'NotReadableError'
+    getUserMediaMock.mockRejectedValueOnce(inUse)
+
+    render(<TestCameraSection />)
+    fireEvent.click(screen.getByRole('button', { name: /request camera permission/i }))
+    await waitFor(() => expect(screen.getByText(/already being used by another application/i)).toBeInTheDocument())
   })
 })
