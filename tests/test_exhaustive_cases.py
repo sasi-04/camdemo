@@ -157,23 +157,26 @@ def test_deactivating_camera_blocks_user_and_admin_access(client):
 
 # 5. MQTT Payload Edge Cases Matrix (8 cases)
 MQTT_PAYLOAD_CASES = [
-    ("201001#Sasi Kumar#sasi_test", True),
-    ("201999#sasi kumar#sasi_test", True),  # case-insensitive full name
-    ("301001#Sasi Kumar#sasi_test", False),  # 301 rejected
-    ("201001#Other Name#sasi_test", False),  # name mismatch
-    ("201001#Sasi Kumar#unknown", False),  # missing user
-    ("20101#Sasi Kumar#sasi_test", False),  # bad 5-char header
-    ("201001##sasi_test", False),  # empty name
-    ("invalid", False),  # missing delimiters
+    ("201001#Sasi Kumar#sasi_test", 1, True),
+    ("201999#sasi kumar#sasi_test", 1, False),  # only exact 201001 accepted
+    ("301001#Sasi Kumar#sasi_test", 1, False),  # 301 stored as invalid
+    ("201001#Other Name#sasi_test", 1, True),  # name mismatch ignored
+    ("201001#Sasi Kumar#unknown", 1, False),  # missing user stored as invalid
+    ("20101#Sasi Kumar#sasi_test", 0, None),  # bad 5-char header
+    ("201001##sasi_test", 0, None),  # empty name
+    ("invalid", 0, None),  # missing delimiters
 ]
 
 
-@pytest.mark.parametrize("payload,should_store", MQTT_PAYLOAD_CASES)
-def test_mqtt_payload_cases(db_session, payload, should_store):
+@pytest.mark.parametrize("payload,expected_delta,expected_valid", MQTT_PAYLOAD_CASES)
+def test_mqtt_payload_cases(db_session, payload, expected_delta, expected_valid):
     before = db_session.query(PassengerValidation).count()
     mqtt_client.process_passenger_message(payload)
     after = db_session.query(PassengerValidation).count()
-    assert (after - before) == (1 if should_store else 0)
+    assert (after - before) == expected_delta
+    if expected_delta == 1:
+        latest = db_session.query(PassengerValidation).order_by(PassengerValidation.id.desc()).first()
+        assert latest.is_valid is expected_valid
 
 
 # 6. Registration Validation & Duplicate Prevention (4 cases)

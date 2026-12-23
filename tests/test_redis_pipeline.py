@@ -380,7 +380,7 @@ def test_04_05_06_07_08_validation_rules_and_edge_cases(db_session, fake_redis):
     cases = [
         (b"201001#Sasi Kumar#sasi_test", "stored"),
         (b"301001#Sasi Kumar#sasi_test", "rejected"),
-        (b"201001#Wrong Name#sasi_test", "rejected"),
+        (b"201001#Wrong Name#sasi_test", "stored"),
         (b"201001#Ghost#no_such_user", "rejected"),
         (b"badformat", "invalid_format"),
         (b"", "invalid_format"),
@@ -398,10 +398,17 @@ def test_04_05_06_07_08_validation_rules_and_edge_cases(db_session, fake_redis):
         )
         assert outcomes == [expected]
 
-    rows = db_session.query(PassengerValidation).all()
-    assert len(rows) == 1
+    rows = db_session.query(PassengerValidation).order_by(PassengerValidation.id.asc()).all()
+    assert len(rows) == 4
     assert rows[0].username == "sasi_test"
     assert rows[0].bus_id == "001"
+    assert rows[0].is_valid is True
+    assert rows[1].status_code == "301"
+    assert rows[1].is_valid is False
+    assert rows[2].status_code == "201"
+    assert rows[2].is_valid is True
+    assert rows[3].status_code == "201"
+    assert rows[3].is_valid is False
     assert fake_redis.xpending(settings.REDIS_STREAM_NAME, settings.REDIS_CONSUMER_GROUP)["pending"] == 0
     assert fake_redis.xlen(settings.REDIS_DLQ_STREAM) == 0
 
@@ -546,20 +553,25 @@ def test_12_and_13_retry_limit_moves_to_dlq_and_preserves_payload_and_reprocesse
 
 
 def test_14_and_15_redis_and_mqtt_temporary_disconnects(client, fake_redis):
-    # Redis temporarily disconnects during MQTT message arrival
+    # Redis temporarily disconnects during MQTT message arrival; on_message must NOT re-raise
+    # so Paho's network thread stays alive during temporary Redis outages.
     fake_redis.fail_next_ops = True
-    with pytest.raises(RedisConnectionError):
-        mqtt_client.on_message(None, None, _mqtt_msg(b"201001#Sasi Kumar#sasi_test"))
+    mqtt_client.on_message(None, None, _mqtt_msg(b"201001#Sasi Kumar#sasi_test"))
 
     status = mqtt_client.get_mqtt_status()
     assert status["enqueue_failures"] >= 1
+    assert status["last_enqueue_error"] == "ConnectionError"
     health = client.get("/health").json()
     assert health["database"] == "connected"
     assert health["redis"] == "disconnected"
     assert health["status"] == "degraded"
 
-    # Redis reconnects -> /health recovers
+    # Recovery once Redis is reachable again without restarting the MQTT client
     fake_redis.fail_next_ops = False
+    mqtt_client.on_message(None, None, _mqtt_msg(b"201001#Sasi Kumar#sasi_test"))
+    assert fake_redis.xlen(settings.REDIS_STREAM_NAME) >= 1
+
+    # Redis reconnects -> /health recovers
     assert client.get("/health").json()["redis"] == "connected"
 
     # MQTT disconnect & reconnect lifecycle
@@ -570,6 +582,48 @@ def test_14_and_15_redis_and_mqtt_temporary_disconnects(client, fake_redis):
     assert mqtt_client.get_mqtt_status()["connected"] is False
     mqtt_client.on_connect(mock_client, None, None, 0, None)
     assert mqtt_client.get_mqtt_status()["connected"] is True
+
+
+def test_15b_paho_client_survives_redis_outage_in_on_message(fake_redis):
+    import paho.mqtt.client as mqtt
+
+    paho_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="test-paho-survival", manual_ack=True)
+    paho_client.on_message = mqtt_client.on_message
+    ack_calls = []
+    paho_client.ack = lambda mid, qos: ack_calls.append((mid, qos)) or 0
+
+    fake_redis.fail_next_ops = True
+    # _handle_on_message mirrors Paho's internal _thread_main dispatch; it must not raise
+    # and MUST NOT send QoS 1 PUBACK while Redis persistence fails.
+    fail_msg = _mqtt_msg(b"201001#Sasi Kumar#sasi_test")
+    fail_msg.mid = 41
+    paho_client._handle_on_message(fail_msg)
+
+    status = mqtt_client.get_mqtt_status()
+    assert status["enqueue_failures"] >= 1
+    assert status["last_enqueue_error"] == "ConnectionError"
+    assert status["unacked_redelivery_pending"] is True
+    assert ack_calls == []
+
+    # Subsequent message succeeds after Redis recovers and now sends manual QoS 1 PUBACK
+    fake_redis.fail_next_ops = False
+    ok_msg = _mqtt_msg(b"201001#Sasi Kumar#sasi_test")
+    ok_msg.mid = 42
+    paho_client._handle_on_message(ok_msg)
+    assert fake_redis.xlen(settings.REDIS_STREAM_NAME) >= 1
+    assert ack_calls == [(42, 1)]
+    assert mqtt_client.get_mqtt_status()["last_message_received_at"] is not None
+
+    # Verify on_subscribe and reconnect_count tracking
+    mock_client = MagicMock()
+    mqtt_client.on_connect(mock_client, None, None, 0, None)
+    mqtt_client.on_subscribe(mock_client, None, 1, [1], None)
+    s1 = mqtt_client.get_mqtt_status()
+    assert s1["subscribed"] is True
+    before_rc = s1["reconnect_count"]
+    mqtt_client.on_disconnect(mock_client, None, None, 1, None)
+    mqtt_client.on_connect(mock_client, None, None, 0, None)
+    assert mqtt_client.get_mqtt_status()["reconnect_count"] == before_rc + 1
 
 
 def test_16_and_17_worker_and_redis_restart_recovery(db_session):

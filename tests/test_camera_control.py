@@ -436,11 +436,18 @@ def test_mqtt_message_processing_and_lifecycle(db_session):
     mqtt_client.process_passenger_message("201001#Ghost#no_such_user")
     mqtt_client.process_passenger_message("badformat")
 
-    records = db_session.query(PassengerValidation).all()
-    assert len(records) == 1
+    records = db_session.query(PassengerValidation).order_by(PassengerValidation.id.asc()).all()
+    assert len(records) == 4
     assert records[0].bus_id == "001"
     assert records[0].username == "sasi_test"
     assert records[0].is_valid is True
+    assert records[1].status_code == "301"
+    assert records[1].is_valid is False
+    assert records[2].status_code == "201"
+    assert records[2].is_valid is True
+    assert records[3].status_code == "201"
+    assert records[3].is_valid is False
+    assert records[3].validation_reason == "Username not found"
 
     # Test on_connect subscription and duplicate start_mqtt guard
     mock_client = MagicMock()
@@ -451,11 +458,48 @@ def test_mqtt_message_processing_and_lifecycle(db_session):
         mqtt_client.mqtt_client = None
         mqtt_client.start_mqtt()
         assert mqtt_client.mqtt_client is mock_client
+        if mqtt_client.settings.MQTT_TLS_ENABLED:
+            mock_client.tls_set.assert_called_once()
+            mock_client.tls_insecure_set.assert_called_once_with(bool(mqtt_client.settings.MQTT_TLS_INSECURE))
+        mock_client.connect_async.assert_called_once_with(
+            mqtt_client.settings.MQTT_BROKER_HOST,
+            mqtt_client.settings.MQTT_BROKER_PORT,
+            keepalive=60,
+        )
         # Second call does not create duplicate client
         mqtt_client.start_mqtt()
         mock_client.connect_async.assert_called_once()
         mqtt_client.stop_mqtt()
         assert mqtt_client.mqtt_client is None
+
+    # Verify explicit TLS + port 8883 CA-validation configuration
+    tls_mock = MagicMock()
+    with (
+        patch("app.services.mqtt_client.mqtt.Client", return_value=tls_mock),
+        patch.object(mqtt_client.settings, "MQTT_BROKER_PORT", 8883),
+        patch.object(mqtt_client.settings, "MQTT_TLS_ENABLED", True),
+        patch.object(mqtt_client.settings, "MQTT_CA_CERTS", "/etc/mqtt/ca.crt"),
+        patch.object(mqtt_client.settings, "MQTT_TLS_INSECURE", False),
+    ):
+        import ssl
+
+        mqtt_client.mqtt_client = None
+        mqtt_client.start_mqtt()
+        tls_mock.tls_set.assert_called_once_with(
+            ca_certs="/etc/mqtt/ca.crt",
+            cert_reqs=ssl.CERT_REQUIRED,
+            tls_version=ssl.PROTOCOL_TLS_CLIENT,
+        )
+        tls_mock.tls_insecure_set.assert_called_once_with(False)
+        tls_mock.connect_async.assert_called_once_with(
+            mqtt_client.settings.MQTT_BROKER_HOST,
+            8883,
+            keepalive=60,
+        )
+        status = mqtt_client.get_mqtt_status()
+        assert status["broker_port"] == 8883
+        assert status["tls_enabled"] is True
+        mqtt_client.stop_mqtt()
 
 
 def test_dynamic_cross_panel_updates_and_deactivation(client):

@@ -17,6 +17,9 @@ MAX_BUS_ID_LENGTH = 20
 MAX_PASSENGER_NAME_LENGTH = 150
 MAX_USERNAME_LENGTH = 100
 
+ACCEPTED_VALIDATION_NUMBER = "201001"
+REJECTED_VALIDATION_PREFIX = "301"
+
 
 class TemporaryProcessingError(Exception):
     """Raised when a transient infrastructure/database error occurs and retry is safe."""
@@ -28,6 +31,7 @@ class ProcessingResult:
     reason: str
     record_id: Optional[int] = None
     message_id: Optional[str] = None
+    ticket_count: int = 1
 
 
 def _is_transient_db_error(exc: Exception) -> bool:
@@ -36,6 +40,101 @@ def _is_transient_db_error(exc: Exception) -> bool:
 
 def _record_rejection_metric() -> None:
     redis_queue.increment_metric("validation_rejections", 1)
+
+
+def _persist_validation_record(
+    db: Session,
+    *,
+    message_id: Optional[str],
+    bus_id: str,
+    username: str,
+    passenger_name: str,
+    status_code: str,
+    is_valid: bool,
+    validation_reason: str,
+    raw_payload: str,
+    ticket_count: int = 1,
+) -> ProcessingResult:
+    msg_ref = message_id or "direct"
+    record = PassengerValidation(
+        message_id=message_id,
+        bus_id=bus_id,
+        username=username,
+        passenger_name=passenger_name,
+        status_code=status_code,
+        is_valid=is_valid,
+        validation_reason=validation_reason,
+        raw_payload=raw_payload,
+    )
+
+    try:
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+    except IntegrityError as exc:
+        db.rollback()
+        if message_id:
+            existing = (
+                db.query(PassengerValidation.id)
+                .filter(PassengerValidation.message_id == message_id)
+                .first()
+            )
+            if existing is not None:
+                logger.info(
+                    "DUPLICATE MESSAGE CAUGHT BY DB CONSTRAINT | message_id=%s | existing_record_id=%s",
+                    message_id,
+                    existing[0],
+                )
+                redis_queue.increment_metric("duplicates_skipped", 1)
+                return ProcessingResult(
+                    outcome="duplicate_skipped",
+                    reason="Duplicate message prevented by unique constraint",
+                    record_id=int(existing[0]),
+                    message_id=message_id,
+                )
+        raise TemporaryProcessingError(f"Database integrity error: {exc}") from exc
+    except Exception as exc:
+        db.rollback()
+        if _is_transient_db_error(exc):
+            raise TemporaryProcessingError(f"Database commit failed: {exc}") from exc
+        raise
+
+    redis_queue.increment_metric("db_inserts", 1)
+    if is_valid:
+        logger.info(
+            "DATABASE INSERT SUCCESSFUL | message_id=%s | bus_id=%s | username=%s | count=%s | record_id=%s | is_valid=True",
+            msg_ref,
+            bus_id,
+            username,
+            ticket_count,
+            record.id,
+        )
+        return ProcessingResult(
+            outcome="stored",
+            reason=validation_reason,
+            record_id=record.id,
+            message_id=message_id,
+            ticket_count=ticket_count,
+        )
+
+    _record_rejection_metric()
+    logger.warning(
+        "DATABASE INSERT SUCCESSFUL (INVALID) | message_id=%s | bus_id=%s | username=%s | status=%s | count=%s | record_id=%s | is_valid=False | reason=%s",
+        msg_ref,
+        bus_id,
+        username,
+        status_code,
+        ticket_count,
+        record.id,
+        validation_reason,
+    )
+    return ProcessingResult(
+        outcome="rejected",
+        reason=validation_reason,
+        record_id=record.id,
+        message_id=message_id,
+        ticket_count=ticket_count,
+    )
 
 
 def process_queued_passenger_message(
@@ -47,15 +146,24 @@ def process_queued_passenger_message(
     topic: str = "",
 ) -> ProcessingResult:
     """
-    Validate and store a single queued passenger message inside the given SQLAlchemy session.
+    Validate and store a single queued passenger ticket message inside the given SQLAlchemy session.
 
-    Business rules preserved:
-    - Expected format: <3-char status><3-char bus_id>#<passenger_name>#<username>
-      Example: 201001#Arun Kumar#user01
-    - Only status_code == "201" is eligible for database validation.
-    - Username must exist in users table.
-    - Passenger name must match users.full_name (case-insensitive).
-    - Only valid passengers are stored in passenger_validations.
+    Production validation rules (in strict order):
+    - Expected ticket format: VALIDATION_NUMBER#NAME#COUNT#USERNAME
+      Examples: 201001#N.SASIDHARAN#1#TEST001 (single), 201001#sasi#2#TEST001 (group)
+      Also accepts 3-field format VALIDATION_NUMBER#NAME#USERNAME (defaults count to 1)
+      so tickets such as 301001#N.SASIDHARAN#TEST001 are parsed and rejected on
+      validation number immediately.
+    1. Parse ticket fields.
+    2. Check the validation number FIRST:
+       - Reject immediately if it starts with "301" (e.g. "301001") or is not exactly "201001".
+       - Do not validate name, count, or username for rejected validation numbers.
+    3. Ignore name matching completely (name is informational only and may be any value).
+    4. Parse ticket count (supports both single ticket = 1 and group ticket >= 2).
+    5. Validate username against existing active User records.
+       Never use the name field as an alternative username.
+    - Malformed, empty, non-UTF-8, and oversized payloads return outcome="invalid_format"
+      without database insertion.
 
     Idempotency:
     - If message_id is provided and was already committed, returns "duplicate_skipped"
@@ -131,20 +239,25 @@ def process_queued_passenger_message(
             raise
 
     parts = raw_payload.strip().split("#")
-    if len(parts) != 3:
+    if len(parts) not in (3, 4):
         logger.warning("INVALID MESSAGE - Incorrect format | message_id=%s", msg_ref)
         _record_rejection_metric()
         return ProcessingResult(
             outcome="invalid_format",
-            reason="Incorrect format; expected 3 '#'-delimited fields",
+            reason="Incorrect format; expected VALIDATION_NUMBER#NAME#COUNT#USERNAME",
             message_id=message_id,
         )
 
-    header = parts[0].strip()
+    validation_number = parts[0].strip()
     passenger_name = parts[1].strip()
-    username = parts[2].strip()
+    if len(parts) == 4:
+        count_raw = parts[2].strip()
+        username = parts[3].strip()
+    else:
+        count_raw = "1"
+        username = parts[2].strip()
 
-    if len(header) != 6:
+    if len(validation_number) != 6:
         logger.warning("INVALID MESSAGE - Incorrect header | message_id=%s", msg_ref)
         _record_rejection_metric()
         return ProcessingResult(
@@ -153,15 +266,67 @@ def process_queued_passenger_message(
             message_id=message_id,
         )
 
-    status_code = header[:3]
-    bus_id = header[3:]
+    status_code = validation_number[:3]
+    bus_id = validation_number[3:]
 
+    # Step 3 & 4: Check validation number FIRST before any other field checks.
+    # Reject immediately if it starts with "301" or is not exactly "201001".
+    if validation_number.startswith(REJECTED_VALIDATION_PREFIX):
+        return _persist_validation_record(
+            db,
+            message_id=message_id,
+            bus_id=bus_id[:MAX_BUS_ID_LENGTH] or "000",
+            username=username[:MAX_USERNAME_LENGTH],
+            passenger_name=passenger_name[:MAX_PASSENGER_NAME_LENGTH],
+            status_code=status_code,
+            is_valid=False,
+            validation_reason=f"Validation number {validation_number} starts with {REJECTED_VALIDATION_PREFIX} and is rejected",
+            raw_payload=raw_payload,
+            ticket_count=1,
+        )
+
+    if validation_number != ACCEPTED_VALIDATION_NUMBER:
+        return _persist_validation_record(
+            db,
+            message_id=message_id,
+            bus_id=bus_id[:MAX_BUS_ID_LENGTH] or "000",
+            username=username[:MAX_USERNAME_LENGTH],
+            passenger_name=passenger_name[:MAX_PASSENGER_NAME_LENGTH],
+            status_code=status_code,
+            is_valid=False,
+            validation_reason=f"Status code {status_code} (validation number {validation_number}) is not eligible for validation",
+            raw_payload=raw_payload,
+            ticket_count=1,
+        )
+
+    # Step 5: Name field is informational only — never compare against registered full_name.
     if not passenger_name or not username or not bus_id:
         logger.warning("INVALID MESSAGE - Missing passenger details | message_id=%s", msg_ref)
         _record_rejection_metric()
         return ProcessingResult(
             outcome="invalid_format",
             reason="Missing bus_id, passenger name, or username",
+            message_id=message_id,
+        )
+
+    # Parse ticket count (single ticket = 1, group ticket >= 2).
+    try:
+        ticket_count = int(count_raw)
+    except ValueError:
+        logger.warning("INVALID MESSAGE - Invalid ticket count | message_id=%s | count=%s", msg_ref, count_raw)
+        _record_rejection_metric()
+        return ProcessingResult(
+            outcome="invalid_format",
+            reason="Invalid ticket count; expected a positive integer",
+            message_id=message_id,
+        )
+
+    if ticket_count < 1:
+        logger.warning("INVALID MESSAGE - Ticket count must be >= 1 | message_id=%s | count=%s", msg_ref, ticket_count)
+        _record_rejection_metric()
+        return ProcessingResult(
+            outcome="invalid_format",
+            reason="Invalid ticket count; expected a positive integer",
             message_id=message_id,
         )
 
@@ -178,22 +343,7 @@ def process_queued_passenger_message(
             message_id=message_id,
         )
 
-    # Only status 201 is eligible for database validation.
-    if status_code != "201":
-        logger.warning(
-            "PASSENGER REJECTED - Bus: %s, Username: %s, Status: %s | message_id=%s",
-            bus_id,
-            username,
-            status_code,
-            msg_ref,
-        )
-        _record_rejection_metric()
-        return ProcessingResult(
-            outcome="rejected",
-            reason=f"Status code {status_code} is not eligible for validation",
-            message_id=message_id,
-        )
-
+    # Step 6: Validate username ONLY against existing user/account records.
     try:
         user = db.query(User).filter(User.username == username).first()
     except Exception as exc:
@@ -203,88 +353,50 @@ def process_queued_passenger_message(
         raise
 
     if user is None:
-        logger.warning(
-            "PASSENGER REJECTED - Username not found: %s | message_id=%s",
-            username,
-            msg_ref,
-        )
-        _record_rejection_metric()
-        return ProcessingResult(
-            outcome="rejected",
-            reason="Username not found",
+        return _persist_validation_record(
+            db,
             message_id=message_id,
+            bus_id=bus_id,
+            username=username,
+            passenger_name=passenger_name,
+            status_code=status_code,
+            is_valid=False,
+            validation_reason="Username not found",
+            raw_payload=raw_payload,
+            ticket_count=ticket_count,
         )
 
-    database_name = (user.full_name or "").strip()
-    if database_name.casefold() != passenger_name.casefold():
-        logger.warning(
-            "PASSENGER REJECTED - Name mismatch for username: %s | message_id=%s",
-            username,
-            msg_ref,
-        )
-        _record_rejection_metric()
-        return ProcessingResult(
-            outcome="rejected",
-            reason="Passenger name mismatch",
+    if getattr(user, "is_active", True) is False:
+        return _persist_validation_record(
+            db,
             message_id=message_id,
+            bus_id=bus_id,
+            username=username,
+            passenger_name=passenger_name,
+            status_code=status_code,
+            is_valid=False,
+            validation_reason="User account is inactive",
+            raw_payload=raw_payload,
+            ticket_count=ticket_count,
         )
 
-    record = PassengerValidation(
+    # Step 7 & 8: Return appropriate response for single or group ticket.
+    validation_reason = (
+        f"Group ticket verified successfully (count={ticket_count})"
+        if ticket_count > 1
+        else "Ticket verified successfully"
+    )
+    return _persist_validation_record(
+        db,
         message_id=message_id,
         bus_id=bus_id,
         username=username,
         passenger_name=passenger_name,
         status_code=status_code,
         is_valid=True,
-        validation_reason="Passenger verified successfully",
+        validation_reason=validation_reason,
         raw_payload=raw_payload,
-    )
-
-    try:
-        db.add(record)
-        db.commit()
-        db.refresh(record)
-    except IntegrityError as exc:
-        db.rollback()
-        if message_id:
-            existing = (
-                db.query(PassengerValidation.id)
-                .filter(PassengerValidation.message_id == message_id)
-                .first()
-            )
-            if existing is not None:
-                logger.info(
-                    "DUPLICATE MESSAGE CAUGHT BY DB CONSTRAINT | message_id=%s | existing_record_id=%s",
-                    message_id,
-                    existing[0],
-                )
-                redis_queue.increment_metric("duplicates_skipped", 1)
-                return ProcessingResult(
-                    outcome="duplicate_skipped",
-                    reason="Duplicate message prevented by unique constraint",
-                    record_id=int(existing[0]),
-                    message_id=message_id,
-                )
-        raise TemporaryProcessingError(f"Database integrity error: {exc}") from exc
-    except Exception as exc:
-        db.rollback()
-        if _is_transient_db_error(exc):
-            raise TemporaryProcessingError(f"Database commit failed: {exc}") from exc
-        raise
-
-    redis_queue.increment_metric("db_inserts", 1)
-    logger.info(
-        "DATABASE INSERT SUCCESSFUL | message_id=%s | bus_id=%s | username=%s | record_id=%s",
-        msg_ref,
-        bus_id,
-        username,
-        record.id,
-    )
-    return ProcessingResult(
-        outcome="stored",
-        reason="Passenger verified successfully",
-        record_id=record.id,
-        message_id=message_id,
+        ticket_count=ticket_count,
     )
 
 

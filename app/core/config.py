@@ -14,13 +14,16 @@ class Settings(BaseSettings):
     # CORS configuration (comma-separated allowed origins)
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://192.168.0.31:5173"
 
-    # MQTT configuration
-    MQTT_BROKER_HOST: str = "emqx-edge"
-    MQTT_BROKER_PORT: int = 1883
-    MQTT_USERNAME: str = "mqtt_test"
+    # MQTT configuration (TLS over port 8883)
+    MQTT_BROKER_HOST: str = "mqtt-broker"
+    MQTT_BROKER_PORT: int = 8883
+    MQTT_TLS_ENABLED: bool = True
+    MQTT_CA_CERTS: str = ""
+    MQTT_TLS_INSECURE: bool = False
+    MQTT_USERNAME: str = "mqtt_api_local"
     MQTT_PASSWORD: str = ""
     MQTT_TOPIC: str = "bus/+/passenger/validation"
-    MQTT_CLIENT_ID: str = "passenger-validation-api"
+    MQTT_CLIENT_ID: str = "cam-api-prod"
     MQTT_QOS: int = 1
     MQTT_MAX_PAYLOAD_BYTES: int = 16384
     MQTT_IGNORE_RETAINED: bool = False

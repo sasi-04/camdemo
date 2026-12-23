@@ -365,12 +365,12 @@ def test_wb_04_passenger_validation_unicode_formats_and_db_constraints(client, d
         )
         assert res_ci.outcome == "stored"
 
-        # Rejections: 301, 999, unknown username, name mismatch, missing delimiter, extra delimiter, empty user, header != 6, non-UTF-8
+        # Rejections: 301, 999, unknown username, missing delimiter, extra/bad count, empty user, header != 6, non-UTF-8
         reject_cases = [
             ("301001#Arun Kumar#wb_user01", "utf-8", "rejected"),
             ("999001#Arun Kumar#wb_user01", "utf-8", "rejected"),
             ("201001#Arun Kumar#unknown_user", "utf-8", "rejected"),
-            ("201001#Wrong Name#wb_user01", "utf-8", "rejected"),
+            ("201001#Wrong Name#wb_user01", "utf-8", "stored"),
             ("201001-Arun Kumar-wb_user01", "utf-8", "invalid_format"),
             ("201001#Arun#Kumar#wb_user01", "utf-8", "invalid_format"),
             ("201001#Arun Kumar#", "utf-8", "invalid_format"),
@@ -406,7 +406,10 @@ def test_wb_04_passenger_validation_unicode_formats_and_db_constraints(client, d
             db_session.commit()
         db_session.rollback()
 
-        assert db_session.query(PassengerValidation).count() == 2
+        # 3 valid rows (Tamil, case-insensitive, different name) + 3 rejected rows (301, 999, unknown user)
+        assert db_session.query(PassengerValidation).count() == 6
+        assert db_session.query(PassengerValidation).filter(PassengerValidation.is_valid.is_(True)).count() == 3
+        assert db_session.query(PassengerValidation).filter(PassengerValidation.is_valid.is_(False)).count() == 3
 
 
 def test_wb_05_mqtt_redis_worker_retry_dlq_xautoclaim(client, db_session):
@@ -458,14 +461,19 @@ def test_wb_05_mqtt_redis_worker_retry_dlq_xautoclaim(client, db_session):
         assert max(delays) <= settings.MESSAGE_RETRY_MAX_DELAY
         assert delays[1] >= delays[0]
 
-        # 6. Redis unavailable raises in on_message instead of falsely swallowing
+        # 6. Redis unavailable logs & tracks failure in on_message without crashing Paho thread
+        before_failures = mqtt_client.get_mqtt_status()["enqueue_failures"]
+        before_len = len(store.streams.get(settings.REDIS_STREAM_NAME, []))
         with patch("app.services.redis_queue.get_redis_client", side_effect=RedisConnectionError("down")):
-            with pytest.raises(RedisConnectionError):
-                mqtt_client.on_message(
-                    None,
-                    None,
-                    SimpleNamespace(topic="bus/001/passenger/validation", qos=1, retain=False, payload=b"201001#Arun Kumar#wb_user01"),
-                )
+            mqtt_client.on_message(
+                None,
+                None,
+                SimpleNamespace(topic="bus/001/passenger/validation", qos=1, retain=False, payload=b"201001#Arun Kumar#wb_user01"),
+            )
+        after_status = mqtt_client.get_mqtt_status()
+        assert after_status["enqueue_failures"] >= before_failures + 1
+        assert after_status["last_enqueue_error"] == "ConnectionError"
+        assert len(store.streams.get(settings.REDIS_STREAM_NAME, [])) == before_len
 
 
 def test_wb_06_ws_monitoring_alerts_thresholds_and_secret_masking(client, db_session):
