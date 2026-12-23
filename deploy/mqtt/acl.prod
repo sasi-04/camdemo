@@ -43,6 +43,7 @@ user mqtt_monitor_prod
 topic read bus/#
 topic read system/#
 
-# Dedicated synthetic test publisher: isolated bus 999 only
+# Dedicated synthetic test publisher (TEST DEVICE 001): isolated bus 999 only
 user mqtt_test_prod
 topic write bus/999/passenger/validation
+topic write bus/999/device/status
