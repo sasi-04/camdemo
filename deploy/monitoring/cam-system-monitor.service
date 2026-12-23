@@ -8,7 +8,7 @@ Type=simple
 User=root
 WorkingDirectory=/opt/camera-control-monitor
 Environment=MONITOR_CREDENTIALS_FILE=/opt/camera-control/mqtt/prod/.credentials.env
-Environment=MONITOR_MQTT_HOST=13.60.166.237
+Environment=MONITOR_MQTT_HOST=127.0.0.1
 Environment=MONITOR_MQTT_PORT=8883
 Environment=MONITOR_CA_CERTS=/opt/camera-control/mqtt/prod/certs/ca.crt
 Environment=MONITOR_CLIENT_ID=cam-system-monitor-prod
