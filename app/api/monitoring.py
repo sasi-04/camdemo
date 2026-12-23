@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.dependencies import get_current_admin, get_current_super_admin, get_db
 from app.models.user import User
-from app.services import alert_service, event_bus, monitoring_service, redis_queue
+from app.services import alert_service, event_bus, monitoring_service, mqtt_client, redis_queue
 
 router = APIRouter()
 
@@ -22,6 +22,15 @@ def get_system_monitoring(
 ):
     """Return service-level monitoring metrics across API, EMQX, Redis, Worker, and PostgreSQL."""
     return monitoring_service.collect_system_monitoring(db)
+
+
+@router.get("/devices")
+def get_observed_mqtt_devices(
+    current_user: User = Depends(get_current_admin),
+):
+    """Return real per-bus device status, heartbeat, telemetry, camera, and error records from MQTT."""
+    devices = mqtt_client.get_device_registry()
+    return {"count": len(devices), "devices": devices}
 
 
 @router.get("/alerts")

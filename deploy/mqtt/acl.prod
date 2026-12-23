@@ -1,0 +1,48 @@
+# Production MQTT ACL Rules (default deny for any unspecified user or topic)
+
+# FastAPI backend subscriber: validation + device telemetry read-only, ack + system status write
+user mqtt_api_prod
+topic read bus/+/passenger/validation
+topic read bus/+/device/+
+topic read bus/+/telemetry
+topic read bus/+/camera
+topic write bus/+/passenger/ack
+topic write system/status
+topic write system/health
+topic write system/errors
+
+# General production validator publisher (compat / fleet testing)
+user mqtt_validator_prod
+topic write bus/+/passenger/validation
+topic write bus/+/device/+
+topic write bus/+/telemetry
+topic write bus/+/camera
+topic read bus/+/passenger/ack
+
+# Dedicated per-device physical validator identities (strictly bus-scoped)
+user mqtt_validator_101
+topic write bus/101/passenger/validation
+topic write bus/101/device/heartbeat
+topic write bus/101/device/status
+topic write bus/101/device/error
+topic write bus/101/telemetry
+topic write bus/101/camera
+topic read bus/101/passenger/ack
+
+user mqtt_validator_102
+topic write bus/102/passenger/validation
+topic write bus/102/device/heartbeat
+topic write bus/102/device/status
+topic write bus/102/device/error
+topic write bus/102/telemetry
+topic write bus/102/camera
+topic read bus/102/passenger/ack
+
+# Read-only monitoring account (MQTT Explorer): bus/# and system/# subscribe only
+user mqtt_monitor_prod
+topic read bus/#
+topic read system/#
+
+# Dedicated synthetic test publisher: isolated bus 999 only
+user mqtt_test_prod
+topic write bus/999/passenger/validation

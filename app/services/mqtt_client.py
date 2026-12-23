@@ -1,10 +1,11 @@
 import base64
+import json
 import logging
 import ssl
 import time
 from datetime import datetime, timezone
 from threading import Event, Lock, Thread
-from typing import Any
+from typing import Any, Optional
 
 import paho.mqtt.client as mqtt
 from redis.exceptions import RedisError
@@ -13,6 +14,161 @@ from app.core.config import settings
 from app.services import event_bus, passenger_processor, redis_queue
 
 logger = logging.getLogger(__name__)
+
+DEVICE_REGISTRY_PREFIX = "camera:devices:"
+DEVICE_REGISTRY_SET_KEY = "camera:devices:registry"
+
+SYSTEM_STATUS_TOPIC = "system/status"
+SYSTEM_HEALTH_TOPIC = "system/health"
+SYSTEM_ERRORS_TOPIC = "system/errors"
+
+
+def classify_mqtt_topic(topic: str) -> tuple[str, Optional[str]]:
+    """
+    Classify an incoming MQTT topic for strict topic-based routing.
+    Only 'bus/{bus_id}/passenger/validation' is routed to the ticket validator.
+    Returns (route_kind, bus_id).
+    """
+    parts = [p.strip() for p in (topic or "").split("/") if p.strip()]
+    if len(parts) == 4 and parts[0] == "bus":
+        bus_id = parts[1]
+        if parts[2] == "passenger" and parts[3] == "validation":
+            return "passenger_validation", bus_id
+        if parts[2] == "passenger" and parts[3] == "ack":
+            return "passenger_ack", bus_id
+        if parts[2] == "device" and parts[3] in ("status", "heartbeat", "error"):
+            return f"device_{parts[3]}", bus_id
+    if len(parts) == 3 and parts[0] == "bus":
+        bus_id = parts[1]
+        if parts[2] == "telemetry":
+            return "device_telemetry", bus_id
+        if parts[2] == "camera":
+            return "device_camera", bus_id
+        if parts[2] in ("status", "heartbeat", "error"):
+            return f"device_{parts[2]}", bus_id
+    return "unknown", None
+
+
+def record_device_message(
+    *,
+    bus_id: str,
+    route_kind: str,
+    topic: str,
+    payload_text: str,
+    client=None,
+) -> dict[str, Any]:
+    """
+    Persist real per-bus device status, heartbeat, telemetry, camera, or error data
+    in Redis without routing it through the passenger ticket validation processor.
+    Never invents missing fields and preserves last known status & timestamp.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    key = f"{DEVICE_REGISTRY_PREFIX}{bus_id}"
+    mapping: dict[str, str] = {
+        "bus_id": bus_id,
+        "last_topic": topic,
+        "updated_at": now_iso,
+    }
+    if route_kind == "device_status":
+        status_val = payload_text.strip()
+        try:
+            obj = json.loads(payload_text)
+            if isinstance(obj, dict):
+                status_val = str(obj.get("status") or obj.get("state") or status_val)
+                if obj.get("device_id") is not None:
+                    mapping["device_id"] = str(obj["device_id"]).strip()
+        except Exception:
+            pass
+        mapping["status"] = status_val[:64]
+        mapping["status_updated_at"] = now_iso
+        mapping["last_status_payload"] = payload_text[:1024]
+    elif route_kind == "device_heartbeat":
+        mapping["last_heartbeat_at"] = now_iso
+        mapping["last_heartbeat_payload"] = payload_text[:1024]
+    elif route_kind == "device_error":
+        mapping["last_error"] = redis_queue.sanitize_error_message(payload_text)[:512]
+        mapping["last_error_at"] = now_iso
+    elif route_kind == "device_telemetry":
+        mapping["last_telemetry_at"] = now_iso
+        mapping["last_telemetry_payload"] = payload_text[:2048]
+    elif route_kind == "device_camera":
+        mapping["last_camera_at"] = now_iso
+        mapping["last_camera_payload"] = payload_text[:2048]
+
+    try:
+        r = client or redis_queue.get_redis_client()
+        r.sadd(DEVICE_REGISTRY_SET_KEY, bus_id)
+        r.hset(key, mapping=mapping)
+    except Exception:
+        logger.debug("Unable to persist device telemetry in Redis for bus_id=%s", bus_id, exc_info=True)
+
+    event_bus.publish_event(
+        "device.updated",
+        {"bus_id": bus_id, "kind": route_kind, "topic": topic, "updated_at": now_iso},
+        roles=["admin", "super_admin", "user"],
+        client=client,
+    )
+    return mapping
+
+
+def get_device_registry(client=None) -> list[dict[str, Any]]:
+    """Return all registered/observed bus device records sorted by bus_id."""
+    try:
+        r = client or redis_queue.get_redis_client()
+        bus_ids = sorted(str(b) for b in (r.smembers(DEVICE_REGISTRY_SET_KEY) or set()))
+        devices: list[dict[str, Any]] = []
+        for bus_id in bus_ids:
+            data = r.hgetall(f"{DEVICE_REGISTRY_PREFIX}{bus_id}") or {}
+            if data:
+                devices.append(data)
+        return devices
+    except Exception:
+        return []
+
+
+def publish_system_status(client, status_label: str = "online") -> None:
+    """Publish real backend status & health snapshots to system/status and system/health."""
+    if client is None or not hasattr(client, "publish"):
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    client_id = (settings.MQTT_CLIENT_ID or "cam-api-prod").strip()
+    status_payload = {
+        "component": "api",
+        "client_id": client_id,
+        "status": status_label,
+        "topics": [t.strip() for t in settings.MQTT_TOPIC.split(",") if t.strip()],
+        "timestamp": now_iso,
+    }
+    health_payload = {
+        "component": "api",
+        "client_id": client_id,
+        "mqtt": "connected" if status_label == "online" else status_label,
+        "tls_enabled": bool(settings.MQTT_TLS_ENABLED),
+        "tls_verified": _is_tls_verified(),
+        "timestamp": now_iso,
+    }
+    try:
+        client.publish(SYSTEM_STATUS_TOPIC, json.dumps(status_payload), qos=1, retain=True)
+        client.publish(SYSTEM_HEALTH_TOPIC, json.dumps(health_payload), qos=1, retain=True)
+    except Exception:
+        logger.debug("Unable to publish system MQTT status snapshot", exc_info=True)
+
+
+def publish_system_error(source: str, message: str) -> None:
+    """Publish a sanitized real operational error to system/errors when connected."""
+    client_ref = mqtt_client
+    if client_ref is None or not hasattr(client_ref, "publish"):
+        return
+    payload = {
+        "component": "api",
+        "source": source,
+        "error": redis_queue.sanitize_error_message(message)[:512],
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        client_ref.publish(SYSTEM_ERRORS_TOPIC, json.dumps(payload), qos=1, retain=False)
+    except Exception:
+        logger.debug("Unable to publish system error to MQTT", exc_info=True)
 
 mqtt_client = None
 
@@ -115,6 +271,7 @@ def on_connect(client, userdata, flags, reason_code, properties):
             settings.MQTT_TOPIC,
             settings.MQTT_QOS,
         )
+        publish_system_status(client, "online")
         event_bus.publish_event(
             "system.health",
             {"component": "mqtt", "connected": True, "topic": settings.MQTT_TOPIC},
@@ -244,6 +401,24 @@ def on_message(client, userdata, message):
             topic,
         )
 
+    # Strict topic-based routing: ONLY passenger/validation reaches the ticket validator pipeline.
+    route_kind, bus_id = classify_mqtt_topic(topic)
+    if route_kind in ("device_status", "device_heartbeat", "device_error", "device_telemetry", "device_camera"):
+        if bus_id:
+            record_device_message(
+                bus_id=bus_id,
+                route_kind=route_kind,
+                topic=topic,
+                payload_text=payload_text,
+            )
+            with _state_lock:
+                _last_message_received_at = datetime.now(timezone.utc).isoformat()
+        _ack_if_manual(client, message)
+        return
+    if route_kind == "passenger_ack":
+        _ack_if_manual(client, message)
+        return
+
     extra_meta = {"retained": True} if retained else None
 
     try:
@@ -338,6 +513,7 @@ def _stop_mqtt_locked(*, mark_manual: bool = False) -> None:
     if mqtt_client is not None:
         client_ref = mqtt_client
         try:
+            publish_system_status(client_ref, "offline")
             client_ref.disconnect()
             client_ref.loop_stop()
             logger.info("MQTT subscriber stopped%s", " (manually disconnected)" if mark_manual else "")
@@ -393,6 +569,14 @@ def _start_mqtt_locked() -> None:
         client.tls_insecure_set(bool(settings.MQTT_TLS_INSECURE))
 
     client.reconnect_delay_set(min_delay=1, max_delay=30)
+    if hasattr(client, "will_set"):
+        will_payload = json.dumps({
+            "component": "api",
+            "client_id": client_id,
+            "status": "offline",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        })
+        client.will_set(SYSTEM_STATUS_TOPIC, will_payload, qos=1, retain=True)
     client.on_connect = on_connect
     client.on_subscribe = on_subscribe
     client.on_disconnect = on_disconnect
