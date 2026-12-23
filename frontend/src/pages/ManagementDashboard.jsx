@@ -72,6 +72,8 @@ import {
   reprocessDlqEntry,
   pauseWorkerProcessing,
   resumeWorkerProcessing,
+  disconnectMqtt,
+  reconnectMqtt,
   getQueueAudit,
   getPassengerValidations,
   getSystemMonitoring,
@@ -191,6 +193,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   const [alertsPayload, setAlertsPayload] = useState(null)
   const [reprocessingDlqId, setReprocessingDlqId] = useState(null)
   const [workerControlBusy, setWorkerControlBusy] = useState(false)
+  const [mqttControlBusy, setMqttControlBusy] = useState(false)
+  const canControlMqtt = Boolean(superAdmin || session?.role === 'admin' || session?.role === 'super_admin')
   const [wsStatus, setWsStatus] = useState(() => wsService.getStatus())
   const [loading, setLoading] = useState(true)
   const [working, setWorking] = useState(false)
@@ -588,8 +592,11 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         )
       } else if (
         envelope.event === 'ws.reconnected' ||
+        envelope.event === 'passenger.validation.created' ||
+        envelope.event === 'device.updated' ||
         envelope.event === 'queue.updated' ||
         envelope.event === 'message.processed' ||
+        envelope.event === 'message.failed' ||
         envelope.event === 'message.dlq' ||
         envelope.event === 'alert.resolved' ||
         envelope.event === 'alert.created'
@@ -1659,6 +1666,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                   adminEditableCount={adminEditableCount}
                   userViewGrantCount={userViewGrantCount}
                   queueStatus={queueStatus}
+                  systemMonitoring={systemMonitoring}
                   dlqMessages={dlqMessages}
                   passengerValidations={passengerValidations}
                   wsStatus={wsStatus}
@@ -2369,6 +2377,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
               {section === 'queue-monitor' && (
                 <QueueManagementSection
                   queueStatus={queueStatus}
+                  systemMonitoring={systemMonitoring}
                   dlqMessages={dlqMessages}
                   passengerValidations={passengerValidations}
                   auditEntries={auditEntries}
@@ -2415,6 +2424,34 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                   systemMonitoring={systemMonitoring}
                   wsStatus={wsStatus}
                   onRefresh={() => loadDashboard()}
+                  canControlMqtt={canControlMqtt}
+                  mqttControlBusy={mqttControlBusy}
+                  onDisconnectMqtt={async () => {
+                    setMqttControlBusy(true)
+                    clearNotice()
+                    try {
+                      await disconnectMqtt()
+                      setMessage('MQTT client manually disconnected.')
+                      await loadDashboard({ silent: true })
+                    } catch (err) {
+                      setError(err.message || 'Unable to disconnect MQTT client.')
+                    } finally {
+                      setMqttControlBusy(false)
+                    }
+                  }}
+                  onReconnectMqtt={async () => {
+                    setMqttControlBusy(true)
+                    clearNotice()
+                    try {
+                      await reconnectMqtt()
+                      setMessage('MQTT client reconnect initiated.')
+                      await loadDashboard({ silent: true })
+                    } catch (err) {
+                      setError(err.message || 'Unable to reconnect MQTT client.')
+                    } finally {
+                      setMqttControlBusy(false)
+                    }
+                  }}
                 />
               )}
 

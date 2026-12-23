@@ -11,6 +11,7 @@ import {
 } from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
 import { getPassengerValidationsPaged, getQueueAudit, getQueueDlq } from '../../services/apiService'
+import { wsService } from '../../services/wsService'
 
 export function QueueManagementSection({
   queueStatus,
@@ -31,9 +32,9 @@ export function QueueManagementSection({
   const [loadingHistory, setLoadingHistory] = useState(false)
   const reqIdRef = useRef(0)
 
-  const fetchFilteredHistory = useCallback(async () => {
+  const fetchFilteredHistory = useCallback(async ({ silent = false } = {}) => {
     const reqId = ++reqIdRef.current
-    setLoadingHistory(true)
+    if (!silent) setLoadingHistory(true)
     try {
       const [dlqRes, auditRes, valRes] = await Promise.allSettled([
         getQueueDlq(200, { time_range: timeRange }),
@@ -50,12 +51,41 @@ export function QueueManagementSection({
       if (reqId !== reqIdRef.current) return
       setFilteredHistory(null)
     } finally {
-      if (reqId === reqIdRef.current) setLoadingHistory(false)
+      if (reqId === reqIdRef.current && !silent) setLoadingHistory(false)
     }
   }, [timeRange])
 
   useEffect(() => {
     void fetchFilteredHistory()
+  }, [fetchFilteredHistory])
+
+  useEffect(() => {
+    let timer = null
+    const scheduleSync = () => {
+      if (timer) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        void fetchFilteredHistory({ silent: true })
+      }, 250)
+    }
+    const unsub = wsService.subscribe((envelope) => {
+      if (
+        envelope.event === 'passenger.validation.created' ||
+        envelope.event === 'message.processed' ||
+        envelope.event === 'message.failed' ||
+        envelope.event === 'message.dlq' ||
+        envelope.event === 'queue.updated' ||
+        envelope.event === 'worker.status' ||
+        envelope.event === 'alert.resolved' ||
+        envelope.event === 'alert.created' ||
+        envelope.event === 'ws.reconnected'
+      ) {
+        scheduleSync()
+      }
+    })
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      unsub()
+    }
   }, [fetchFilteredHistory])
 
   const displayedDlq = useMemo(() => {

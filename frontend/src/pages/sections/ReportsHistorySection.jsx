@@ -12,6 +12,7 @@ import {
 } from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
 import { getPassengerValidationsPaged } from '../../services/apiService'
+import { wsService } from '../../services/wsService'
 
 export function escapeCsvCell(value) {
   let str = String(value ?? '')
@@ -47,9 +48,9 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
   const [loading, setLoading] = useState(false)
   const reqIdRef = useRef(0)
 
-  const fetchReports = useCallback(async () => {
+  const fetchReports = useCallback(async ({ silent = false } = {}) => {
     const reqId = ++reqIdRef.current
-    setLoading(true)
+    if (!silent) setLoading(true)
     try {
       const res = await getPassengerValidationsPaged({
         page,
@@ -70,12 +71,34 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
       if (reqId !== reqIdRef.current) return
       setServerData(null)
     } finally {
-      if (reqId === reqIdRef.current) setLoading(false)
+      if (reqId === reqIdRef.current && !silent) setLoading(false)
     }
   }, [page, busFilter, userFilter, outcomeFilter, ticketType, timeRange])
 
   useEffect(() => {
     void fetchReports()
+  }, [fetchReports])
+
+  useEffect(() => {
+    let timer = null
+    const scheduleSync = () => {
+      if (timer) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        void fetchReports({ silent: true })
+      }, 250)
+    }
+    const unsub = wsService.subscribe((envelope) => {
+      if (
+        envelope.event === 'passenger.validation.created' ||
+        envelope.event === 'ws.reconnected'
+      ) {
+        scheduleSync()
+      }
+    })
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      unsub()
+    }
   }, [fetchReports])
 
   const fallbackRows = useMemo(() => {

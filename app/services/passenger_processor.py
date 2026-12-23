@@ -32,6 +32,7 @@ class ProcessingResult:
     record_id: Optional[int] = None
     message_id: Optional[str] = None
     ticket_count: int = 1
+    record: Optional[dict] = None
 
 
 def _is_transient_db_error(exc: Exception) -> bool:
@@ -100,6 +101,20 @@ def _persist_validation_record(
         raise
 
     redis_queue.increment_metric("db_inserts", 1)
+    serialized_record = {
+        "id": record.id,
+        "message_id": record.message_id,
+        "bus_id": record.bus_id,
+        "username": record.username,
+        "passenger_name": record.passenger_name,
+        "status_code": record.status_code,
+        "is_valid": bool(record.is_valid),
+        "validation_reason": record.validation_reason,
+        "raw_payload": record.raw_payload,
+        "ticket_count": ticket_count,
+        "ticket_type": "group" if ticket_count > 1 else "single",
+        "received_at": record.received_at.isoformat() if record.received_at else None,
+    }
     if is_valid:
         logger.info(
             "DATABASE INSERT SUCCESSFUL | message_id=%s | bus_id=%s | username=%s | count=%s | record_id=%s | is_valid=True",
@@ -115,6 +130,7 @@ def _persist_validation_record(
             record_id=record.id,
             message_id=message_id,
             ticket_count=ticket_count,
+            record=serialized_record,
         )
 
     _record_rejection_metric()
@@ -134,6 +150,7 @@ def _persist_validation_record(
         record_id=record.id,
         message_id=message_id,
         ticket_count=ticket_count,
+        record=serialized_record,
     )
 
 

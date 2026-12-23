@@ -82,6 +82,7 @@ def process_stream_entry(
         proc_ms = max(0, int((time.perf_counter() - t_proc_start) * 1000))
         redis_queue.increment_metric("messages_processed", 1, client=client)
         redis_queue.increment_metric("total_processing_ms", proc_ms, client=client)
+        redis_queue.set_metric("last_processed_epoch_ms", int(time.time() * 1000), client=client)
         received_at = fields.get("received_at")
         if received_at:
             try:
@@ -91,6 +92,19 @@ def process_stream_entry(
             except Exception:
                 pass
         redis_queue.ack_message(entry_id, message_id=message_id, client=client)
+        # Emit dedicated event strictly AFTER successful PostgreSQL commit.
+        if result.outcome in ("stored", "rejected") and result.record is not None:
+            event_bus.publish_event(
+                "passenger.validation.created",
+                {
+                    "message_id": message_id,
+                    "outcome": result.outcome,
+                    "topic": topic,
+                    "duration_ms": proc_ms,
+                    "record": result.record,
+                },
+                client=client,
+            )
         ev_name = "message.processed" if result.outcome in ("stored", "duplicate_skipped") else "message.failed"
         event_bus.publish_event(
             ev_name,

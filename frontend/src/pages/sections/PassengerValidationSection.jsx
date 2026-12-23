@@ -12,6 +12,9 @@ import {
 } from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
 import { getPassengerValidationsPaged } from '../../services/apiService'
+import { wsService } from '../../services/wsService'
+
+const PAGE_LIMIT = 25
 
 function getTicketCount(rawPayload) {
   if (!rawPayload) return 1
@@ -21,6 +24,35 @@ function getTicketCount(rawPayload) {
     if (Number.isInteger(n) && n >= 1) return n
   }
   return 1
+}
+
+function recordMatchesBaseFilters(record, { timeRange, search, statusFilter }) {
+  const cutoff = getTimeRangeCutoff(timeRange)
+  if (cutoff && record.received_at) {
+    const dt = new Date(record.received_at)
+    if (Number.isNaN(dt.getTime()) || dt < cutoff) return false
+  }
+  const q = search.trim().toLowerCase()
+  if (q) {
+    const hay = `${record.bus_id || ''} ${record.username || ''} ${record.passenger_name || ''} ${record.message_id || ''}`.toLowerCase()
+    if (!hay.includes(q)) return false
+  }
+  if (statusFilter === 'valid' && !record.is_valid) return false
+  if (statusFilter === 'invalid' && record.is_valid) return false
+  return true
+}
+
+function recordMatchesTicketType(record, ticketType) {
+  const count = record.ticket_count ?? getTicketCount(record.raw_payload)
+  if (ticketType === 'single' && count > 1) return false
+  if (ticketType === 'group' && count <= 1) return false
+  return true
+}
+
+function isSameRecord(a, b) {
+  if (a.id != null && b.id != null && Number(a.id) === Number(b.id)) return true
+  if (a.message_id && b.message_id && String(a.message_id) === String(b.message_id)) return true
+  return false
 }
 
 export function PassengerValidationSection({ validations = [], onRefresh }) {
@@ -33,14 +65,20 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
   const [serverData, setServerData] = useState(null)
   const [loading, setLoading] = useState(false)
   const reqIdRef = useRef(0)
+  const seenRecordKeysRef = useRef(new Set())
+  const filtersRef = useRef({ search, statusFilter, ticketType, timeRange, page })
 
-  const fetchValidations = useCallback(async () => {
+  useEffect(() => {
+    filtersRef.current = { search, statusFilter, ticketType, timeRange, page }
+  }, [search, statusFilter, ticketType, timeRange, page])
+
+  const fetchValidations = useCallback(async ({ silent = false } = {}) => {
     const reqId = ++reqIdRef.current
-    setLoading(true)
+    if (!silent) setLoading(true)
     try {
       const res = await getPassengerValidationsPaged({
         page,
-        limit: 25,
+        limit: PAGE_LIMIT,
         search: search.trim(),
         is_valid: statusFilter === 'all' ? '' : statusFilter === 'valid',
         ticket_type: ticketType,
@@ -48,15 +86,19 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
       })
       if (reqId !== reqIdRef.current) return
       if (res && Array.isArray(res.items)) {
+        for (const item of res.items) {
+          if (item.id != null) seenRecordKeysRef.current.add(`id:${item.id}`)
+          if (item.message_id) seenRecordKeysRef.current.add(`msg:${item.message_id}`)
+        }
         setServerData(res)
       } else {
         setServerData(null)
       }
     } catch {
       if (reqId !== reqIdRef.current) return
-      setServerData(null)
+      if (!silent) setServerData(null)
     } finally {
-      if (reqId === reqIdRef.current) setLoading(false)
+      if (reqId === reqIdRef.current && !silent) setLoading(false)
     }
   }, [page, search, statusFilter, ticketType, timeRange])
 
@@ -64,30 +106,110 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
     void fetchValidations()
   }, [fetchValidations])
 
-  const fallbackRows = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    const cutoff = getTimeRangeCutoff(timeRange)
-    return validations.filter((row) => {
-      if (cutoff && row.received_at) {
-        const dt = new Date(row.received_at)
-        if (Number.isNaN(dt.getTime()) || dt < cutoff) return false
+  // Real-time WebSocket updates: apply newly committed validations immediately without polling.
+  useEffect(() => {
+    let reconnectSyncTimer = null
+    const scheduleSilentSync = () => {
+      if (reconnectSyncTimer) window.clearTimeout(reconnectSyncTimer)
+      reconnectSyncTimer = window.setTimeout(() => {
+        void fetchValidations({ silent: true })
+      }, 200)
+    }
+
+    const unsub = wsService.subscribe((envelope) => {
+      if (envelope.event === 'passenger.validation.created' && envelope.data?.record) {
+        const rec = envelope.data.record
+        const idKey = rec.id != null ? `id:${rec.id}` : null
+        const msgKey = rec.message_id ? `msg:${rec.message_id}` : null
+        if (
+          (idKey && seenRecordKeysRef.current.has(idKey)) ||
+          (msgKey && seenRecordKeysRef.current.has(msgKey))
+        ) {
+          return
+        }
+        if (idKey) seenRecordKeysRef.current.add(idKey)
+        if (msgKey) seenRecordKeysRef.current.add(msgKey)
+
+        const active = filtersRef.current
+        const matchesBase = recordMatchesBaseFilters(rec, active)
+        const matchesTicket = matchesBase && recordMatchesTicketType(rec, active.ticketType)
+
+        if (!matchesBase) return
+
+        const count = rec.ticket_count ?? getTicketCount(rec.raw_payload)
+        const isGroup = count > 1
+
+        setServerData((prev) => {
+          if (!prev || !Array.isArray(prev.items)) {
+            scheduleSilentSync()
+            return prev
+          }
+          if (prev.items.some((existing) => isSameRecord(existing, rec))) {
+            return prev
+          }
+          const prevSummary = prev.summary || {
+            total: prev.total ?? prev.items.length,
+            valid_count: 0,
+            invalid_count: 0,
+            single_count: 0,
+            group_count: 0,
+          }
+          const nextSummary = {
+            total: (prevSummary.total ?? 0) + 1,
+            valid_count: (prevSummary.valid_count ?? 0) + (rec.is_valid ? 1 : 0),
+            invalid_count: (prevSummary.invalid_count ?? 0) + (rec.is_valid ? 0 : 1),
+            single_count: (prevSummary.single_count ?? 0) + (isGroup ? 0 : 1),
+            group_count: (prevSummary.group_count ?? 0) + (isGroup ? 1 : 0),
+          }
+          const nextTotal = (prev.total ?? 0) + (matchesTicket ? 1 : 0)
+          const nextItems =
+            matchesTicket && active.page === 1
+              ? [{ ...rec, ticket_count: count, ticket_type: isGroup ? 'group' : 'single' }, ...prev.items].slice(0, PAGE_LIMIT)
+              : prev.items
+          return {
+            ...prev,
+            total: nextTotal,
+            summary: nextSummary,
+            items: nextItems,
+          }
+        })
+        return
       }
-      if (q) {
-        const hay = `${row.bus_id} ${row.username} ${row.passenger_name} ${row.message_id || ''}`.toLowerCase()
-        if (!hay.includes(q)) return false
+
+      if (envelope.event === 'ws.reconnected') {
+        scheduleSilentSync()
+        return
       }
-      if (statusFilter === 'valid' && !row.is_valid) return false
-      if (statusFilter === 'invalid' && row.is_valid) return false
-      const count = row.ticket_count ?? getTicketCount(row.raw_payload)
-      if (ticketType === 'single' && count > 1) return false
-      if (ticketType === 'group' && count <= 1) return false
-      return true
+
+      // Backward compatibility if a worker emits legacy completion events without a record payload.
+      if (
+        (envelope.event === 'message.processed' || envelope.event === 'message.failed') &&
+        !envelope.data?.record &&
+        envelope.data?.outcome &&
+        envelope.data.outcome !== 'duplicate_skipped' &&
+        envelope.data.outcome !== 'invalid_format'
+      ) {
+        scheduleSilentSync()
+      }
     })
+
+    return () => {
+      if (reconnectSyncTimer) window.clearTimeout(reconnectSyncTimer)
+      unsub()
+    }
+  }, [fetchValidations])
+
+  const fallbackRows = useMemo(() => {
+    return validations.filter(
+      (row) =>
+        recordMatchesBaseFilters(row, { timeRange, search, statusFilter }) &&
+        recordMatchesTicketType(row, ticketType)
+    )
   }, [validations, search, statusFilter, ticketType, timeRange])
 
   const rows = serverData ? serverData.items : fallbackRows
   const totalCount = serverData ? serverData.total ?? rows.length : fallbackRows.length
-  const totalPages = Math.max(1, Math.ceil(totalCount / 25))
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_LIMIT))
 
   const summary = useMemo(() => {
     if (serverData?.summary) return serverData.summary

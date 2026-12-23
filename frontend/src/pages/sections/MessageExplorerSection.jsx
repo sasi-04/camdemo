@@ -13,6 +13,7 @@ import {
 } from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
 import { getPassengerValidationsPaged, getQueueMessages } from '../../services/apiService'
+import { wsService } from '../../services/wsService'
 
 export function MessageExplorerSection({
   validations = [],
@@ -29,9 +30,9 @@ export function MessageExplorerSection({
   const [selected, setSelected] = useState(null)
   const reqIdRef = useRef(0)
 
-  const fetchServerMessages = useCallback(async () => {
+  const fetchServerMessages = useCallback(async ({ silent = false } = {}) => {
     const reqId = ++reqIdRef.current
-    setLoading(true)
+    if (!silent) setLoading(true)
     try {
       if (statusFilter === 'processed' || statusFilter === 'rejected') {
         const res = await getPassengerValidationsPaged({
@@ -88,12 +89,39 @@ export function MessageExplorerSection({
       if (reqId !== reqIdRef.current) return
       setServerData(null)
     } finally {
-      if (reqId === reqIdRef.current) setLoading(false)
+      if (reqId === reqIdRef.current && !silent) setLoading(false)
     }
   }, [page, search, statusFilter, timeRange])
 
   useEffect(() => {
     void fetchServerMessages()
+  }, [fetchServerMessages])
+
+  useEffect(() => {
+    let timer = null
+    const scheduleSync = () => {
+      if (timer) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        void fetchServerMessages({ silent: true })
+      }, 250)
+    }
+    const unsub = wsService.subscribe((envelope) => {
+      if (
+        envelope.event === 'passenger.validation.created' ||
+        envelope.event === 'mqtt.message.received' ||
+        envelope.event === 'message.processed' ||
+        envelope.event === 'message.failed' ||
+        envelope.event === 'message.dlq' ||
+        envelope.event === 'queue.updated' ||
+        envelope.event === 'ws.reconnected'
+      ) {
+        scheduleSync()
+      }
+    })
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      unsub()
+    }
   }, [fetchServerMessages])
 
   const fallbackMessages = useMemo(() => {
