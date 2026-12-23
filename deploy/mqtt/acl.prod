@@ -38,10 +38,12 @@ topic write bus/102/telemetry
 topic write bus/102/camera
 topic read bus/102/passenger/ack
 
-# Read-only monitoring account (MQTT Explorer): bus/# and system/# subscribe only
+# Monitoring account (MQTT Explorer): read-only bus/# and system/#, plus isolated TEST DEVICE 001 (bus 999) publish
 user mqtt_monitor_prod
 topic read bus/#
 topic read system/#
+topic write bus/999/passenger/validation
+topic write bus/999/device/status
 
 # Dedicated synthetic test publisher (TEST DEVICE 001): isolated bus 999 only
 user mqtt_test_prod
