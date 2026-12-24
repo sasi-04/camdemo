@@ -17,11 +17,12 @@ class ThresholdUpdateRequest(BaseModel):
 
 @router.get("/system")
 def get_system_monitoring(
+    force: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_admin),
 ):
-    """Return service-level monitoring metrics across API, EMQX, Redis, Worker, and PostgreSQL."""
-    return monitoring_service.collect_system_monitoring(db)
+    """Return complete production health, SSL certificate expiry, host, Docker, and service metrics."""
+    return monitoring_service.collect_system_monitoring(db, force_refresh=force)
 
 
 @router.get("/devices")

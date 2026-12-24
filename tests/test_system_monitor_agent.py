@@ -70,3 +70,26 @@ def test_publish_snapshot_uses_expected_topics_and_retain_flags():
     assert calls["system/monitoring/services/api"][1] is True
     assert calls["system/monitoring/alerts/active"][1] is True
     assert calls["system/monitoring/alerts"][1] is False
+
+
+def test_write_redis_snapshot_uses_setex_and_handles_errors():
+    ok_proc = MagicMock(returncode=0)
+    mock_runner = MagicMock(return_value=ok_proc)
+    assert agent.write_redis_snapshot(
+        {"cpu": {"percent": 11.1}},
+        {"prod_login_api": {"status": "running", "health": "healthy", "restarts": 0}},
+        {"api": {"status": "healthy"}},
+        [],
+        redis_container="prod_login_redis",
+        redis_key="system:monitoring:host_snapshot",
+        ttl_seconds=90,
+        runner=mock_runner,
+    ) is True
+    cmd = mock_runner.call_args.args[0]
+    assert cmd == ["docker", "exec", "-i", "prod_login_redis", "redis-cli", "-x", "SETEX", "system:monitoring:host_snapshot", "90"]
+    payload = json.loads(mock_runner.call_args.kwargs["input"])
+    assert payload["host"]["cpu"]["percent"] == 11.1
+    assert "updated_at" in payload
+
+    fail_runner = MagicMock(return_value=MagicMock(returncode=1))
+    assert agent.write_redis_snapshot({}, {}, {}, [], runner=fail_runner) is False

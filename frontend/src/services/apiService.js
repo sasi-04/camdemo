@@ -286,7 +286,8 @@ export const getPassengerValidationsPaged = ({
   return apiRequest(`/passenger/validations/paged?${qs.toString()}`)
 }
 
-export const getSystemMonitoring = () => apiRequest('/monitoring/system')
+export const getSystemMonitoring = ({ force = false } = {}) =>
+  apiRequest(force ? '/monitoring/system?force=true' : '/monitoring/system')
 export const getMonitoringAlerts = () => apiRequest('/monitoring/alerts')
 export const acknowledgeMonitoringAlert = (alertId) =>
   apiRequest(`/monitoring/alerts/${encodeURIComponent(alertId)}/acknowledge`, { method: 'POST' })

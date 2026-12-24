@@ -2426,7 +2426,19 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                   queueStatus={queueStatus}
                   systemMonitoring={systemMonitoring}
                   wsStatus={wsStatus}
-                  onRefresh={() => loadDashboard()}
+                  onRefresh={async () => {
+                    const data = await getSystemMonitoring().catch(() => null)
+                    if (data && typeof data === 'object') {
+                      setSystemMonitoring(data)
+                    }
+                  }}
+                  onForceRefresh={async () => {
+                    const data = await getSystemMonitoring({ force: true }).catch(() => null)
+                    if (data && typeof data === 'object') {
+                      setSystemMonitoring(data)
+                    }
+                    await loadDashboard({ silent: true })
+                  }}
                   canControlMqtt={canControlMqtt}
                   mqttControlBusy={mqttControlBusy}
                   onDisconnectMqtt={async () => {

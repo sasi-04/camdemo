@@ -475,6 +475,46 @@ def publish_snapshot(
         client.publish(f"{TOPIC_PREFIX}/alerts", json.dumps(evt), qos=1, retain=False)
 
 
+def write_redis_snapshot(
+    host: dict[str, dict[str, Any]],
+    docker: dict[str, dict[str, Any]],
+    services: dict[str, dict[str, Any]],
+    active_alerts: list[dict[str, Any]],
+    *,
+    redis_container: str = "prod_login_redis",
+    redis_key: str = "system:monitoring:host_snapshot",
+    ttl_seconds: int = 90,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> bool:
+    """
+    Store a sanitized host + Docker snapshot in Redis with a short TTL so the FastAPI
+    monitoring dashboard can display real EC2 and container metrics without mounting
+    docker.sock or altering MQTT ACLs. No secrets are ever included.
+    """
+    payload = json.dumps({
+        "updated_at": utc_now_iso(),
+        "host": host,
+        "docker": docker,
+        "services": services,
+        "alerts": active_alerts,
+    })
+    try:
+        res = runner(
+            ["docker", "exec", "-i", redis_container, "redis-cli", "-x", "SETEX", redis_key, str(max(30, int(ttl_seconds)))],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        if res.returncode != 0:
+            logger.debug("Redis snapshot write failed: rc=%s", res.returncode)
+            return False
+        return True
+    except Exception:
+        logger.debug("Redis snapshot write error", exc_info=True)
+        return False
+
+
 def main() -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -487,6 +527,10 @@ def main() -> int:
     client_id = os.environ.get("MONITOR_CLIENT_ID", "cam-system-monitor-prod")
     interval = max(5, int(os.environ.get("MONITOR_INTERVAL_SECONDS", "15")))
     health_url = os.environ.get("MONITOR_API_HEALTH_URL", "http://127.0.0.1:8000/health")
+    redis_snapshot_enabled = os.environ.get("MONITOR_REDIS_SNAPSHOT_ENABLED", "true").lower() in ("1", "true", "yes")
+    redis_container = os.environ.get("MONITOR_REDIS_CONTAINER", "prod_login_redis")
+    redis_snapshot_key = os.environ.get("MONITOR_REDIS_SNAPSHOT_KEY", "system:monitoring:host_snapshot")
+    redis_snapshot_ttl = int(os.environ.get("MONITOR_REDIS_SNAPSHOT_TTL", "90"))
 
     creds = load_credentials(creds_path)
     username = creds.get("MQTT_MONITOR_USER", "mqtt_monitor_prod")
@@ -529,6 +573,13 @@ def main() -> int:
             services = collect_service_health(docker, health_url=health_url)
             events, active = evaluator.evaluate(host, docker, services)
             publish_snapshot(client, host, docker, services, events, active)
+            if redis_snapshot_enabled:
+                write_redis_snapshot(
+                    host, docker, services, active,
+                    redis_container=redis_container,
+                    redis_key=redis_snapshot_key,
+                    ttl_seconds=redis_snapshot_ttl,
+                )
             stop_event.wait(timeout=interval)
     finally:
         offline = json.dumps({

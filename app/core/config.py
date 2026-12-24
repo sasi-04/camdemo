@@ -47,6 +47,17 @@ class Settings(BaseSettings):
     MESSAGE_RETRY_BASE_DELAY: int = 2
     MESSAGE_RETRY_MAX_DELAY: int = 60
 
+    # Production Health & SSL Certificate Monitoring (safe defaults, read-only checks)
+    MONITOR_WEBSITE_URL: str = "https://zigfeds.zusan.in/"
+    MONITOR_WEB_SSL_HOST: str = "zigfeds.zusan.in"
+    MONITOR_WEB_SSL_PORT: int = 443
+    MONITOR_SSL_CHECK_CACHE_SECONDS: int = 300
+    MONITOR_HTTP_CHECK_CACHE_SECONDS: int = 30
+    MONITOR_CHECK_TIMEOUT_SECONDS: float = 5.0
+    MONITOR_HOST_SNAPSHOT_KEY: str = "system:monitoring:host_snapshot"
+    MONITOR_HOST_SNAPSHOT_MAX_AGE_SECONDS: int = 90
+    MONITOR_AGENT_REDIS_ENABLED: bool = True
+
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore"
