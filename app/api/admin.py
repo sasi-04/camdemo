@@ -11,6 +11,7 @@ from app.models.admin_camera_assignment import AdminCameraAssignment
 from app.models.user import User
 from app.models.camera import Camera
 from app.models.camera_assignment import CameraAssignment
+from app.services import camera_health_service, mqtt_client
 
 
 router = APIRouter()
@@ -109,12 +110,10 @@ def get_all_cameras(
         query = query.offset((eff_page - 1) * eff_limit).limit(eff_limit)
 
     cameras = query.all()
-
-    return {
-        "total_cameras": total,
-        "page": page or 1,
-        "limit": limit or total,
-        "cameras": [
+    camera_rows = []
+    for camera in cameras:
+        stream_health = camera_health_service.get_camera_stream_health(camera, db=db)
+        camera_rows.append(
             {
                 "id": camera.id,
                 "camera_name": camera.camera_name,
@@ -125,9 +124,46 @@ def get_all_cameras(
                 "last_heartbeat_at": getattr(camera, "last_heartbeat_at", None),
                 "last_message_at": getattr(camera, "last_message_at", None),
                 "last_error": getattr(camera, "last_error", None),
+                "stream_health": stream_health,
             }
-            for camera in cameras
+        )
+
+    return {
+        "total_cameras": total,
+        "page": page or 1,
+        "limit": limit or total,
+        "cameras": camera_rows,
+    }
+
+
+@router.get("/cameras/{camera_id}/stream-health")
+def get_camera_stream_health_endpoint(
+    camera_id: int,
+    force: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """Run a live health check against the registered camera's HTTP(S) stream endpoint."""
+    camera = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    if admin.role == "admin":
+        scoped_ids = [
+            row.camera_id
+            for row in db.query(AdminCameraAssignment.camera_id)
+            .filter(AdminCameraAssignment.admin_id == admin.id)
+            .all()
         ]
+        if scoped_ids and camera.id not in scoped_ids:
+            raise HTTPException(status_code=403, detail="Camera not in admin scope")
+    health = camera_health_service.get_camera_stream_health(camera, db=db, force=force)
+    return {
+        "camera_id": camera.id,
+        "camera_name": camera.camera_name,
+        "is_active": camera.is_active,
+        "is_online": camera.is_online,
+        "stream_url": camera.stream_url,
+        "stream_health": health,
     }
 
 
@@ -337,4 +373,32 @@ def unblock_user_camera(
         "user_id": user_id,
         "camera_id": camera_id,
         "status": "allocated"
+    }
+
+
+# ==========================================
+# 7. MANUAL MQTT DISCONNECT / RECONNECT
+# ==========================================
+
+@router.post("/mqtt/disconnect")
+def manual_disconnect_mqtt(
+    admin: User = Depends(get_current_admin),
+):
+    """Manually disconnect the MQTT subscriber and prevent automatic reconnection."""
+    status = mqtt_client.disconnect_mqtt()
+    return {
+        "message": "MQTT client manually disconnected",
+        "mqtt": status,
+    }
+
+
+@router.post("/mqtt/reconnect")
+def manual_reconnect_mqtt(
+    admin: User = Depends(get_current_admin),
+):
+    """Safely reconnect/restart the MQTT subscriber using existing configuration."""
+    status = mqtt_client.reconnect_mqtt()
+    return {
+        "message": "MQTT client reconnect initiated",
+        "mqtt": status,
     }

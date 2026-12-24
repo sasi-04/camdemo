@@ -38,6 +38,7 @@ def get_my_cameras(
                 "assignment_id": assignment.id,
                 "camera_id": camera.id,
                 "camera_name": camera.camera_name,
+                "stream_url": getattr(camera, "stream_url", None),
                 "status": assignment.status,
                 "is_online": getattr(camera, "is_online", True) is not False,
             }
