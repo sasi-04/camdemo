@@ -255,21 +255,102 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     )
     assert r_oor.status_code == 422
 
-    # User 3 CAN set c1 gain=5 (within 1..8) -> saved honestly with pending_agent_offline
-    r_ok = client.put(
+    # User 3 CAN request c1 gain=5 (within 1..8) — while agent is offline, hardware-first guarantee
+    # MUST return 409 WITHOUT overwriting PostgreSQL or fabricating hardware_applied=True.
+    r_offline = client.put(
         f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters/{params['gain'].id}",
         headers=_hdr(u1),
         json={"value": 5},
     )
+    assert r_offline.status_code == 409, r_offline.text
+    assert r_offline.json()["hardware_applied"] is False
+    assert r_offline.json()["hardware_status"] == "pending_agent_offline"
+    assert r_offline.json()["confirmed_value"] != 5
+
+    # History stays empty because hardware did not confirm the change
+    hist = client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(u1)).json()
+    assert hist["total"] == 0
+
+    # With a simulated hardware ACK failure -> returns 502 and leaves DB untouched
+    async def _fake_fail(*_args, **_kwargs):
+        return {"ok": False, "status": "driver_error", "error": "DirectShow error 0x80070005"}
+
+    with patch.object(camera_relay_hub, "send_parameter_command", side_effect=_fake_fail):
+        r_fail = client.put(
+            f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters/{params['gain'].id}",
+            headers=_hdr(u1),
+            json={"value": 6},
+        )
+    assert r_fail.status_code == 502
+    assert r_fail.json()["hardware_applied"] is False
+    assert client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(u1)).json()["total"] == 0
+
+    # With a confirmed hardware ACK returning readback applied_value=5 -> persists 5 to DB & logs history
+    async def _fake_ok(*_args, **_kwargs):
+        return {"ok": True, "status": "applied", "applied_value": 5}
+
+    with patch.object(camera_relay_hub, "send_parameter_command", side_effect=_fake_ok):
+        r_ok = client.put(
+            f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters/{params['gain'].id}",
+            headers=_hdr(u1),
+            json={"value": 5},
+        )
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["new_value"] == 5
-    assert r_ok.json()["hardware_applied"] is False
-    assert r_ok.json()["hardware_status"] == "pending_agent_offline"
+    assert r_ok.json()["confirmed_value"] == 5
+    assert r_ok.json()["hardware_applied"] is True
+    assert r_ok.json()["hardware_status"] == "applied"
 
-    # History returns gain update to user 3
+    # History returns confirmed gain update to user 3
     hist = client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(u1)).json()
     assert hist["total"] == 1
     assert hist["history"][0]["new_value"] == 5
+
+    # Atomic resolution-pair endpoint: grant EDIT on resolution_width + resolution_height
+    assert client.put(
+        "/api/v1/super-admin/camera-permissions/bulk",
+        headers=_hdr(sa),
+        json={
+            "user_id": 3,
+            "camera_id": c1.id,
+            "permissions": [
+                {"parameter_id": params["gain"].id, "access_level": "edit"},
+                {"parameter_id": params["brightness"].id, "access_level": "view"},
+                {"parameter_id": params["exposure"].id, "access_level": "none"},
+                {"parameter_id": params["resolution_width"].id, "access_level": "edit"},
+                {"parameter_id": params["resolution_height"].id, "access_level": "edit"},
+            ],
+            "replace_all": True,
+        },
+    ).status_code == 200
+
+    # Invalid pair (1280x480) rejected 422
+    assert client.put(
+        f"/api/v1/configuration/cameras/{c1.id}/resolution",
+        headers=_hdr(u1),
+        json={"width": 1280, "height": 480},
+    ).status_code == 422
+
+    # Valid pair (1280x720) with confirmed hardware ACK persists BOTH width & height atomically
+    async def _fake_res_ok(_cid, key, value, **_kwargs):
+        assert key == "set_resolution"
+        return {"ok": True, "status": "applied", "applied_value": {"width": value["width"], "height": value["height"]}}
+
+    with patch.object(camera_relay_hub, "send_parameter_command", side_effect=_fake_res_ok):
+        r_res = client.put(
+            f"/api/v1/configuration/cameras/{c1.id}/resolution",
+            headers=_hdr(u1),
+            json={"width": 1280, "height": 720},
+        )
+    assert r_res.status_code == 200, r_res.text
+    assert r_res.json()["resolution"] == "1280x720"
+    assert r_res.json()["hardware_applied"] is True
+    after_params = {
+        p["key"]: p["value"]
+        for p in client.get(f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters?include_offline=true", headers=_hdr(u1)).json()["parameters"]
+    }
+    assert after_params["resolution_width"] == 1280
+    assert after_params["resolution_height"] == 720
 
     # Unsupported hardware control rejected on c2 even for Super Admin
     r_unsup = client.put(
@@ -283,7 +364,7 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     # Revoke c1 from user 3 -> clears permissions, rejects access, writes audit log
     r_rev = client.delete(f"/api/v1/admin/users/3/cameras/{c1.id}", headers=_hdr(sa))
     assert r_rev.status_code == 200
-    assert r_rev.json()["cleared_permissions"] == 3
+    assert r_rev.json()["cleared_permissions"] == 5
     assert client.get(f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters?include_offline=true", headers=_hdr(u1)).status_code == 403
     audit = client.get("/api/v1/super-admin/audit/assignments", headers=_hdr(sa)).json()["logs"]
     actions = {a["action"] for a in audit}

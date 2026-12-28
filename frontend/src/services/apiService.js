@@ -102,6 +102,7 @@ export async function apiRequest(endpoint, options = {}) {
     }
     const err = new Error(detailMessage || `Request failed (${response.status}).`)
     err.status = response.status
+    err.data = data
     throw err
   }
   return data
@@ -223,6 +224,12 @@ export const updateAssignedCameraParameter = (cameraId, parameterId, value) =>
   apiRequest(`/configuration/cameras/${cameraId}/assigned-parameters/${parameterId}`, {
     method: 'PUT',
     body: JSON.stringify({ value }),
+  })
+
+export const updateAssignedCameraResolution = (cameraId, width, height) =>
+  apiRequest(`/configuration/cameras/${cameraId}/resolution`, {
+    method: 'PUT',
+    body: JSON.stringify({ width: Number(width), height: Number(height) }),
   })
 
 // Super Admin catalog and parameter types.

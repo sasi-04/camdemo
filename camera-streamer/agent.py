@@ -516,6 +516,53 @@ class PhysicalCameraWorker:
             }
 
     def apply_parameter(self, key: str, value: Any) -> dict[str, Any]:
+        if key == "set_resolution":
+            if not isinstance(value, dict):
+                return {"ok": False, "status": "out_of_range", "error": "Resolution payload must contain integer width and height"}
+            try:
+                tw = int(value["width"])
+                th = int(value["height"])
+            except Exception:
+                return {"ok": False, "status": "out_of_range", "error": "Resolution width and height must be integers"}
+            modes = self.capabilities.get("discrete_modes") or []
+            allowed_pairs = set()
+            for m in modes:
+                if isinstance(m, str) and "x" in m.lower():
+                    p = m.lower().split("x", 1)
+                    try:
+                        allowed_pairs.add((int(p[0]), int(p[1])))
+                    except ValueError:
+                        continue
+            if allowed_pairs and (tw, th) not in allowed_pairs:
+                valid_str = ", ".join(f"{w}x{h}" for w, h in sorted(allowed_pairs))
+                return {"ok": False, "status": "out_of_range", "error": f"Resolution {tw}x{th} is unsupported. Supported: {valid_str}"}
+            with self._lock:
+                self._target_width = tw
+                self._target_height = th
+                self._needs_reconfigure = True
+                is_streaming = self._streaming_enabled and self._cap is not None
+            if is_streaming:
+                deadline = time.monotonic() + 2.5
+                while time.monotonic() < deadline:
+                    with self._lock:
+                        if not self._needs_reconfigure and self._actual_width > 0 and self._actual_height > 0:
+                            if self._actual_width == tw and self._actual_height == th:
+                                return {
+                                    "ok": True,
+                                    "status": "applied",
+                                    "applied_value": {"width": int(self._actual_width), "height": int(self._actual_height)},
+                                }
+                            break
+                    time.sleep(0.1)
+                with self._lock:
+                    aw, ah = int(self._actual_width or tw), int(self._actual_height or th)
+                return {
+                    "ok": True,
+                    "status": "applied",
+                    "applied_value": {"width": aw, "height": ah},
+                }
+            return {"ok": True, "status": "applied", "applied_value": {"width": tw, "height": th}}
+
         controls = self.capabilities.get("controls") or {}
         spec = controls.get(key) or {}
         if not spec.get("supported"):
@@ -555,7 +602,12 @@ class PhysicalCameraWorker:
             resp = self._bridge.set_control(self.device_path, key, iv, flags=flags)
             if not resp.get("ok"):
                 return {"ok": False, "status": "driver_error", "error": f"DirectShow error {resp.get('hr') or resp.get('error')}"}
-            return {"ok": True, "status": "applied", "applied_value": int(resp.get("value", iv))}
+            return {
+                "ok": True,
+                "status": "applied",
+                "applied_value": int(resp.get("value", iv)),
+                "flags": int(resp.get("flags") or 0),
+            }
 
         return {"ok": False, "status": "unsupported", "error": f"Unknown parameter '{key}'"}
 

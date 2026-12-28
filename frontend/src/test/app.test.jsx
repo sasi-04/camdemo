@@ -153,15 +153,17 @@ describe('Auth & apiService token refresh', () => {
 describe('UserDashboard read-only & dynamic live sync', () => {
   const userSession = { username: 'user02', user_id: '2', role: 'user' }
 
-  it('renders strictly read-only parameters with no editable inputs or save buttons', async () => {
+  it('renders VIEW-only parameters as visible disabled controls with no editable inputs or save buttons', async () => {
+    const updateSpy = vi.spyOn(apiService, 'updateAssignedCameraParameter')
     vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({
       cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated' }],
     })
     vi.spyOn(apiService, 'getAssignedCameraParameters').mockResolvedValue({
       camera_id: 5,
       parameters: [
-        { parameter_id: 7, name: 'Auto Exposure', key: 'auto_exposure', data_type: 'boolean', value: true },
-        { parameter_id: 2, name: 'Sensitivity', key: 'sensitivity', data_type: 'integer', value: 50 },
+        { parameter_id: 7, name: 'Auto Exposure', key: 'auto_exposure', data_type: 'boolean', access_level: 'view', can_edit: false, value: true },
+        { parameter_id: 2, name: 'Sensitivity', key: 'sensitivity', data_type: 'integer', access_level: 'view', can_edit: false, value: 50 },
+        { parameter_id: 9, name: 'Hidden Secret', key: 'hidden_secret', data_type: 'integer', access_level: 'none', can_edit: false, value: 9 },
       ],
     })
 
@@ -172,8 +174,87 @@ describe('UserDashboard read-only & dynamic live sync', () => {
 
     expect(screen.getByText('Enabled')).toBeInTheDocument()
     expect(screen.getByText('50')).toBeInTheDocument()
-    expect(document.querySelectorAll('input, select, textarea')).toHaveLength(0)
+    // NONE permission must stay completely hidden
+    expect(screen.queryByText('Hidden Secret')).not.toBeInTheDocument()
+    // VIEW controls remain visible but disabled
+    expect(screen.getByRole('switch', { name: 'Auto Exposure' })).toBeDisabled()
+    expect(screen.getByRole('slider', { name: 'Sensitivity' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: /save/i })).not.toBeInTheDocument()
+    expect(updateSpy).not.toHaveBeenCalled()
+  })
+
+  it('supports debounced slider updates, atomic resolution changes, and restores confirmed value on hardware failure', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const updateSpy = vi.spyOn(apiService, 'updateAssignedCameraParameter')
+      .mockRejectedValueOnce(Object.assign(new Error('DirectShow error 0x80070005'), {
+        status: 502,
+        data: { confirmed_value: 0, hardware_applied: false },
+      }))
+      .mockResolvedValueOnce({
+        camera_id: 5,
+        parameter_id: 1,
+        new_value: 20,
+        confirmed_value: 20,
+        hardware_applied: true,
+      })
+    const resSpy = vi.spyOn(apiService, 'updateAssignedCameraResolution').mockResolvedValue({
+      camera_id: 5,
+      width: 1280,
+      height: 720,
+      resolution: '1280x720',
+      hardware_applied: true,
+    })
+
+    vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({
+      cameras: [{
+        assignment_id: 1,
+        camera_id: 5,
+        camera_name: 'Integrated Webcam',
+        source_type: 'integrated',
+        transport_mode: 'relay',
+        status: 'allocated',
+        is_online: true,
+        last_heartbeat_at: '2026-12-28T12:00:00Z',
+        hardware_capabilities: { discrete_modes: ['640x480', '1280x720'] },
+      }],
+    })
+    vi.spyOn(apiService, 'getAssignedCameraParameters').mockResolvedValue({
+      camera_id: 5,
+      is_online: true,
+      hardware_capabilities: { discrete_modes: ['640x480', '1280x720'] },
+      parameters: [
+        { parameter_id: 1, name: 'Brightness', key: 'brightness', data_type: 'integer', access_level: 'edit', can_edit: true, value: 0, hardware_support: { reported: true, supported: true, min: -64, max: 64, step: 1, default: 0, unit: 'native' } },
+        { parameter_id: 8, name: 'Resolution Width', key: 'resolution_width', data_type: 'integer', access_level: 'edit', can_edit: true, value: 640 },
+        { parameter_id: 9, name: 'Resolution Height', key: 'resolution_height', data_type: 'integer', access_level: 'edit', can_edit: true, value: 480 },
+      ],
+    })
+    vi.spyOn(apiService, 'getCameraConfigurationHistory').mockResolvedValue({ history: [] })
+
+    render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
+    await waitFor(() => expect(screen.getByText('Integrated Webcam')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Select Camera' }))
+    await waitFor(() => expect(screen.getByRole('slider', { name: 'Brightness' })).toBeInTheDocument())
+
+    // Drag slider -> debounced -> fails on hardware -> restores confirmed value 0 & shows Retry
+    const slider = screen.getByRole('slider', { name: 'Brightness' })
+    fireEvent.change(slider, { target: { value: '20' } })
+    expect(updateSpy).not.toHaveBeenCalled()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400)
+    })
+    await waitFor(() => expect(screen.getByText(/DirectShow error 0x80070005/i)).toBeInTheDocument())
+    expect(slider).toHaveValue('0')
+
+    // Click Retry -> succeeds -> updates to confirmed 20
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
+    await waitFor(() => expect(screen.getByText('Applied')).toBeInTheDocument())
+    expect(slider).toHaveValue('20')
+
+    // Atomic resolution mode switch -> sends paired {width: 1280, height: 720}
+    const modeSelect = screen.getByLabelText('Resolution Mode')
+    fireEvent.change(modeSelect, { target: { value: '1280x720' } })
+    await waitFor(() => expect(resSpy).toHaveBeenCalledWith(5, 1280, 720))
+    expect(modeSelect).toHaveValue('1280x720')
   })
 
   it('immediately clears CAM 5 and its parameters when blocked on manual refresh', async () => {

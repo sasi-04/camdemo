@@ -33,6 +33,11 @@ class AssignedParameterValueUpdate(BaseModel):
     value: Any
 
 
+class ResolutionPairUpdate(BaseModel):
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+
+
 def ensure_assignment_table(db: Session) -> None:
     """Retained for compatibility; table lifecycle is managed via SQLAlchemy."""
     return None
@@ -471,6 +476,7 @@ def get_assigned_camera_parameters(
         "camera_name": camera_info.get("camera_name"),
         "is_online": is_online,
         "transport_mode": camera_info.get("transport_mode", "relay"),
+        "hardware_capabilities": capabilities,
         "total": len(result),
         "parameters": result,
     }
@@ -547,7 +553,53 @@ async def update_assigned_camera_parameter(
     ).mappings().first()
     old_value = old_row["value"] if old_row else parameter.get("default_value")
 
-    new_value_json = json.dumps(payload.value)
+    param_key = parameter.get("key") or ""
+    hw_applied = False
+    hw_status = "not_relay"
+    hw_error = None
+    confirmed_value: Any = payload.value
+
+    # Hardware-first guarantee: for relay cameras with a bound physical device,
+    # apply to real hardware and await readback ACK BEFORE persisting to PostgreSQL.
+    if transport_mode == "relay" and camera_info.get("device_identifier"):
+        ack = await camera_relay_hub.send_parameter_command(
+            camera_id,
+            key=param_key,
+            value=payload.value,
+        )
+        hw_applied = bool(ack.get("ok", False))
+        hw_status = str(ack.get("status") or ("applied" if hw_applied else "failed"))
+        hw_error = ack.get("error")
+        if not hw_applied:
+            http_status = 409 if hw_status in ("pending_agent_offline", "camera_offline", "agent_disconnected") else (
+                422 if hw_status in ("unsupported", "out_of_range") else 502
+            )
+            from fastapi.responses import JSONResponse
+            return JSONResponse(
+                status_code=http_status,
+                content={
+                    "detail": hw_error or f"Hardware failed to apply {parameter.get('name') or param_key}",
+                    "camera_id": camera_id,
+                    "parameter_id": parameter_id,
+                    "parameter_key": param_key,
+                    "hardware_applied": False,
+                    "hardware_status": hw_status,
+                    "hardware_error": hw_error,
+                    "confirmed_value": old_value,
+                    "old_value": old_value,
+                    "new_value": old_value,
+                },
+            )
+        if "applied_value" in ack and ack["applied_value"] is not None:
+            confirmed_value = ack["applied_value"]
+            if data_type == "boolean":
+                confirmed_value = bool(confirmed_value)
+            elif data_type == "integer":
+                confirmed_value = int(confirmed_value)
+            elif data_type == "number":
+                confirmed_value = float(confirmed_value)
+
+    new_value_json = json.dumps(confirmed_value)
     old_value_json = json.dumps(old_value)
 
     try:
@@ -594,44 +646,222 @@ async def update_assigned_camera_parameter(
         db.commit()
     except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to save camera parameter value")
-
-    hw_applied = False
-    hw_status = "not_relay"
-    hw_error = None
-    applied_value = None
-    if transport_mode == "relay" and camera_info.get("device_identifier"):
-        ack = await camera_relay_hub.send_parameter_command(
-            camera_id,
-            key=parameter.get("key") or "",
-            value=payload.value,
-        )
-        hw_applied = bool(ack.get("ok", False))
-        hw_status = str(ack.get("status") or ("applied" if hw_applied else "failed"))
-        hw_error = ack.get("error")
-        applied_value = ack.get("applied_value")
+        raise HTTPException(status_code=500, detail="Unable to save confirmed camera parameter value")
 
     event_bus.publish_event(
         "parameter.updated",
         {
             "camera_id": camera_id,
             "parameter_id": parameter_id,
-            "parameter_key": parameter.get("key"),
-            "new_value": payload.value,
+            "parameter_key": param_key,
+            "new_value": confirmed_value,
             "hardware_applied": hw_applied,
         },
         roles=["super_admin", "admin", "user"],
     )
 
     return {
-        "message": "Camera parameter value updated successfully",
+        "message": "Camera parameter applied and saved" if hw_applied else "Camera parameter value updated successfully",
         "camera_id": camera_id,
         "parameter_id": parameter_id,
+        "parameter_key": param_key,
         "old_value": old_value,
-        "new_value": payload.value,
+        "new_value": confirmed_value,
+        "confirmed_value": confirmed_value,
         "hardware_applied": hw_applied,
         "hardware_status": hw_status,
-        "applied_value": applied_value,
+        "applied_value": confirmed_value if hw_applied else None,
+        "hardware_error": hw_error,
+    }
+
+
+@router.put("/configuration/cameras/{camera_id}/resolution")
+async def update_assigned_camera_resolution_pair(
+    camera_id: int,
+    payload: ResolutionPairUpdate,
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Atomically validate, apply on hardware, and persist a (width, height) resolution pair."""
+    ensure_assignment_table(db)
+    camera_info = _check_camera(db, camera_id)
+    capabilities = camera_info.get("hardware_capabilities") or {}
+    transport_mode = camera_info.get("transport_mode") or "relay"
+
+    rows = db.execute(
+        text(
+            """
+            SELECT p.id, p.name, p.key, p.default_value, p.validation_rules, p.options,
+                   t.configuration_schema
+            FROM camera_parameter_assignments a
+            JOIN camera_parameters p ON p.id = a.parameter_id
+            JOIN parameter_types t ON t.id = p.parameter_type_id
+            WHERE a.camera_id = :camera_id
+              AND p.key IN ('resolution_width', 'resolution_height')
+              AND p.is_active = TRUE AND t.is_active = TRUE
+            """
+        ),
+        {"camera_id": camera_id},
+    ).mappings().all()
+    by_key = {r["key"]: dict(r) for r in rows}
+    if "resolution_width" not in by_key or "resolution_height" not in by_key:
+        raise HTTPException(
+            status_code=404,
+            detail="Both resolution_width and resolution_height must be assigned to this camera",
+        )
+
+    w_param = by_key["resolution_width"]
+    h_param = by_key["resolution_height"]
+    _check_configuration_access(db, current_user, camera_id, int(w_param["id"]), editing=True)
+    _check_configuration_access(db, current_user, camera_id, int(h_param["id"]), editing=True)
+
+    target_w = int(payload.width)
+    target_h = int(payload.height)
+    validate_value_for_camera(
+        target_w,
+        param_key="resolution_width",
+        param_name=w_param.get("name") or "Resolution Width",
+        data_type="integer",
+        global_rules=w_param.get("validation_rules"),
+        capabilities=capabilities,
+        paired_values={"resolution_width": target_w, "resolution_height": target_h},
+    )
+    validate_value_for_camera(
+        target_h,
+        param_key="resolution_height",
+        param_name=h_param.get("name") or "Resolution Height",
+        data_type="integer",
+        global_rules=h_param.get("validation_rules"),
+        capabilities=capabilities,
+        paired_values={"resolution_width": target_w, "resolution_height": target_h},
+    )
+
+    old_rows = db.execute(
+        text(
+            """
+            SELECT parameter_id, value FROM camera_parameter_values
+            WHERE camera_id = :camera_id AND parameter_id = ANY(:pids)
+            """
+        ),
+        {"camera_id": camera_id, "pids": [int(w_param["id"]), int(h_param["id"])]},
+    ).mappings().all()
+    old_by_id = {int(r["parameter_id"]): r["value"] for r in old_rows}
+    old_w = old_by_id.get(int(w_param["id"]), w_param.get("default_value"))
+    old_h = old_by_id.get(int(h_param["id"]), h_param.get("default_value"))
+
+    hw_applied = False
+    hw_status = "not_relay"
+    hw_error = None
+    confirmed_w, confirmed_h = target_w, target_h
+
+    if transport_mode == "relay" and camera_info.get("device_identifier"):
+        ack = await camera_relay_hub.send_parameter_command(
+            camera_id,
+            key="set_resolution",
+            value={"width": target_w, "height": target_h},
+            timeout=10.0,
+        )
+        hw_applied = bool(ack.get("ok", False))
+        hw_status = str(ack.get("status") or ("applied" if hw_applied else "failed"))
+        hw_error = ack.get("error")
+        if not hw_applied:
+            http_status = 409 if hw_status in ("pending_agent_offline", "camera_offline", "agent_disconnected") else (
+                422 if hw_status in ("unsupported", "out_of_range") else 502
+            )
+            from fastapi.responses import JSONResponse
+            return JSONResponse(
+                status_code=http_status,
+                content={
+                    "detail": hw_error or f"Hardware failed to apply resolution {target_w}x{target_h}",
+                    "camera_id": camera_id,
+                    "hardware_applied": False,
+                    "hardware_status": hw_status,
+                    "hardware_error": hw_error,
+                    "confirmed_width": old_w,
+                    "confirmed_height": old_h,
+                    "resolution": f"{old_w}x{old_h}" if old_w and old_h else None,
+                },
+            )
+        applied_val = ack.get("applied_value")
+        if isinstance(applied_val, dict):
+            if isinstance(applied_val.get("width"), int):
+                confirmed_w = int(applied_val["width"])
+            if isinstance(applied_val.get("height"), int):
+                confirmed_h = int(applied_val["height"])
+
+    actor_id = getattr(current_user, "id", None)
+    try:
+        for param_obj, old_v, new_v in (
+            (w_param, old_w, confirmed_w),
+            (h_param, old_h, confirmed_h),
+        ):
+            pid = int(param_obj["id"])
+            db.execute(
+                text(
+                    """
+                    INSERT INTO camera_parameter_values
+                        (camera_id, parameter_id, value, updated_by, created_at, updated_at)
+                    VALUES
+                        (:camera_id, :parameter_id, CAST(:value AS JSONB), :updated_by, NOW(), NOW())
+                    ON CONFLICT (camera_id, parameter_id)
+                    DO UPDATE SET value = EXCLUDED.value,
+                                  updated_by = EXCLUDED.updated_by,
+                                  updated_at = NOW()
+                    """
+                ),
+                {
+                    "camera_id": camera_id,
+                    "parameter_id": pid,
+                    "value": json.dumps(new_v),
+                    "updated_by": actor_id,
+                },
+            )
+            db.execute(
+                text(
+                    """
+                    INSERT INTO configuration_logs
+                        (camera_id, parameter_id, changed_by, old_value, new_value, changed_at)
+                    VALUES
+                        (:camera_id, :parameter_id, :changed_by,
+                         CAST(:old_value AS JSONB), CAST(:new_value AS JSONB), NOW())
+                    """
+                ),
+                {
+                    "camera_id": camera_id,
+                    "parameter_id": pid,
+                    "changed_by": actor_id,
+                    "old_value": json.dumps(old_v),
+                    "new_value": json.dumps(new_v),
+                },
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to save confirmed resolution")
+
+    for param_obj, new_v in ((w_param, confirmed_w), (h_param, confirmed_h)):
+        event_bus.publish_event(
+            "parameter.updated",
+            {
+                "camera_id": camera_id,
+                "parameter_id": int(param_obj["id"]),
+                "parameter_key": param_obj["key"],
+                "new_value": new_v,
+                "resolution": f"{confirmed_w}x{confirmed_h}",
+                "hardware_applied": hw_applied,
+            },
+            roles=["super_admin", "admin", "user"],
+        )
+
+    return {
+        "message": f"Resolution updated to {confirmed_w}x{confirmed_h}",
+        "camera_id": camera_id,
+        "width": confirmed_w,
+        "height": confirmed_h,
+        "resolution": f"{confirmed_w}x{confirmed_h}",
+        "old_resolution": f"{old_w}x{old_h}" if old_w and old_h else None,
+        "hardware_applied": hw_applied,
+        "hardware_status": hw_status,
         "hardware_error": hw_error,
     }
 

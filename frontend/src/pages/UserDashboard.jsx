@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, LayoutDashboard, Settings, Sliders } from 'lucide-react'
+import { Camera, LayoutDashboard, Play, Settings, Sliders, Square, Video } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { AuthenticatedStreamView } from '../components/camera/AuthenticatedStreamView'
+import { CameraParameterControls } from '../components/camera/CameraParameterControls'
 import { DisconnectedBanner, PageHeader, StatusIndicator } from '../components/ui'
 import { SettingsSection } from './sections/SettingsSection'
 import { wsService } from '../services/wsService'
@@ -9,11 +10,14 @@ import {
   getMyCameras,
   getAssignedCameraParameters,
   updateAssignedCameraParameter,
+  updateAssignedCameraResolution,
   getCameraConfigurationHistory,
 } from '../services/apiService'
 import '../styles/parameter-management.css'
+import '../styles/user-portal.css'
 
 const LIVE_SYNC_INTERVAL_MS = 3000
+const SLIDER_DEBOUNCE_MS = 350
 const USER_SECTIONS = new Set(['overview', 'cameras', 'configuration', 'settings'])
 
 function readUserSectionFromUrl() {
@@ -23,32 +27,108 @@ function readUserSectionFromUrl() {
   return 'overview'
 }
 
+function formatSourceType(sourceType) {
+  const s = String(sourceType || 'usb').toLowerCase()
+  if (s === 'integrated') return 'Integrated'
+  if (s === 'ip_onvif') return 'IP / ONVIF'
+  if (s === 'ip_rtsp') return 'IP / RTSP'
+  return 'USB'
+}
+
+function formatHeartbeat(ts) {
+  if (!ts) return 'Never'
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return String(ts)
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function isCameraTrulyOnline(camera, liveStatus = null) {
+  const hb = liveStatus?.last_heartbeat_at ?? camera?.last_heartbeat_at
+  const onlineFlag = liveStatus?.is_online ?? camera?.is_online
+  if (onlineFlag !== true) return false
+  // Legacy non-relay cameras in tests may omit last_heartbeat_at; relay cameras require a real heartbeat.
+  if (camera?.transport_mode === 'relay') {
+    return Boolean(hb)
+  }
+  return true
+}
+
 function UserDashboard({ session, onLogout }) {
   const [section, setSection] = useState(readUserSectionFromUrl)
   const [cameras, setCameras] = useState([])
   const [selectedCamera, setSelectedCamera] = useState(null)
   const [parameters, setParameters] = useState([])
   const [historyRows, setHistoryRows] = useState([])
-  const [savingParameterId, setSavingParameterId] = useState(null)
-  const [savedNotice, setSavedNotice] = useState('')
-  const [streamLiveStatus, setStreamLiveStatus] = useState(null)
+  const [paramStates, setParamStates] = useState({})
+  const [streamingCameraIds, setStreamingCameraIds] = useState(() => new Set())
+  const [liveStatusByCamera, setLiveStatusByCamera] = useState({})
   const [loading, setLoading] = useState(true)
   const [parameterLoading, setParameterLoading] = useState(false)
   const [error, setError] = useState('')
   const [wsStatus, setWsStatus] = useState(() => wsService.getStatus())
-  const dirtyParamIdsRef = useRef(new Set())
 
   const sectionRef = useRef(section)
   const selectedCameraRef = useRef(selectedCamera)
   const syncInFlightRef = useRef(false)
   const cameraViewVersionRef = useRef(0)
+  const confirmedValuesRef = useRef(new Map()) // paramKeyOrId -> confirmed server value
+  const debounceTimersRef = useRef(new Map()) // parameterId -> timeoutId
+  const pendingParamIdsRef = useRef(new Set())
+  const paramSeqRef = useRef(new Map()) // key -> monotonic request seq
+  const deletedCameraIdsRef = useRef(new Set())
+  const camerasRef = useRef(cameras)
+
   sectionRef.current = section
   selectedCameraRef.current = selectedCamera
+  camerasRef.current = cameras
 
-  const clearRevokedCamera = useCallback((cameraName, noticeMessage) => {
+  const clearPendingTimers = useCallback(() => {
+    for (const timer of debounceTimersRef.current.values()) {
+      window.clearTimeout(timer)
+    }
+    debounceTimersRef.current.clear()
+    pendingParamIdsRef.current.clear()
+  }, [])
+
+  const stopCameraStream = useCallback((cameraId) => {
+    const cid = Number(cameraId)
+    setStreamingCameraIds((prev) => {
+      if (!prev.has(cid)) return prev
+      const next = new Set(prev)
+      next.delete(cid)
+      return next
+    })
+  }, [])
+
+  const toggleCameraStream = useCallback((cameraId) => {
+    const cid = Number(cameraId)
+    setStreamingCameraIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(cid)) next.delete(cid)
+      else next.add(cid)
+      return next
+    })
+  }, [])
+
+  const setConfirmedFromList = useCallback((paramList) => {
+    const nextMap = new Map()
+    for (const p of paramList || []) {
+      nextMap.set(String(p.parameter_id), p.value)
+      nextMap.set(p.key, p.value)
+    }
+    confirmedValuesRef.current = nextMap
+  }, [])
+
+  const clearRevokedCamera = useCallback((cameraName, noticeMessage, cameraId = null) => {
     cameraViewVersionRef.current += 1
+    clearPendingTimers()
+    if (cameraId !== null) {
+      stopCameraStream(cameraId)
+    }
     setSelectedCamera(null)
     setParameters([])
+    setHistoryRows([])
+    setParamStates({})
     if (sectionRef.current === 'configuration') {
       setSection('cameras')
     }
@@ -56,7 +136,83 @@ function UserDashboard({ session, onLogout }) {
       noticeMessage ||
       `${cameraName || 'Selected camera'} is no longer available or has been blocked.`
     )
-  }, [])
+  }, [clearPendingTimers, stopCameraStream])
+
+  const loadCameraParameters = useCallback(async (camera, { silent = false } = {}) => {
+    if (!camera) return
+    const targetCameraId = Number(camera.camera_id)
+    const viewVersion = cameraViewVersionRef.current
+    if (!silent) {
+      setParameterLoading(true)
+    }
+    try {
+      const [paramResult, hist] = await Promise.all([
+        getAssignedCameraParameters(targetCameraId, { includeOffline: true }),
+        silent
+          ? Promise.resolve(null)
+          : getCameraConfigurationHistory(targetCameraId, 25).catch(() => ({ history: [] })),
+      ])
+      if (
+        cameraViewVersionRef.current !== viewVersion ||
+        Number(selectedCameraRef.current?.camera_id) !== targetCameraId
+      ) {
+        return
+      }
+      const nextOnline = Boolean(paramResult.is_online)
+      const nextCaps = paramResult.hardware_capabilities || camera.hardware_capabilities || {}
+      setSelectedCamera((prev) => (
+        prev && Number(prev.camera_id) === targetCameraId
+          ? { ...prev, is_online: nextOnline, hardware_capabilities: nextCaps }
+          : prev
+      ))
+      const incoming = paramResult.parameters || []
+      setParameters((prev) => {
+        if (!silent || pendingParamIdsRef.current.size === 0) {
+          setConfirmedFromList(incoming)
+          return incoming
+        }
+        const prevById = new Map(prev.map((p) => [Number(p.parameter_id), p]))
+        const updatedMap = new Map(confirmedValuesRef.current)
+        const merged = incoming.map((p) => {
+          const pid = Number(p.parameter_id)
+          updatedMap.set(String(pid), p.value)
+          updatedMap.set(p.key, p.value)
+          if (pendingParamIdsRef.current.has(pid) && prevById.has(pid)) {
+            return { ...p, value: prevById.get(pid).value }
+          }
+          return p
+        })
+        confirmedValuesRef.current = updatedMap
+        return merged
+      })
+      if (hist) setHistoryRows(hist.history || [])
+      if (silent) setError('')
+    } catch (paramErr) {
+      if (
+        cameraViewVersionRef.current !== viewVersion ||
+        Number(selectedCameraRef.current?.camera_id) !== targetCameraId
+      ) {
+        return
+      }
+      if (paramErr.status === 403 || paramErr.status === 404) {
+        clearRevokedCamera(camera.camera_name, paramErr.message, targetCameraId)
+        const refreshed = await getMyCameras().catch(() => null)
+        if (refreshed) {
+          const list = (refreshed.cameras || refreshed.assignments || []).filter(
+            (c) => !deletedCameraIdsRef.current.has(Number(c.camera_id))
+          )
+          setCameras(list)
+        }
+      } else if (!silent) {
+        setParameters([])
+        setError(paramErr.message || 'Unable to load camera parameters.')
+      }
+    } finally {
+      if (!silent && cameraViewVersionRef.current === viewVersion) {
+        setParameterLoading(false)
+      }
+    }
+  }, [clearRevokedCamera, setConfirmedFromList])
 
   const syncUserState = useCallback(async ({ silent = false } = {}) => {
     if (syncInFlightRef.current) return
@@ -68,8 +224,24 @@ function UserDashboard({ session, onLogout }) {
 
     try {
       const result = await getMyCameras()
-      const nextCameras = result.cameras || result.assignments || []
+      const nextCameras = (result.cameras || result.assignments || []).filter(
+        (c) => !deletedCameraIdsRef.current.has(Number(c.camera_id))
+      )
       setCameras(nextCameras)
+
+      // Prune streams for any camera no longer allocated
+      const activeIds = new Set(
+        nextCameras.filter((c) => c.status === 'allocated').map((c) => Number(c.camera_id))
+      )
+      setStreamingCameraIds((prev) => {
+        let changed = false
+        const next = new Set()
+        for (const id of prev) {
+          if (activeIds.has(id)) next.add(id)
+          else changed = true
+        }
+        return changed ? next : prev
+      })
 
       const activeSelected = selectedCameraRef.current
       if (activeSelected) {
@@ -81,59 +253,38 @@ function UserDashboard({ session, onLogout }) {
         if (!stillAllocated) {
           clearRevokedCamera(
             activeSelected.camera_name,
-            `${activeSelected.camera_name} was blocked or unassigned and is no longer accessible.`
+            `${activeSelected.camera_name} was blocked or unassigned and is no longer accessible.`,
+            activeSelected.camera_id
           )
           return
         }
 
-        setSelectedCamera(stillAllocated)
+        setSelectedCamera((prev) => (
+          prev && Number(prev.camera_id) === Number(stillAllocated.camera_id)
+            ? {
+                ...stillAllocated,
+                hardware_capabilities:
+                  Object.keys(stillAllocated.hardware_capabilities || {}).length > 0
+                    ? stillAllocated.hardware_capabilities
+                    : prev.hardware_capabilities,
+              }
+            : stillAllocated
+        ))
 
-        if (sectionRef.current === 'configuration') {
+        if (sectionRef.current === 'configuration' || sectionRef.current === 'cameras') {
           if (stillAllocated.is_online === false) {
             setParameters([])
             if (silent) setError('')
             return
           }
-          const viewVersion = cameraViewVersionRef.current
-          const targetCameraId = activeSelected.camera_id
-          try {
-            const paramResult = await getAssignedCameraParameters(targetCameraId, { includeOffline: true })
-            if (
-              cameraViewVersionRef.current === viewVersion &&
-              sectionRef.current === 'configuration' &&
-              Number(selectedCameraRef.current?.camera_id) === Number(targetCameraId)
-            ) {
-              setSelectedCamera((prev) => (prev ? { ...prev, is_online: Boolean(paramResult.is_online) } : prev))
-              setParameters((prev) => {
-                const nextList = paramResult.parameters || []
-                if (!silent || dirtyParamIdsRef.current.size === 0) return nextList
-                const prevById = new Map(prev.map((p) => [p.parameter_id, p]))
-                return nextList.map((p) => (
-                  dirtyParamIdsRef.current.has(Number(p.parameter_id)) && prevById.has(p.parameter_id)
-                    ? { ...p, value: prevById.get(p.parameter_id).value }
-                    : p
-                ))
-              })
-              if (silent) setError('')
-            }
-          } catch (paramErr) {
-            if (
-              cameraViewVersionRef.current !== viewVersion ||
-              Number(selectedCameraRef.current?.camera_id) !== Number(targetCameraId)
-            ) {
-              return
-            }
-            if (paramErr.status === 403 || paramErr.status === 404) {
-              clearRevokedCamera(activeSelected.camera_name, paramErr.message)
-              const refreshed = await getMyCameras().catch(() => null)
-              if (refreshed) {
-                setCameras(refreshed.cameras || refreshed.assignments || [])
-              }
-            } else if (!silent) {
-              setParameters([])
-              setError(paramErr.message || 'Unable to load camera parameters.')
-            }
-          }
+          await loadCameraParameters(stillAllocated, { silent })
+        }
+      } else if (sectionRef.current === 'configuration') {
+        const firstAlloc = nextCameras.find((cam) => cam.status === 'allocated')
+        if (firstAlloc) {
+          cameraViewVersionRef.current += 1
+          setSelectedCamera(firstAlloc)
+          await loadCameraParameters(firstAlloc, { silent: false })
         }
       }
     } catch (err) {
@@ -146,7 +297,7 @@ function UserDashboard({ session, onLogout }) {
         setLoading(false)
       }
     }
-  }, [clearRevokedCamera])
+  }, [clearRevokedCamera, loadCameraParameters])
 
   useEffect(() => {
     void syncUserState({ silent: false })
@@ -166,12 +317,43 @@ function UserDashboard({ session, onLogout }) {
     const token = session?.access_token || sessionStorage.getItem('access_token')
     const unsubStatus = wsService.onStatusChange(setWsStatus)
     const unsubEvents = wsService.subscribe((envelope) => {
+      const ev = envelope?.event
+      const data = envelope?.data || {}
+
+      if (ev === 'camera.deleted' && data.camera_id !== undefined) {
+        const delId = Number(data.camera_id)
+        deletedCameraIdsRef.current.add(delId)
+        stopCameraStream(delId)
+        setCameras((prev) => prev.filter((c) => Number(c.camera_id) !== delId))
+        if (Number(selectedCameraRef.current?.camera_id) === delId) {
+          clearRevokedCamera(data.camera_name || `Camera ${delId}`, 'This camera was removed by Super Admin.', delId)
+        }
+        return
+      }
+
+      if (ev === 'parameter.updated' && data.camera_id !== undefined) {
+        const camId = Number(data.camera_id)
+        if (Number(selectedCameraRef.current?.camera_id) === camId && data.parameter_id !== undefined) {
+          const pid = Number(data.parameter_id)
+          if (!pendingParamIdsRef.current.has(pid)) {
+            confirmedValuesRef.current.set(String(pid), data.new_value)
+            if (data.parameter_key) confirmedValuesRef.current.set(data.parameter_key, data.new_value)
+            setParameters((prev) => prev.map((p) => (
+              Number(p.parameter_id) === pid ? { ...p, value: data.new_value } : p
+            )))
+          }
+        }
+        return
+      }
+
       if (
-        envelope.event === 'ws.reconnected' ||
-        envelope.event === 'camera.status' ||
-        envelope.event === 'camera.assignment_changed' ||
-        envelope.event === 'camera.permissions_updated' ||
-        envelope.event === 'parameter.updated'
+        ev === 'ws.reconnected' ||
+        ev === 'camera.status' ||
+        ev === 'camera.created' ||
+        ev === 'camera.updated' ||
+        ev === 'camera.assignment_changed' ||
+        ev === 'parameter.assignment_changed' ||
+        ev === 'camera.permissions_updated'
       ) {
         void syncUserState({ silent: true })
       }
@@ -184,218 +366,209 @@ function UserDashboard({ session, onLogout }) {
       unsubStatus()
       unsubEvents()
       wsService.disconnect()
+      clearPendingTimers()
       window.clearInterval(timerId)
       window.removeEventListener('focus', triggerSilentSync)
       document.removeEventListener('visibilitychange', triggerSilentSync)
       window.removeEventListener('popstate', onPopState)
     }
-  }, [syncUserState, session?.access_token])
+  }, [syncUserState, session?.access_token, clearPendingTimers, clearRevokedCamera, stopCameraStream])
 
-  const availableCameras = cameras.filter(
-    (camera) => camera.status === 'allocated'
-  )
-
-  async function openCamera(camera) {
+  const selectCameraInline = useCallback((camera, { openDedicated = false } = {}) => {
     cameraViewVersionRef.current += 1
-    const viewVersion = cameraViewVersionRef.current
-    dirtyParamIdsRef.current.clear()
+    clearPendingTimers()
     setSelectedCamera(camera)
     setParameters([])
     setHistoryRows([])
-    setSavedNotice('')
-    setStreamLiveStatus(null)
-    setSection('configuration')
+    setParamStates({})
     setError('')
-    setParameterLoading(true)
-
-    try {
-      const [result, hist] = await Promise.all([
-        getAssignedCameraParameters(camera.camera_id, { includeOffline: true }),
-        getCameraConfigurationHistory(camera.camera_id, 25).catch(() => ({ history: [] })),
-      ])
-      if (cameraViewVersionRef.current !== viewVersion) return
-      setSelectedCamera((prev) => (prev ? { ...prev, is_online: Boolean(result.is_online) } : prev))
-      setParameters(result.parameters || [])
-      setHistoryRows(hist.history || [])
-    } catch (err) {
-      if (cameraViewVersionRef.current !== viewVersion) return
-      setParameters([])
-      if (err.status === 403 || err.status === 404) {
-        clearRevokedCamera(camera.camera_name, err.message)
-        void syncUserState({ silent: true })
-      } else {
-        setError(err.message || 'Unable to load camera parameters.')
+    if (openDedicated) {
+      setSection('configuration')
+      if (window.location.pathname !== '/configuration') {
+        window.history.pushState({}, '', '/configuration')
       }
-    } finally {
-      if (cameraViewVersionRef.current === viewVersion) {
-        setParameterLoading(false)
+    } else if (sectionRef.current === 'overview') {
+      setSection('cameras')
+      if (window.location.pathname !== '/my-cameras') {
+        window.history.pushState({}, '', '/my-cameras')
       }
     }
-  }
+    void loadCameraParameters(camera, { silent: false })
+  }, [clearPendingTimers, loadCameraParameters])
 
-  async function refreshSelectedCamera() {
-    if (!selectedCamera) return
+  const refreshSelectedCamera = useCallback(async () => {
+    if (!selectedCameraRef.current) return
     cameraViewVersionRef.current += 1
-    const viewVersion = cameraViewVersionRef.current
-    dirtyParamIdsRef.current.clear()
+    clearPendingTimers()
+    setParamStates({})
     setError('')
-    setSavedNotice('')
-    setParameterLoading(true)
+    await loadCameraParameters(selectedCameraRef.current, { silent: false })
+  }, [clearPendingTimers, loadCameraParameters])
+
+  const commitParameter = useCallback(async (parameter, targetValue) => {
+    const activeCam = selectedCameraRef.current
+    if (!activeCam) return
+    const pid = Number(parameter.parameter_id)
+    const stateKey = String(pid)
+    const seq = (paramSeqRef.current.get(stateKey) || 0) + 1
+    paramSeqRef.current.set(stateKey, seq)
+    pendingParamIdsRef.current.add(pid)
+    setParamStates((prev) => ({
+      ...prev,
+      [stateKey]: { status: 'pending', error: '', retryValue: targetValue },
+    }))
     try {
-      const [result, hist] = await Promise.all([
-        getAssignedCameraParameters(selectedCamera.camera_id, { includeOffline: true }),
-        getCameraConfigurationHistory(selectedCamera.camera_id, 25).catch(() => ({ history: [] })),
-      ])
-      if (cameraViewVersionRef.current !== viewVersion) return
-      setSelectedCamera((prev) => (prev ? { ...prev, is_online: Boolean(result.is_online) } : prev))
-      setParameters(result.parameters || [])
-      setHistoryRows(hist.history || [])
-    } catch (err) {
-      if (cameraViewVersionRef.current !== viewVersion) return
-      setParameters([])
-      if (err.status === 403 || err.status === 404) {
-        clearRevokedCamera(selectedCamera.camera_name, err.message)
-        void syncUserState({ silent: true })
-      } else {
-        setError(err.message || 'Unable to refresh camera parameters.')
-      }
-    } finally {
-      if (cameraViewVersionRef.current === viewVersion) {
-        setParameterLoading(false)
-      }
-    }
-  }
-
-  function handleUserParamChange(parameterId, value) {
-    dirtyParamIdsRef.current.add(Number(parameterId))
-    setSavedNotice('')
-    setParameters((prev) => prev.map((item) => (
-      item.parameter_id === parameterId ? { ...item, value } : item
-    )))
-  }
-
-  async function saveUserParameter(parameter) {
-    if (!selectedCamera) return
-    const dataType = parameter.data_type || parameter.configuration_schema?.data_type
-    let payloadValue = parameter.value
-    if (dataType === 'boolean') {
-      payloadValue = payloadValue === true || payloadValue === 'true' || payloadValue === 1
-    } else if (dataType === 'integer') {
-      const num = Number(payloadValue)
-      if (!Number.isInteger(num)) {
-        setError(`${parameter.name} requires a whole integer value.`)
-        return
-      }
-      payloadValue = num
-    } else if (dataType === 'number') {
-      const num = Number(payloadValue)
-      if (!Number.isFinite(num)) {
-        setError(`${parameter.name} requires a valid numeric value.`)
-        return
-      }
-      payloadValue = num
-    }
-
-    setSavingParameterId(parameter.parameter_id)
-    setError('')
-    setSavedNotice('')
-    try {
-      const res = await updateAssignedCameraParameter(selectedCamera.camera_id, parameter.parameter_id, payloadValue)
-      dirtyParamIdsRef.current.delete(Number(parameter.parameter_id))
+      const res = await updateAssignedCameraParameter(activeCam.camera_id, pid, targetValue)
+      if (paramSeqRef.current.get(stateKey) !== seq) return
+      const confirmed = res.confirmed_value !== undefined ? res.confirmed_value : res.new_value
+      confirmedValuesRef.current.set(stateKey, confirmed)
+      confirmedValuesRef.current.set(parameter.key, confirmed)
+      pendingParamIdsRef.current.delete(pid)
       setParameters((prev) => prev.map((item) => (
-        item.parameter_id === parameter.parameter_id ? { ...item, value: res.new_value } : item
+        Number(item.parameter_id) === pid ? { ...item, value: confirmed } : item
       )))
-      const hwNote = res.hardware_applied
-        ? ' (applied to physical camera)'
-        : res.hardware_status === 'pending_agent_offline'
-          ? ' (saved in DB; camera agent offline)'
-          : res.hardware_error
-            ? ` (saved in DB; hardware note: ${res.hardware_error})`
-            : ''
-      setSavedNotice(`${parameter.name} saved${hwNote}.`)
-      const hist = await getCameraConfigurationHistory(selectedCamera.camera_id, 25).catch(() => null)
-      if (hist) setHistoryRows(hist.history || [])
+      setParamStates((prev) => ({
+        ...prev,
+        [stateKey]: { status: 'applied', error: '', ts: Date.now() },
+      }))
+      const hist = await getCameraConfigurationHistory(activeCam.camera_id, 25).catch(() => null)
+      if (hist && Number(selectedCameraRef.current?.camera_id) === Number(activeCam.camera_id)) {
+        setHistoryRows(hist.history || [])
+      }
     } catch (err) {
-      setError(err.message || `Unable to update ${parameter.name}.`)
-    } finally {
-      setSavingParameterId(null)
+      if (paramSeqRef.current.get(stateKey) !== seq) return
+      pendingParamIdsRef.current.delete(pid)
+      // Restore the last confirmed hardware value cleanly on failure
+      const prevConfirmed = err?.data?.confirmed_value !== undefined
+        ? err.data.confirmed_value
+        : confirmedValuesRef.current.get(stateKey)
+      if (prevConfirmed !== undefined) {
+        setParameters((prev) => prev.map((item) => (
+          Number(item.parameter_id) === pid ? { ...item, value: prevConfirmed } : item
+        )))
+      }
+      setParamStates((prev) => ({
+        ...prev,
+        [stateKey]: {
+          status: 'failed',
+          error: err.message || 'Hardware rejected parameter change',
+          retryValue: targetValue,
+        },
+      }))
     }
-  }
+  }, [])
 
-  function handleSelectSection(nextSection) {
+  const handleSliderChange = useCallback((parameter, nextValue) => {
+    const pid = Number(parameter.parameter_id)
+    const stateKey = String(pid)
+    pendingParamIdsRef.current.add(pid)
+    // Optimistically move slider thumb while debouncing hardware write
+    setParameters((prev) => prev.map((item) => (
+      Number(item.parameter_id) === pid ? { ...item, value: nextValue } : item
+    )))
+    setParamStates((prev) => ({
+      ...prev,
+      [stateKey]: { status: 'pending', error: '', retryValue: nextValue },
+    }))
+    const prevTimer = debounceTimersRef.current.get(pid)
+    if (prevTimer) window.clearTimeout(prevTimer)
+    const timerId = window.setTimeout(() => {
+      debounceTimersRef.current.delete(pid)
+      void commitParameter(parameter, nextValue)
+    }, SLIDER_DEBOUNCE_MS)
+    debounceTimersRef.current.set(pid, timerId)
+  }, [commitParameter])
+
+  const handleToggleChange = useCallback((parameter, nextBool) => {
+    const pid = Number(parameter.parameter_id)
+    setParameters((prev) => prev.map((item) => (
+      Number(item.parameter_id) === pid ? { ...item, value: nextBool } : item
+    )))
+    void commitParameter(parameter, Boolean(nextBool))
+  }, [commitParameter])
+
+  const handleResolutionChange = useCallback(async (width, height, widthParam, heightParam) => {
+    const activeCam = selectedCameraRef.current
+    if (!activeCam) return
+    const wId = Number(widthParam.parameter_id)
+    const hId = Number(heightParam.parameter_id)
+    const seq = (paramSeqRef.current.get('resolution') || 0) + 1
+    paramSeqRef.current.set('resolution', seq)
+    pendingParamIdsRef.current.add(wId)
+    pendingParamIdsRef.current.add(hId)
+    setParamStates((prev) => ({
+      ...prev,
+      resolution: { status: 'pending', error: '', retryValue: { width, height } },
+    }))
+    try {
+      const res = await updateAssignedCameraResolution(activeCam.camera_id, width, height)
+      if (paramSeqRef.current.get('resolution') !== seq) return
+      const cw = Number(res.width)
+      const ch = Number(res.height)
+      confirmedValuesRef.current.set(String(wId), cw)
+      confirmedValuesRef.current.set(String(hId), ch)
+      confirmedValuesRef.current.set('resolution_width', cw)
+      confirmedValuesRef.current.set('resolution_height', ch)
+      pendingParamIdsRef.current.delete(wId)
+      pendingParamIdsRef.current.delete(hId)
+      setParameters((prev) => prev.map((item) => {
+        if (Number(item.parameter_id) === wId) return { ...item, value: cw }
+        if (Number(item.parameter_id) === hId) return { ...item, value: ch }
+        return item
+      }))
+      setParamStates((prev) => ({
+        ...prev,
+        resolution: { status: 'applied', error: '', ts: Date.now() },
+      }))
+      const hist = await getCameraConfigurationHistory(activeCam.camera_id, 25).catch(() => null)
+      if (hist && Number(selectedCameraRef.current?.camera_id) === Number(activeCam.camera_id)) {
+        setHistoryRows(hist.history || [])
+      }
+    } catch (err) {
+      if (paramSeqRef.current.get('resolution') !== seq) return
+      pendingParamIdsRef.current.delete(wId)
+      pendingParamIdsRef.current.delete(hId)
+      setParamStates((prev) => ({
+        ...prev,
+        resolution: {
+          status: 'failed',
+          error: err.message || `Hardware rejected ${width}x${height}`,
+          retryValue: { width, height },
+        },
+      }))
+    }
+  }, [])
+
+  const handleSelectSection = useCallback((nextSection) => {
     setError('')
     const path = nextSection === 'cameras' ? '/my-cameras' : `/${nextSection}`
     if (window.location.pathname !== path) {
       window.history.pushState({}, '', path)
     }
-    if (nextSection === 'overview' || nextSection === 'cameras' || nextSection === 'settings') {
-      cameraViewVersionRef.current += 1
-      setSection(nextSection)
-      if (nextSection !== 'settings') {
-        void syncUserState({ silent: true })
-      }
-    } else if (nextSection === 'configuration') {
-      if (selectedCamera) {
-        setSection('configuration')
-        void refreshSelectedCamera()
+    setSection(nextSection)
+    if (nextSection === 'configuration') {
+      if (selectedCameraRef.current) {
+        void loadCameraParameters(selectedCameraRef.current, { silent: false })
       } else {
-        setSection('cameras')
-        if (window.location.pathname !== '/my-cameras') {
-          window.history.replaceState({}, '', '/my-cameras')
+        const firstAlloc = camerasRef.current.find((c) => c.status === 'allocated')
+        if (firstAlloc) {
+          selectCameraInline(firstAlloc, { openDedicated: true })
+        } else {
+          void syncUserState({ silent: true })
         }
-        void syncUserState({ silent: true })
       }
+    } else if (nextSection !== 'settings') {
+      void syncUserState({ silent: true })
     }
-  }
+  }, [loadCameraParameters, selectCameraInline, syncUserState])
 
-  function formatValue(parameter) {
-    const value = parameter.value
-    const dataType =
-      parameter.data_type ||
-      parameter.configuration_schema?.data_type
-
-    if (value === null || value === undefined || value === '') {
-      return 'Not configured'
-    }
-
-    if (dataType === 'boolean') {
-      return value === true || value === 'true' || value === 1
-        ? 'Enabled'
-        : 'Disabled'
-    }
-
-    return String(value)
-  }
-
-  function renderValue(parameter) {
-    const dataType =
-      parameter.data_type ||
-      parameter.configuration_schema?.data_type
-
-    if (dataType === 'boolean') {
-      const enabled = formatValue(parameter) === 'Enabled'
-
-      return (
-        <span className={`cc-readonly-status ${enabled ? 'enabled' : 'disabled'}`}>
-          {formatValue(parameter)}
-        </span>
-      )
-    }
-
-    return (
-      <div className="cc-readonly-value">
-        {formatValue(parameter)}
-      </div>
-    )
-  }
+  const availableCameras = cameras.filter((camera) => camera.status === 'allocated')
 
   const userNavGroups = [
     {
       id: 'dashboard',
       label: 'DASHBOARD',
-      items: [
-        ['overview', 'Overview', LayoutDashboard],
-      ],
+      items: [['overview', 'Overview', LayoutDashboard]],
     },
     {
       id: 'operations',
@@ -408,9 +581,7 @@ function UserDashboard({ session, onLogout }) {
     {
       id: 'administration',
       label: 'PREFERENCES',
-      items: [
-        ['settings', 'Settings', Settings],
-      ],
+      items: [['settings', 'Settings', Settings]],
     },
   ]
   const userNavItems = userNavGroups.flatMap((group) => group.items)
@@ -435,6 +606,112 @@ function UserDashboard({ session, onLogout }) {
       <StatusIndicator tone="error" label="WS Disconnected" />
     )
 
+  const renderCameraCard = (camera) => {
+    const camId = Number(camera.camera_id)
+    const isSelected = Number(selectedCamera?.camera_id) === camId
+    const isStreaming = streamingCameraIds.has(camId)
+    const liveStatus = liveStatusByCamera[camId] || null
+    const online = isCameraTrulyOnline(camera, liveStatus)
+    const streamActive = Boolean(isStreaming && online)
+    const fps = liveStatus?.capture_fps ?? camera.stream_health?.capture_fps
+    const resText = liveStatus?.resolution ?? camera.stream_health?.resolution ?? '-'
+    const hbRaw = liveStatus?.last_heartbeat_at || camera.last_heartbeat_at
+    const editCount = camera.permission_summary?.edit_count || 0
+    const viewCount = camera.permission_summary?.view_count || 0
+
+    return (
+      <article
+        className={`up-camera-card ${isSelected ? 'selected' : ''}`}
+        key={camera.assignment_id || camId}
+        data-testid={`user-camera-card-${camId}`}
+      >
+        <div className="up-camera-preview">
+          {isStreaming ? (
+            <AuthenticatedStreamView
+              cameraId={camId}
+              cameraName={camera.camera_name}
+              isActive
+              isOnline={online}
+              token={session?.access_token || ''}
+              onStatusUpdate={(st) => {
+                setLiveStatusByCamera((prev) => ({ ...prev, [camId]: st }))
+              }}
+            />
+          ) : (
+            <div className="up-preview-standby">
+              <Video size={26} aria-hidden="true" />
+              <span>{online ? 'Preview stopped — click Stream to view live feed' : 'Camera is currently Offline'}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="up-camera-body">
+          <div className="up-camera-top">
+            <div className="up-camera-title">
+              <strong>{camera.camera_name}</strong>
+              <small>Camera ID: {camId} · {formatSourceType(camera.source_type)}</small>
+            </div>
+            <span className="up-chip">{camera.status}</span>
+          </div>
+
+          <div className="up-badge-row">
+            <span className={`up-chip ${online ? 'online' : 'offline'}`}>
+              {online ? 'Online' : 'Offline'}
+            </span>
+            <span className={`up-chip ${streamActive || (camera.is_online !== false && !camera.transport_mode) ? 'stream' : ''}`}>
+              {streamActive || (online && camera.stream_health?.streaming) ? 'Stream' : 'Non-Stream'}
+            </span>
+            <span className="up-chip">
+              {editCount > 0 ? `${editCount} Edit · ${viewCount} View` : `${viewCount} View`}
+            </span>
+          </div>
+
+          <div className="up-telemetry-grid">
+            <div className="up-telemetry-item">
+              <span>FPS</span>
+              <strong className="mono">{fps !== null && fps !== undefined ? `${fps} fps` : '-'}</strong>
+            </div>
+            <div className="up-telemetry-item">
+              <span>Resolution</span>
+              <strong className="mono">{resText}</strong>
+            </div>
+            <div className="up-telemetry-item" style={{ gridColumn: '1 / -1' }}>
+              <span>Last Heartbeat</span>
+              <strong>{formatHeartbeat(hbRaw)}</strong>
+            </div>
+          </div>
+
+          {camera.status === 'allocated' && (
+            <div className="up-card-actions">
+              <button
+                type="button"
+                className={`up-btn ${isSelected ? 'active' : ''}`}
+                onClick={() => selectCameraInline(camera, { openDedicated: false })}
+              >
+                {isSelected ? 'Selected' : 'Select Camera'}
+              </button>
+              <button
+                type="button"
+                className={`up-btn ${isStreaming ? 'active' : ''}`}
+                onClick={() => toggleCameraStream(camId)}
+              >
+                {isStreaming ? <Square size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+                <span>{isStreaming ? 'Stop Stream' : 'Stream'}</span>
+              </button>
+              <button
+                type="button"
+                className="up-btn primary"
+                onClick={() => selectCameraInline(camera, { openDedicated: true })}
+              >
+                View parameters
+              </button>
+            </div>
+          )}
+        </div>
+      </article>
+    )
+  }
+
   return (
     <AppShell
       brandTitle="Camera Control"
@@ -450,343 +727,259 @@ function UserDashboard({ session, onLogout }) {
       connectionBadge={wsBadge}
       onLogout={onLogout}
     >
-          {wsStatus === 'disconnected' && session?.access_token && (
-            <DisconnectedBanner
-              label="Real-time WebSocket disconnected."
-              detail="Reconnecting automatically; 3s REST sync fallback active."
-            />
-          )}
-          {error && (
-            <div className="admin-alert error">
-              {error}
-              <button onClick={() => setError('')}>×</button>
-            </div>
-          )}
+      {wsStatus === 'disconnected' && session?.access_token && (
+        <DisconnectedBanner
+          label="Real-time WebSocket disconnected."
+          detail="Reconnecting automatically; 3s REST sync fallback active."
+        />
+      )}
+      {error && (
+        <div className="admin-alert error">
+          {error}
+          <button type="button" onClick={() => setError('')}>×</button>
+        </div>
+      )}
 
-          {loading ? (
-            <div className="admin-loading">
-              Loading your dashboard...
-            </div>
-          ) : (
+      {loading ? (
+        <div className="admin-loading">Loading your dashboard...</div>
+      ) : (
+        <>
+          {section === 'overview' && (
             <>
-              {section === 'overview' && (
-                <>
-                  <PageHeader
-                    title="Operations Overview"
-                    subtitle="View your assigned cameras and permitted configuration parameters."
-                    actions={
-                      <button
-                        className="refresh-button"
-                        onClick={() => syncUserState({ silent: false })}
-                      >
-                        Refresh
-                      </button>
-                    }
-                  />
+              <PageHeader
+                title="Operations Overview"
+                subtitle="Monitor your assigned cameras and control permitted hardware parameters."
+                actions={
+                  <button type="button" className="refresh-button" onClick={() => syncUserState({ silent: false })}>
+                    Refresh
+                  </button>
+                }
+              />
 
-                  <div className="overview-grid">
-                    <article className="overview-card">
-                      <span>Total assigned cameras</span>
-                      <strong>{cameras.length}</strong>
-                    </article>
+              <div className="overview-grid">
+                <article className="overview-card">
+                  <span>Total assigned cameras</span>
+                  <strong>{cameras.length}</strong>
+                </article>
+                <article className="overview-card">
+                  <span>Available cameras</span>
+                  <strong>{availableCameras.length}</strong>
+                </article>
+                <article className="overview-card">
+                  <span>Account access</span>
+                  <strong className="status-value">
+                    {availableCameras.some((c) => (c.permission_summary?.edit_count || 0) > 0)
+                      ? 'View & Edit'
+                      : 'View only'}
+                  </strong>
+                </article>
+              </div>
 
-                    <article className="overview-card">
-                      <span>Available cameras</span>
-                      <strong>{availableCameras.length}</strong>
-                    </article>
-
-                    <article className="overview-card">
-                      <span>Account access</span>
-                      <strong className="status-value">
-                        {availableCameras.some((c) => (c.permission_summary?.edit_count || 0) > 0)
-                          ? 'View & Edit'
-                          : 'View only'}
-                      </strong>
-                    </article>
-                  </div>
-
-                  <div className="cc-card">
+              <div className="cc-card">
+                <div className="cc-card-heading">
+                  <div>
                     <h2>My available cameras</h2>
-                    <p>
-                      Select a camera to view its permitted parameters.
-                    </p>
-
-                    <div className="cc-grid">
-                      {availableCameras.map((camera) => (
-                        <article
-                          className="cc-choice cc-camera-card"
-                          key={camera.assignment_id || camera.camera_id}
-                        >
-                          <strong>{camera.camera_name}</strong>
-                          <small>Camera ID: {camera.camera_id}</small>
-
-                          <StatusIndicator
-                            tone={camera.is_online === false ? 'neutral' : 'success'}
-                            label={camera.is_online === false ? 'Non-Stream' : 'Stream'}
-                          />
-
-                          <button
-                            className="primary-action"
-                            onClick={() => openCamera(camera)}
-                          >
-                            View parameters
-                          </button>
-                        </article>
-                      ))}
-                    </div>
-
-                    {availableCameras.length === 0 && (
-                      <p className="empty-message">
-                        No cameras have been assigned to your account.
-                      </p>
-                    )}
+                    <p>Start a live preview or jump straight into permitted hardware controls.</p>
                   </div>
-                </>
-              )}
-
-              {section === 'cameras' && (
-                <div className="cc-card">
-                  <div className="cc-card-heading">
-                    <div>
-                      <h2>My Cameras</h2>
-                      <p>
-                        View your assigned cameras and their availability.
-                      </p>
-                    </div>
-
-                    <button
-                      className="refresh-button"
-                      onClick={() => syncUserState({ silent: false })}
-                    >
-                      Refresh
-                    </button>
-                  </div>
-
-                  <div className="cc-grid">
-                    {cameras.map((camera) => (
-                      <article
-                        className="cc-choice cc-camera-card"
-                        key={camera.assignment_id || camera.camera_id}
-                      >
-                        <strong>{camera.camera_name}</strong>
-                        <small>Camera ID: {camera.camera_id}</small>
-
-                        <StatusIndicator
-                          tone={camera.status === 'allocated' ? 'success' : 'error'}
-                          label={camera.status}
-                        />
-
-                        {camera.status === 'allocated' && (
-                          <>
-                            <StatusIndicator
-                              tone={camera.is_online === false ? 'neutral' : 'success'}
-                              label={camera.is_online === false ? 'Non-Stream' : 'Stream'}
-                            />
-
-                            <button
-                              className="primary-action"
-                              onClick={() => openCamera(camera)}
-                            >
-                              View parameters
-                            </button>
-                          </>
-                        )}
-                      </article>
-                    ))}
-                  </div>
-
-                  {cameras.length === 0 && (
-                    <p className="empty-message">
-                      No cameras have been assigned to your account.
-                    </p>
-                  )}
+                  <button type="button" className="up-btn" onClick={() => handleSelectSection('cameras')}>
+                    Open My Cameras
+                  </button>
                 </div>
-              )}
 
-              {section === 'configuration' && (
-                <div className="cc-card">
-                  <div className="cc-card-heading">
-                    <div>
-                      <h2>
-                        {selectedCamera?.camera_name || 'Camera Parameters'}
-                      </h2>
-                      <p>
-                        View authorized stream health, telemetry, and parameters assigned to your account. Editable controls appear only when Super Admin grants Edit permission.
-                      </p>
-                    </div>
-
-                    <div className="cc-row-actions">
-                      <button
-                        className="refresh-button"
-                        onClick={refreshSelectedCamera}
-                        disabled={parameterLoading}
-                      >
-                        Refresh
-                      </button>
-                      <button
-                        className="refresh-button"
-                        onClick={() => handleSelectSection('cameras')}
-                      >
-                        Back to cameras
-                      </button>
-                    </div>
-                  </div>
-
-                  {savedNotice && (
-                    <div className="cc-permission-saved" role="status" aria-live="polite" style={{ marginBottom: 12 }}>
-                      <strong>✓ Saved</strong> {savedNotice}
-                    </div>
-                  )}
-
-                  {selectedCamera && (
-                    <div style={{ marginBottom: 20 }}>
-                      <AuthenticatedStreamView
-                        cameraId={selectedCamera.camera_id}
-                        cameraName={selectedCamera.camera_name}
-                        isActive
-                        isOnline={selectedCamera.is_online !== false}
-                        token={session?.access_token || ''}
-                        onStatusUpdate={setStreamLiveStatus}
-                      />
-                      <div className="ui-camera-meta-bar" style={{ marginTop: 10 }}>
-                        <div className="ui-camera-meta-item">
-                          <span>Stream Status</span>
-                          <strong>{(streamLiveStatus?.is_online ?? selectedCamera.is_online) ? 'Stream' : 'Non-Stream'}</strong>
-                        </div>
-                        <div className="ui-camera-meta-item">
-                          <span>Capture FPS</span>
-                          <strong className="mono">{streamLiveStatus?.capture_fps ?? selectedCamera.stream_health?.capture_fps ?? '-'}</strong>
-                        </div>
-                        <div className="ui-camera-meta-item">
-                          <span>Resolution</span>
-                          <strong className="mono">{streamLiveStatus?.resolution ?? selectedCamera.stream_health?.resolution ?? '-'}</strong>
-                        </div>
-                        <div className="ui-camera-meta-item">
-                          <span>Last Heartbeat</span>
-                          <strong>{streamLiveStatus?.last_heartbeat_at || selectedCamera.last_heartbeat_at || '-'}</strong>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {!selectedCamera ? (
-                    <p className="empty-message">
-                      Select a camera from My Cameras.
-                    </p>
-                  ) : parameterLoading ? (
-                    <div className="admin-loading">
-                      Loading permitted parameters...
-                    </div>
-                  ) : (
-                    <>
-                      {selectedCamera.is_online === false && (
-                        <div className="admin-alert error" role="status" style={{ marginBottom: 12 }}>
-                          Camera is currently in Non-Stream state. Saved parameter values remain viewable; hardware updates apply once the camera reconnects.
-                        </div>
-                      )}
-                      {parameters.length === 0 ? (
-                        <p className="empty-message">
-                          No parameters are assigned to this camera,
-                          or you do not have permission to view them.
-                        </p>
-                      ) : (
-                        <div className="cc-configuration-list">
-                          {parameters.map((parameter) => {
-                            const dataType = parameter.data_type || parameter.configuration_schema?.data_type
-                            const hw = parameter.hardware_support || {}
-                            const unsupported = hw.reported && hw.supported === false
-                            const canEdit = parameter.can_edit === true && !unsupported
-                            const minVal = hw.min ?? parameter.validation_rules?.min
-                            const maxVal = hw.max ?? parameter.validation_rules?.max
-                            const stepVal = hw.step ?? parameter.validation_rules?.step ?? 1
-                            return (
-                              <article
-                                className={`cc-config-row ${canEdit ? '' : 'cc-readonly-row'}`}
-                                key={parameter.parameter_id}
-                              >
-                                <div className="cc-config-title">
-                                  <strong>{parameter.name}</strong>
-                                  <small>
-                                    {parameter.description || parameter.key}
-                                    {minVal != null && maxVal != null ? ` · Range: ${minVal} to ${maxVal}` : ''}
-                                    {hw.discrete_values ? ` · Modes: ${hw.discrete_values.join(', ')}` : ''}
-                                  </small>
-                                  {unsupported && (
-                                    <small style={{ color: 'var(--status-warning)' }}>Unsupported on this camera hardware</small>
-                                  )}
-                                </div>
-
-                                <div className="cc-config-control">
-                                  {!canEdit ? (
-                                    renderValue(parameter)
-                                  ) : dataType === 'boolean' ? (
-                                    <select
-                                      className="cc-input cc-select"
-                                      value={String(parameter.value === true || parameter.value === 'true')}
-                                      onChange={(e) => handleUserParamChange(parameter.parameter_id, e.target.value === 'true')}
-                                    >
-                                      <option value="true">Enabled</option>
-                                      <option value="false">Disabled</option>
-                                    </select>
-                                  ) : (
-                                    <input
-                                      className="cc-input"
-                                      type="number"
-                                      min={minVal ?? undefined}
-                                      max={maxVal ?? undefined}
-                                      step={dataType === 'integer' ? (stepVal || 1) : 'any'}
-                                      value={parameter.value ?? ''}
-                                      onChange={(e) => handleUserParamChange(parameter.parameter_id, e.target.value)}
-                                    />
-                                  )}
-                                </div>
-
-                                {canEdit ? (
-                                  <button
-                                    type="button"
-                                    className="primary-action"
-                                    disabled={savingParameterId === parameter.parameter_id}
-                                    onClick={() => saveUserParameter(parameter)}
-                                  >
-                                    {savingParameterId === parameter.parameter_id ? 'Saving...' : 'Save'}
-                                  </button>
-                                ) : (
-                                  <span className="cc-view-only-label">
-                                    {unsupported ? 'Unsupported' : 'View only'}
-                                  </span>
-                                )}
-                              </article>
-                            )
-                          })}
-                        </div>
-                      )}
-
-                      {historyRows.length > 0 && (
-                        <div style={{ marginTop: 22 }}>
-                          <h3>Parameter Change History</h3>
-                          <div className="cc-list">
-                            {historyRows.map((h) => (
-                              <div className="cc-list-row" key={h.id}>
-                                <div>
-                                  <strong>{h.parameter_name || h.parameter_key || `Parameter ${h.parameter_id}`}</strong>
-                                  <small>
-                                    {JSON.stringify(h.old_value)} → {JSON.stringify(h.new_value)} · by {h.changed_by_username || `User ${h.changed_by}`} · {h.changed_at}
-                                  </small>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </>
-                  )}
+                <div className="up-camera-grid">
+                  {availableCameras.map(renderCameraCard)}
                 </div>
-              )}
-              {section === 'settings' && (
-                <SettingsSection session={session} roleLabel="Standard User" />
-              )}
+
+                {availableCameras.length === 0 && (
+                  <p className="empty-message">No cameras have been assigned to your account.</p>
+                )}
+              </div>
             </>
           )}
+
+          {section === 'cameras' && (
+            <div className="cc-card">
+              <div className="cc-card-heading">
+                <div>
+                  <h2>My Cameras</h2>
+                  <p>
+                    Click <strong>Select Camera</strong> to inspect and tune its permitted parameters below, or click <strong>Stream</strong> for live on-demand video.
+                  </p>
+                </div>
+                <button type="button" className="refresh-button" onClick={() => syncUserState({ silent: false })}>
+                  Refresh
+                </button>
+              </div>
+
+              {cameras.length === 0 ? (
+                <p className="empty-message">No cameras have been assigned to your account.</p>
+              ) : (
+                <div className="up-camera-grid">
+                  {cameras.map(renderCameraCard)}
+                </div>
+              )}
+
+              {selectedCamera && (
+                <CameraParameterControls
+                  camera={selectedCamera}
+                  parameters={parameters}
+                  historyRows={historyRows}
+                  loading={parameterLoading}
+                  paramStates={paramStates}
+                  onSliderChange={handleSliderChange}
+                  onToggleChange={handleToggleChange}
+                  onResolutionChange={handleResolutionChange}
+                  onRetry={commitParameter}
+                  onRefresh={refreshSelectedCamera}
+                  offlineNotice={
+                    selectedCamera.is_online === false
+                      ? 'Camera is currently in Non-Stream state. Hardware updates are paused until the camera reconnects.'
+                      : ''
+                  }
+                />
+              )}
+            </div>
+          )}
+
+          {section === 'configuration' && (
+            <div className="cc-card">
+              <div className="up-workspace-toolbar">
+                <div className="up-camera-selector">
+                  <label htmlFor="user-param-camera-select">Selected Camera</label>
+                  <select
+                    id="user-param-camera-select"
+                    className="cc-input cc-select"
+                    value={selectedCamera?.camera_id ?? ''}
+                    onChange={(e) => {
+                      const chosen = availableCameras.find((c) => Number(c.camera_id) === Number(e.target.value))
+                      if (chosen) selectCameraInline(chosen, { openDedicated: false })
+                    }}
+                  >
+                    {availableCameras.length === 0 && <option value="">No cameras assigned</option>}
+                    {availableCameras.map((c) => (
+                      <option key={c.camera_id} value={c.camera_id}>
+                        {c.camera_name} (ID {c.camera_id} · {formatSourceType(c.source_type)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="cc-row-actions">
+                  {selectedCamera && (
+                    <button
+                      type="button"
+                      className={`up-btn ${streamingCameraIds.has(Number(selectedCamera.camera_id)) ? 'active' : ''}`}
+                      onClick={() => toggleCameraStream(selectedCamera.camera_id)}
+                    >
+                      {streamingCameraIds.has(Number(selectedCamera.camera_id))
+                        ? <Square size={12} aria-hidden="true" />
+                        : <Play size={12} aria-hidden="true" />}
+                      <span>{streamingCameraIds.has(Number(selectedCamera.camera_id)) ? 'Stop Stream' : 'Stream'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="refresh-button"
+                    onClick={refreshSelectedCamera}
+                    disabled={parameterLoading || !selectedCamera}
+                  >
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    className="up-btn"
+                    onClick={() => handleSelectSection('cameras')}
+                  >
+                    Back to My Cameras
+                  </button>
+                </div>
+              </div>
+
+              {!selectedCamera ? (
+                <p className="empty-message">No cameras have been assigned to your account.</p>
+              ) : (
+                <div className="up-workspace-split">
+                  <div>
+                    <div className="up-camera-preview" style={{ borderRadius: 'var(--radius-lg)', border: '1px solid var(--border-subtle)' }}>
+                      {streamingCameraIds.has(Number(selectedCamera.camera_id)) ? (
+                        <AuthenticatedStreamView
+                          cameraId={selectedCamera.camera_id}
+                          cameraName={selectedCamera.camera_name}
+                          isActive
+                          isOnline={isCameraTrulyOnline(selectedCamera, liveStatusByCamera[Number(selectedCamera.camera_id)])}
+                          token={session?.access_token || ''}
+                          onStatusUpdate={(st) => {
+                            const cid = Number(selectedCamera.camera_id)
+                            setLiveStatusByCamera((prev) => ({ ...prev, [cid]: st }))
+                          }}
+                        />
+                      ) : (
+                        <div className="up-preview-standby">
+                          <Video size={28} aria-hidden="true" />
+                          <span>Click Stream above to monitor live changes while adjusting controls.</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="ui-camera-meta-bar" style={{ marginTop: 10 }}>
+                      <div className="ui-camera-meta-item">
+                        <span>Status</span>
+                        <strong>{isCameraTrulyOnline(selectedCamera, liveStatusByCamera[Number(selectedCamera.camera_id)]) ? 'Online' : 'Offline'}</strong>
+                      </div>
+                      <div className="ui-camera-meta-item">
+                        <span>Stream</span>
+                        <strong>
+                          {streamingCameraIds.has(Number(selectedCamera.camera_id)) &&
+                          isCameraTrulyOnline(selectedCamera, liveStatusByCamera[Number(selectedCamera.camera_id)])
+                            ? 'Stream'
+                            : 'Non-Stream'}
+                        </strong>
+                      </div>
+                      <div className="ui-camera-meta-item">
+                        <span>Capture FPS</span>
+                        <strong className="mono">
+                          {liveStatusByCamera[Number(selectedCamera.camera_id)]?.capture_fps ?? selectedCamera.stream_health?.capture_fps ?? '-'}
+                        </strong>
+                      </div>
+                      <div className="ui-camera-meta-item">
+                        <span>Resolution</span>
+                        <strong className="mono">
+                          {liveStatusByCamera[Number(selectedCamera.camera_id)]?.resolution ?? selectedCamera.stream_health?.resolution ?? '-'}
+                        </strong>
+                      </div>
+                      <div className="ui-camera-meta-item">
+                        <span>Last Heartbeat</span>
+                        <strong>{formatHeartbeat(liveStatusByCamera[Number(selectedCamera.camera_id)]?.last_heartbeat_at || selectedCamera.last_heartbeat_at)}</strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  <CameraParameterControls
+                    standalone
+                    camera={selectedCamera}
+                    parameters={parameters}
+                    historyRows={historyRows}
+                    loading={parameterLoading}
+                    paramStates={paramStates}
+                    onSliderChange={handleSliderChange}
+                    onToggleChange={handleToggleChange}
+                    onResolutionChange={handleResolutionChange}
+                    onRetry={commitParameter}
+                    offlineNotice={
+                      selectedCamera.is_online === false
+                        ? 'Camera is currently in Non-Stream state. Hardware updates are paused until the camera reconnects.'
+                        : ''
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {section === 'settings' && (
+            <SettingsSection session={session} roleLabel="Standard User" />
+          )}
+        </>
+      )}
     </AppShell>
   )
 }
