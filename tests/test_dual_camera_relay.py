@@ -249,10 +249,10 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
         json={"value": 10},
     ).status_code == 403
 
-    # User 3 CANNOT set c1 gain=50 (Integrated Webcam native max is 8!)
+    # Super Admin CANNOT set c1 gain=50 (Integrated Webcam native max is 8!)
     r_oor = client.put(
         f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters/{params['gain'].id}",
-        headers=_hdr(u1),
+        headers=_hdr(sa),
         json={"value": 50},
     )
     assert r_oor.status_code == 422
