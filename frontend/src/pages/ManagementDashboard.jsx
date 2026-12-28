@@ -270,6 +270,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   const configVersionRef = useRef(0)
   const libraryVersionRef = useRef(0)
   const dirtyConfigIdsRef = useRef(new Set())
+  const cameraVersionRef = useRef(0)
+  const deletedCameraIdsRef = useRef(new Set())
 
   const selectedUserRef = useRef(selectedUser)
   const parameterCameraIdRef = useRef(parameterCameraId)
@@ -353,6 +355,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     const startParamAllocVersion = paramAllocVersionRef.current
     const startConfigVersion = configVersionRef.current
     const startLibraryVersion = libraryVersionRef.current
+    const startCameraVersion = cameraVersionRef.current
     if (!silent) {
       setLoading(true)
       setError('')
@@ -423,7 +426,10 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       const nextPermissions = listFrom(permissionResult, 'permissions', ['camera_permissions'])
 
       setUsers(nextUsers)
-      setCameras(nextCameras)
+      if (cameraVersionRef.current === startCameraVersion) {
+        const filteredCams = nextCameras.filter((cam) => !deletedCameraIdsRef.current.has(Number(cam.id)))
+        setCameras(filteredCams)
+      }
       if (libraryVersionRef.current === startLibraryVersion) {
         setCatalog(nextCatalog.filter((item) => item.is_active !== false))
         setDefinitions(nextDefinitions)
@@ -564,6 +570,53 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     }
   }, [superAdmin])
 
+  const handleCameraCreated = useCallback((camera) => {
+    if (!camera || !camera.id) return
+    const cid = Number(camera.id)
+    deletedCameraIdsRef.current.delete(cid)
+    cameraVersionRef.current += 1
+    setCameras((prev) => {
+      const exists = prev.some((c) => Number(c.id) === cid)
+      if (exists) {
+        return prev.map((c) => (Number(c.id) === cid ? { ...c, ...camera } : c))
+      }
+      return [...prev, camera].sort((a, b) => Number(a.id) - Number(b.id))
+    })
+  }, [])
+
+  const handleCameraUpdated = useCallback((camera) => {
+    if (!camera || !camera.id) return
+    const cid = Number(camera.id)
+    if (deletedCameraIdsRef.current.has(cid)) return
+    cameraVersionRef.current += 1
+    setCameras((prev) => prev.map((c) => (Number(c.id) === cid ? { ...c, ...camera } : c)))
+  }, [])
+
+  const handleCameraDeleted = useCallback((cameraId) => {
+    const cid = Number(cameraId)
+    deletedCameraIdsRef.current.add(cid)
+    cameraVersionRef.current += 1
+    setCameras((prev) => prev.filter((c) => Number(c.id) !== cid))
+    setSelectedCameraIds((prev) => prev.filter((id) => Number(id) !== cid))
+    if (String(parameterCameraIdRef.current) === String(cid)) {
+      setParameterCameraId('')
+      setAssignedParameterIds([])
+    }
+    if (String(configurationCameraIdRef.current) === String(cid)) {
+      setConfigurationCameraId('')
+      setConfigurationParameters([])
+      dirtyConfigIdsRef.current.clear()
+    }
+    if (String(permissionFormRef.current?.camera_id) === String(cid)) {
+      setPermissionForm((prev) => ({ user_id: prev.user_id, camera_id: '' }))
+      setPermissionCameraParameters([])
+      setSelectedPermissionParameterIds([])
+      setPermissionAccessLevels({})
+      permDirtyRef.current = false
+    }
+    setEditingCameraId((prev) => (Number(prev) === cid ? null : prev))
+  }, [])
+
   const handleSilentRefresh = useCallback(() => {
     void loadDashboard({ silent: true })
   }, [loadDashboard])
@@ -595,18 +648,29 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     const token = session?.access_token || sessionStorage.getItem('access_token')
     const unsubStatus = wsService.onStatusChange(setWsStatus)
     const unsubEvents = wsService.subscribe((envelope) => {
-      if (envelope.event === 'camera.status' && envelope.data?.camera_id) {
-        setCameras((prev) =>
-          prev.map((cam) =>
-            Number(cam.id) === Number(envelope.data.camera_id)
-              ? {
-                  ...cam,
-                  is_online: envelope.data.is_online ?? cam.is_online,
-                  is_active: envelope.data.is_active ?? cam.is_active,
-                }
-              : cam
+      if (envelope.event === 'camera.created' && envelope.data?.camera) {
+        handleCameraCreated(envelope.data.camera)
+      } else if (envelope.event === 'camera.updated' && envelope.data?.camera) {
+        handleCameraUpdated(envelope.data.camera)
+      } else if (envelope.event === 'camera.deleted' && envelope.data?.camera_id) {
+        handleCameraDeleted(envelope.data.camera_id)
+      } else if (envelope.event === 'camera.status' && envelope.data?.camera_id) {
+        const cid = Number(envelope.data.camera_id)
+        if (!deletedCameraIdsRef.current.has(cid)) {
+          setCameras((prev) =>
+            prev.map((cam) =>
+              Number(cam.id) === cid
+                ? {
+                    ...cam,
+                    is_online: envelope.data.is_online ?? cam.is_online,
+                    is_active: envelope.data.is_active ?? cam.is_active,
+                    lifecycle_status: envelope.data.lifecycle_status ?? cam.lifecycle_status,
+                    last_error: envelope.data.last_error !== undefined ? envelope.data.last_error : cam.last_error,
+                  }
+                : cam
+            )
           )
-        )
+        }
       } else if (envelope.event === 'worker.status' && envelope.data) {
         setQueueStatus((prev) =>
           prev
@@ -644,7 +708,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       document.removeEventListener('visibilitychange', triggerSilentSync)
       window.removeEventListener('popstate', onPopState)
     }
-  }, [loadDashboard, session?.access_token])
+  }, [loadDashboard, handleCameraCreated, handleCameraUpdated, handleCameraDeleted, session?.access_token])
 
   useEffect(() => {
     if (!superAdmin && (section === 'access-policies' || section === 'cameras' || section === 'users')) {
@@ -1880,13 +1944,18 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
               {superAdmin && section === 'cameras' && (
                 <>
-                  <DynamicAddCameraPanel onCameraCreated={() => loadDashboard({ silent: true })} />
+                  <DynamicAddCameraPanel
+                    onCameraCreated={(cam) => {
+                      if (cam) handleCameraCreated(cam)
+                      void loadDashboard({ silent: true })
+                    }}
+                  />
 
                   <div className="cc-card">
                     <div className="cc-card-heading">
                       <div>
                         <h2>Registered Cameras</h2>
-                        <p>{cameras.length} total · {cameras.filter((c) => c.is_active !== false && c.is_online !== false).length} Online · {cameras.filter((c) => ['DRAFT', 'CONNECTING', 'ONLINE_PENDING_VERIFICATION'].includes(String(c.lifecycle_status || '').toUpperCase())).length} Pending Verification</p>
+                        <p>{cameras.length} total · {cameras.filter((c) => c.is_active !== false && c.is_online === true && Boolean(c.last_heartbeat_at)).length} Online · {cameras.filter((c) => ['DRAFT', 'CONNECTING', 'ONLINE_PENDING_VERIFICATION'].includes(String(c.lifecycle_status || '').toUpperCase())).length} Pending Verification</p>
                       </div>
                       <button type="button" className="refresh-button" onClick={() => loadDashboard({ silent: true })}>
                         Refresh
@@ -1904,6 +1973,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                       onToggleStream={toggleCameraStream}
                       onConfirmDeactivate={(cam) => setConfirmDeactivateTarget({ type: 'camera', item: cam })}
                       onNavigateSection={handleNavigate}
+                      onCameraDeleted={(cid) => handleCameraDeleted(cid)}
+                      onCameraUpdated={(cam) => handleCameraUpdated(cam)}
                       onRefresh={() => loadDashboard({ silent: true })}
                       setSuccess={(msg) => { clearNotice(); setSuccess(msg) }}
                       setError={(msg) => { clearNotice(); setError(msg) }}

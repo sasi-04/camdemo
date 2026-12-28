@@ -140,27 +140,39 @@ export function DynamicAddCameraPanel({ onCameraCreated }) {
     void scanAgentDevices({ refresh: false, silent: true })
   }, [scanAgentDevices])
 
+  const [registeringIds, setRegisteringIds] = useState({})
+
   async function handleRegisterDiscovered(dev) {
-    const name = String(agentNames[dev.device_identifier] || dev.friendly_name || '').trim()
+    const devId = dev.device_identifier
+    if (registeringIds[devId]) return
+    const name = String(agentNames[devId] || dev.friendly_name || '').trim()
     if (name.length < 2) {
       setErr('Enter a camera name (at least 2 characters) before registering.')
       return
     }
+    setRegisteringIds((p) => ({ ...p, [devId]: true }))
     setBusy(true)
     setNotice({ type: '', text: '' })
     try {
-      await registerDiscoveredCamera({
+      const res = await registerDiscoveredCamera({
         camera_name: name,
-        device_identifier: dev.device_identifier,
+        device_identifier: devId,
         source_type: dev.source_type === 'integrated' ? 'integrated' : 'usb',
         device_type: dev.device_type || (dev.source_type === 'integrated' ? 'integrated_usb' : 'external_usb'),
       })
-      setOk(`Registered "${name}" as pending verification (hidden from normal users until verified & activated).`)
+      if (res.already_registered) {
+        setOk(`Already registered as "${res.camera?.camera_name}" (Camera ID ${res.camera?.id}) — re-bound to live agent.`)
+      } else {
+        setOk(`Registered "${name}" (Camera ID ${res.camera?.id}) pending verification. Use Verify Preview to confirm real video.`)
+      }
+      if (typeof onCameraCreated === 'function' && res.camera) {
+        await onCameraCreated(res.camera)
+      }
       await scanAgentDevices({ refresh: false, silent: true })
-      if (typeof onCameraCreated === 'function') await onCameraCreated()
     } catch (err) {
       setErr(err?.message || 'Failed to register discovered camera.')
     } finally {
+      setRegisteringIds((p) => ({ ...p, [devId]: false }))
       setBusy(false)
     }
   }
@@ -227,7 +239,7 @@ export function DynamicAddCameraPanel({ onCameraCreated }) {
     setBusy(true)
     setNotice({ type: '', text: '' })
     try {
-      await createCamera({
+      const res = await createCamera({
         camera_name: rtspForm.camera_name.trim(),
         source_type: rtspForm.source_type,
         connection_method: rtspForm.source_type === 'ip_onvif' ? 'onvif' : 'rtsp',
@@ -254,7 +266,7 @@ export function DynamicAddCameraPanel({ onCameraCreated }) {
         password: '',
       })
       setRtspTestResult(null)
-      if (typeof onCameraCreated === 'function') await onCameraCreated()
+      if (typeof onCameraCreated === 'function') await onCameraCreated(res.camera)
     } catch (err) {
       setErr(err?.message || 'Unable to register IP camera.')
     } finally {
@@ -386,8 +398,13 @@ export function DynamicAddCameraPanel({ onCameraCreated }) {
                           onChange={(e) => setAgentNames((p) => ({ ...p, [dev.device_identifier]: e.target.value }))}
                           placeholder="Display camera name"
                         />
-                        <Button variant="primary" size="sm" disabled={busy} onClick={() => handleRegisterDiscovered(dev)}>
-                          Register
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={busy || Boolean(registeringIds[dev.device_identifier])}
+                          onClick={() => handleRegisterDiscovered(dev)}
+                        >
+                          {registeringIds[dev.device_identifier] ? 'Registering...' : 'Register'}
                         </Button>
                       </div>
                     )}

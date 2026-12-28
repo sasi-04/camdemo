@@ -656,7 +656,8 @@ async def run_agent() -> None:
                                 try:
                                     prev_ids = set(workers.keys())
                                     discover_workers()
-                                    if set(workers.keys()) != prev_ids:
+                                    has_unmapped = any(w.camera_id is None for w in workers.values())
+                                    if set(workers.keys()) != prev_ids or has_unmapped:
                                         await ws.send(json.dumps({
                                             "type": "register_devices",
                                             "agent_version": AGENT_VERSION,
@@ -677,16 +678,45 @@ async def run_agent() -> None:
                                 continue
                             msg = json.loads(raw)
                             mtype = msg.get("type")
-                            if mtype == "register_ack":
+                            if mtype == "device_mapped":
+                                dev_id = str(msg.get("device_identifier") or "").strip().lower()
+                                cid = msg.get("camera_id")
+                                if dev_id in workers and cid is not None:
+                                    cid_int = int(cid)
+                                    for old_cid, old_w in list(cam_id_to_worker.items()):
+                                        if old_w is workers[dev_id] and old_cid != cid_int:
+                                            cam_id_to_worker.pop(old_cid, None)
+                                    workers[dev_id].camera_id = cid_int
+                                    cam_id_to_worker[cid_int] = workers[dev_id]
+                                    logger.info("Live-mapped device %s -> camera_id=%s", dev_id, cid_int)
+                                    await ws.send(json.dumps(workers[dev_id].heartbeat_payload()))
+                            elif mtype == "device_unmapped":
+                                cid_int = int(msg.get("camera_id"))
+                                w = cam_id_to_worker.pop(cid_int, None)
+                                if w is not None:
+                                    w.set_streaming(False)
+                                    if w.camera_id == cid_int:
+                                        w.camera_id = None
+                                    logger.info("Unmapped deleted camera_id=%s from device %s", cid_int, w.device_identifier)
+                                rw = rtsp_workers.pop(cid_int, None)
+                                if rw is not None:
+                                    rw.stop()
+                            elif mtype == "register_ack":
                                 for item in msg.get("devices") or []:
                                     dev_id = str(item.get("device_identifier") or "").lower()
                                     cid = item.get("camera_id")
                                     if dev_id in workers and cid is not None:
-                                        workers[dev_id].camera_id = int(cid)
-                                        cam_id_to_worker[int(cid)] = workers[dev_id]
-                                        logger.info("Mapped device %s -> camera_id=%s", dev_id, cid)
+                                        cid_int = int(cid)
+                                        if workers[dev_id].camera_id != cid_int:
+                                            logger.info("Mapped device %s -> camera_id=%s", dev_id, cid_int)
+                                        workers[dev_id].camera_id = cid_int
+                                        cam_id_to_worker[cid_int] = workers[dev_id]
                                         await ws.send(json.dumps(workers[dev_id].heartbeat_payload()))
                                     elif dev_id in workers:
+                                        if workers[dev_id].camera_id is not None:
+                                            cam_id_to_worker.pop(workers[dev_id].camera_id, None)
+                                            workers[dev_id].set_streaming(False)
+                                            workers[dev_id].camera_id = None
                                         logger.warning("Device %s is not registered in backend DB yet", dev_id)
                             elif mtype == "stream_control":
                                 cid = int(msg.get("camera_id"))

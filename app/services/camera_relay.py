@@ -203,6 +203,41 @@ class CameraRelayHub:
             state = self._get_or_create_state(int(camera_id))
             state.device_identifier = key
 
+    async def bind_device_to_camera(self, device_identifier: str, camera_id: int) -> bool:
+        """Bind a physical device ID to a newly registered camera and notify live agent immediately."""
+        key = (device_identifier or "").strip().lower()
+        if not key:
+            return False
+        async with self._lock:
+            self._device_to_camera_id[key] = int(camera_id)
+            state = self._get_or_create_state(int(camera_id))
+            state.device_identifier = key
+            agent_ws = self._agent_ws
+        if agent_ws is None:
+            return False
+        return await self._send_agent_json(agent_ws, {
+            "type": "device_mapped",
+            "device_identifier": key,
+            "camera_id": int(camera_id),
+        })
+
+    async def unbind_camera(self, camera_id: int) -> None:
+        """Remove a deleted camera from all in-memory maps/caches and tell live agent immediately."""
+        cid = int(camera_id)
+        async with self._lock:
+            for dev_id, mapped in list(self._device_to_camera_id.items()):
+                if int(mapped) == cid:
+                    self._device_to_camera_id.pop(dev_id, None)
+            self._cameras.pop(cid, None)
+            self._rtsp_configs.pop(cid, None)
+            self._viewers.pop(cid, None)
+            agent_ws = self._agent_ws
+        if agent_ws is not None:
+            await self._send_agent_json(agent_ws, {
+                "type": "device_unmapped",
+                "camera_id": cid,
+            })
+
     async def update_camera_telemetry(
         self,
         camera_id: int,

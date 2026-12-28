@@ -294,10 +294,10 @@ async def camera_agent_websocket(websocket: WebSocket):
                         if isinstance(caps, dict) and caps:
                             _persist_camera_relay_state(
                                 resolved_id,
-                                is_online=bool(dev.get("camera_connected", False)),
-                                error=dev.get("error"),
+                                is_online=False,
+                                error=None,
                                 capabilities=caps,
-                                heartbeat=True,
+                                heartbeat=False,
                             )
                         mapping.append({"device_identifier": dev_id, "camera_id": resolved_id, "matched": True})
                     else:

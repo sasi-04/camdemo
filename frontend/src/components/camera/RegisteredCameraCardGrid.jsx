@@ -6,10 +6,10 @@ import {
   generateCameraStreamUrl,
   getCameraActiveViewers,
   updateCameraLifecycle,
-  verifyCameraFeed,
 } from '../../services/apiService'
 import { Badge, Button, StatusIndicator } from '../ui'
 import { AuthenticatedStreamView } from './AuthenticatedStreamView'
+import { VerifyPreviewModal } from './VerifyPreviewModal'
 
 const SOURCE_LABELS = {
   integrated: 'Integrated',
@@ -61,6 +61,8 @@ export function RegisteredCameraCardGrid({
   onToggleStream,
   onConfirmDeactivate,
   onNavigateSection,
+  onCameraDeleted,
+  onCameraUpdated,
   onRefresh,
   setSuccess,
   setError,
@@ -68,6 +70,7 @@ export function RegisteredCameraCardGrid({
   const [activeStreams, setActiveStreams] = useState({}) // { [camId]: { ws_url, mode, expires_at, cloudflare_blockers } }
   const [cardBusy, setCardBusy] = useState({})
   const [liveStats, setLiveStats] = useState({})
+  const [verifyTarget, setVerifyTarget] = useState(null)
 
   async function handleStartCardStream(camera) {
     setCardBusy((p) => ({ ...p, [camera.id]: true }))
@@ -140,12 +143,14 @@ export function RegisteredCameraCardGrid({
     >
       {cameras.map((camera) => {
         const isActive = camera.is_active !== false
-        const isOnline = camera.is_online !== false && isActive
+        const stats = liveStats[camera.id] || camera.stream_health || {}
+        const lastHb = stats.last_heartbeat_at || camera.last_heartbeat_at
+        // Never show Online when Heartbeat is Never!
+        const isOnline = Boolean(isActive && lastHb && (stats.is_online ?? camera.is_online))
         const lifecycle = String(camera.lifecycle_status || 'ACTIVE').toUpperCase()
         const canVerify = ['DRAFT', 'CONNECTING', 'ONLINE_PENDING_VERIFICATION'].includes(lifecycle)
         const sessionInfo = activeStreams[camera.id]
         const previewing = Boolean(sessionInfo)
-        const stats = liveStats[camera.id] || camera.stream_health || {}
         const busy = working || Boolean(cardBusy[camera.id])
         const typeLabel = SOURCE_LABELS[camera.source_type] || camera.source_type || 'USB'
 
@@ -231,7 +236,7 @@ export function RegisteredCameraCardGrid({
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: 11 }}>Heartbeat</span>
-                  <strong className="mono">{formatHeartbeat(camera.last_heartbeat_at)}</strong>
+                  <strong className="mono">{formatHeartbeat(lastHb)}</strong>
                 </div>
               </div>
 
@@ -279,9 +284,9 @@ export function RegisteredCameraCardGrid({
                         type="button"
                         className="cc-secondary-button"
                         disabled={busy}
-                        onClick={() => runAction(camera, () => verifyCameraFeed(camera.id, true), `Verified & activated "${camera.camera_name}".`)}
+                        onClick={() => setVerifyTarget(camera)}
                       >
-                        Verify &amp; Activate
+                        Verify Preview
                       </button>
                     )}
                     <button
@@ -352,7 +357,20 @@ export function RegisteredCameraCardGrid({
                       disabled={busy}
                       onClick={() => {
                         if (!window.confirm(`Permanently delete camera "${camera.camera_name}" (ID ${camera.id})?`)) return
-                        void runAction(camera, () => deleteCamera(camera.id), `Deleted "${camera.camera_name}" and cleaned up tokens/routes.`)
+                        setActiveStreams((p) => {
+                          const next = { ...p }
+                          delete next[camera.id]
+                          return next
+                        })
+                        void runAction(
+                          camera,
+                          async () => {
+                            const res = await deleteCamera(camera.id)
+                            if (typeof onCameraDeleted === 'function') onCameraDeleted(camera.id)
+                            return res
+                          },
+                          `Deleted "${camera.camera_name}" and cleaned up tokens/routes.`,
+                        )
                       }}
                     >
                       Delete
@@ -393,6 +411,16 @@ export function RegisteredCameraCardGrid({
           </article>
         )
       })}
+      <VerifyPreviewModal
+        camera={verifyTarget}
+        open={Boolean(verifyTarget)}
+        onClose={() => setVerifyTarget(null)}
+        onVerified={(updated) => {
+          if (typeof onCameraUpdated === 'function' && updated) onCameraUpdated(updated)
+          setSuccess(`Verified & activated "${updated?.camera_name || 'camera'}" after live preview confirmation.`)
+          if (onRefresh) void onRefresh()
+        }}
+      />
     </div>
   )
 }

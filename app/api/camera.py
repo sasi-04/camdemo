@@ -56,7 +56,7 @@ def get_my_cameras(
         seen_camera_ids.add(camera.id)
         transport_mode = getattr(camera, "transport_mode", "relay") or "relay"
         stream_health = camera_health_service.get_camera_stream_health(camera, db=None)
-        if transport_mode == "relay" and stream_health.get("last_heartbeat_at") is not None:
+        if transport_mode == "relay":
             is_online = bool(stream_health.get("is_online"))
         else:
             is_online = getattr(camera, "is_online", False) is not False

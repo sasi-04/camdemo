@@ -132,6 +132,11 @@ def get_all_cameras(
     for camera in cameras:
         transport_mode = getattr(camera, "transport_mode", "relay") or "relay"
         stream_health = camera_health_service.get_camera_stream_health(camera, db=db)
+        # Never report a relay camera as Online when no heartbeat has ever been received or heartbeat is stale.
+        if transport_mode == "relay":
+            effective_online = bool(stream_health.get("is_online"))
+        else:
+            effective_online = bool(getattr(camera, "is_online", False))
         camera_rows.append(
             {
                 "id": camera.id,
@@ -154,10 +159,10 @@ def get_all_cameras(
                 "transport_mode": transport_mode,
                 "hardware_capabilities": getattr(camera, "hardware_capabilities", None) or {},
                 "is_active": camera.is_active,
-                "is_online": getattr(camera, "is_online", False),
-                "last_heartbeat_at": getattr(camera, "last_heartbeat_at", None),
+                "is_online": effective_online,
+                "last_heartbeat_at": stream_health.get("last_heartbeat_at") or getattr(camera, "last_heartbeat_at", None),
                 "last_message_at": getattr(camera, "last_message_at", None),
-                "last_error": getattr(camera, "last_error", None),
+                "last_error": stream_health.get("error") or getattr(camera, "last_error", None),
                 "stream_health": stream_health,
             }
         )

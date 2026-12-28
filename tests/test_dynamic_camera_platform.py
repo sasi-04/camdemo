@@ -116,6 +116,30 @@ def test_camera_lifecycle_visibility_and_token_revocation(client, db_session):
     assert reg.status_code == 201, reg.text
     cam_id = reg.json()["camera"]["id"]
     assert reg.json()["camera"]["lifecycle_status"] == "ONLINE_PENDING_VERIFICATION"
+    # Honest initial health: never report Online while Heartbeat is Never
+    assert reg.json()["camera"]["is_online"] is False
+    assert reg.json()["already_registered"] is False
+
+    # Idempotent re-registration: returns existing camera (HTTP 200, zero duplicates)
+    dup = client.post(
+        "/api/v1/super-admin/cameras/register-discovered",
+        headers=_hdr(sa),
+        json={
+            "camera_name": "Duplicate Click Attempt",
+            "device_identifier": r"usb\vid_9999&pid_0001&mi_00\dynamic_test_1",
+            "source_type": "usb",
+        },
+    )
+    assert dup.status_code == 200, dup.text
+    assert dup.json()["already_registered"] is True
+    assert dup.json()["camera"]["id"] == cam_id
+    assert db_session.query(Camera).filter(Camera.device_identifier == r"usb\vid_9999&pid_0001&mi_00\dynamic_test_1").count() == 1
+
+    # Admin cameras list also reports is_online=False while no heartbeat received
+    adm_cams = client.get("/api/v1/admin/cameras", headers=_hdr(sa)).json()["cameras"]
+    target_cam = next(c for c in adm_cams if c["id"] == cam_id)
+    assert target_cam["is_online"] is False
+    assert target_cam["last_heartbeat_at"] is None
 
     # Even if assigned prematurely, Normal User MUST NOT see/access unverified camera
     assert client.post("/api/v1/admin/users/3/cameras", headers=_hdr(sa), json={"camera_ids": [cam_id]}).status_code == 200

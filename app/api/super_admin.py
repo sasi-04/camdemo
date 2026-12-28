@@ -1,7 +1,7 @@
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pwdlib import PasswordHash
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -394,6 +394,13 @@ def create_camera(
             detail="Unable to create camera"
         )
 
+    # Also persist honest `camera.created` / `camera.updated` events when cameras are added/changed via standard endpoints
+    # Wait: keep `create_camera` sync-compatible by returning serialized camera + checking `register_devices` on agent
+    event_bus.publish_event(
+        "camera.created",
+        {"camera": _serialize_camera(new_camera)},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": f"Camera '{new_camera.camera_name}' created successfully",
         "camera": _serialize_camera(new_camera),
@@ -401,17 +408,33 @@ def create_camera(
 
 
 @router.post("/cameras/register-discovered", status_code=status.HTTP_201_CREATED)
-def register_discovered_camera(
+async def register_discovered_camera(
     data: RegisterDiscoveredCameraRequest,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_super_admin),
 ):
-    """Register any camera discovered by the Windows/site agent (integrated, USB, or ONVIF)."""
+    """
+    Idempotently register any camera discovered by the Windows/site agent.
+    - If `device_identifier` already exists, returns the existing record (HTTP 200,
+      `already_registered=True`) and re-binds it to the live agent instead of creating a duplicate.
+    - Starts with `is_online=False` and `last_heartbeat_at=None` until the first real
+      heartbeat arrives from the mapped agent device (never fakes Online status).
+    - Immediately pushes `device_mapped` to the live agent so preview/stream works right away.
+    """
+    existing_by_dev = db.query(Camera).filter(Camera.device_identifier == data.device_identifier).first()
+    if existing_by_dev is not None:
+        await camera_relay_hub.bind_device_to_camera(data.device_identifier, existing_by_dev.id)
+        response.status_code = status.HTTP_200_OK
+        return {
+            "message": f"Device is already registered as '{existing_by_dev.camera_name}' (Camera ID {existing_by_dev.id}).",
+            "already_registered": True,
+            "camera": _serialize_camera(existing_by_dev),
+        }
+
     clean_name = data.camera_name.strip()
     if db.query(Camera).filter(func.lower(Camera.camera_name) == clean_name.lower()).first():
-        raise HTTPException(status_code=409, detail="Camera name already exists")
-    if db.query(Camera).filter(Camera.device_identifier == data.device_identifier).first():
-        raise HTTPException(status_code=409, detail="This physical/network camera is already registered")
+        raise HTTPException(status_code=409, detail="Camera name already exists for a different device")
 
     discovered = {d["device_identifier"]: d for d in camera_relay_hub.get_discovered_devices()}.get(data.device_identifier)
     enc_creds = None
@@ -434,7 +457,10 @@ def register_discovered_camera(
         encrypted_credentials=enc_creds,
         hardware_capabilities=(discovered.get("capabilities") if discovered else {}) or {},
         is_active=True,
-        is_online=bool(discovered and discovered.get("camera_connected")),
+        # Honest initial health: becomes Online strictly once the mapped agent sends a real heartbeat.
+        is_online=False,
+        last_heartbeat_at=None,
+        last_error="Awaiting first heartbeat from camera agent",
     )
     db.add(cam)
     db.flush()
@@ -447,7 +473,22 @@ def register_discovered_camera(
     )
     db.commit()
     db.refresh(cam)
-    return {"message": f"Camera '{cam.camera_name}' registered pending verification", "camera": _serialize_camera(cam)}
+
+    # Immediately notify live agent so heartbeat, Verify Preview, and Stream work without waiting/refreshing!
+    bound = await camera_relay_hub.bind_device_to_camera(data.device_identifier, cam.id)
+    serialized = _serialize_camera(cam)
+    serialized["agent_bound"] = bound
+    event_bus.publish_event(
+        "camera.created",
+        {"camera": serialized},
+        roles=["super_admin", "admin"],
+    )
+    return {
+        "message": f"Camera '{cam.camera_name}' registered pending verification",
+        "already_registered": False,
+        "agent_bound": bound,
+        "camera": serialized,
+    }
 
 
 @router.post("/cameras/test-rtsp")
@@ -634,7 +675,13 @@ def verify_camera_feed(
     )
     db.commit()
     db.refresh(camera)
-    return {"message": f"Camera '{camera.camera_name}' verified", "camera": _serialize_camera(camera)}
+    serialized = _serialize_camera(camera)
+    event_bus.publish_event(
+        "camera.updated",
+        {"camera_id": camera.id, "camera": serialized},
+        roles=["super_admin", "admin"],
+    )
+    return {"message": f"Camera '{camera.camera_name}' verified", "camera": serialized}
 
 
 @router.delete("/cameras/{camera_id}")
@@ -656,6 +703,7 @@ async def delete_camera(
     for v in camera_relay_hub.get_camera_viewers(camera_id):
         await camera_relay_hub.disconnect_user_camera_viewers(int(v["user_id"]), camera_id)
     await camera_relay_hub.set_manual_stream_control(camera_id, "stop")
+    await camera_relay_hub.unbind_camera(camera_id)
 
     cf_cleanup = cleanup_cloudflare_camera_route(
         camera_id=camera_id,
@@ -680,6 +728,11 @@ async def delete_camera(
     db.query(CameraAssignment).filter(CameraAssignment.camera_id == camera_id).delete(synchronize_session=False)
     db.delete(camera)
     db.commit()
+    event_bus.publish_event(
+        "camera.deleted",
+        {"camera_id": camera_id, "camera_name": cam_name},
+        roles=["super_admin", "admin", "user"],
+    )
     return {"message": f"Camera '{cam_name}' deleted", "deleted_camera_id": camera_id, "cloudflare_cleanup": cf_cleanup}
 
 

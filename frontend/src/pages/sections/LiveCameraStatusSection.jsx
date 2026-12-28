@@ -49,6 +49,8 @@ function isCameraStreaming(camera) {
   if (camera.is_active === false || camera.is_online === false) return false
   const shStatus = String(camera.stream_health?.health_status || '').toUpperCase()
   if (shStatus === 'OFFLINE' || shStatus === 'CRITICAL') return false
+  const isRelay = camera.transport_mode === 'relay' || (!String(camera.stream_url || '').trim() && Boolean(camera.device_identifier))
+  if (isRelay && !camera.last_heartbeat_at && !camera.stream_health?.last_heartbeat_at) return false
   return true
 }
 
