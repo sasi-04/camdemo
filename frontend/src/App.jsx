@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ThemeProvider } from './context/ThemeContext'
 import { PreferencesProvider } from './context/PreferencesContext'
+import { AUTH_API_BASE_URL } from './config/apiConfig'
 import { wsService } from './services/wsService'
 import AuthPage from './pages/AuthPage'
 import AdminDashboard from './pages/AdminDashboard'
@@ -62,7 +63,7 @@ function App() {
     const token = sessionStorage.getItem('access_token')
     try {
       if (token) {
-        await fetch('/api/v1/auth/logout', {
+        await fetch(`${AUTH_API_BASE_URL}/logout`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
         })

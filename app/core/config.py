@@ -11,8 +11,10 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
-    # CORS configuration (comma-separated allowed origins)
+    # CORS configuration (comma-separated exact allowed origins; no wildcards)
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://192.168.0.31:5173"
+    # Optional separate WebSocket Origin allowlist; falls back to CORS_ORIGINS when empty
+    WS_ALLOWED_ORIGINS: str = ""
 
     # MQTT configuration (TLS over port 8883)
     MQTT_BROKER_HOST: str = "mqtt-broker"

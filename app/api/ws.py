@@ -1,15 +1,18 @@
 from datetime import datetime, timezone
 import json
+import logging
 import uuid
 
 import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.core.config import settings
+from app.core.origins import is_ws_origin_allowed
 from app.db.database import SessionLocal
 from app.models.user import User
 from app.services.ws_manager import ws_manager
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -50,6 +53,11 @@ def _authenticate_ws_user(token: str) -> tuple[User | None, int]:
 
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    if not is_ws_origin_allowed(origin):
+        logger.warning("Rejected WebSocket connection from disallowed origin: %r", origin)
+        await websocket.close(code=4403)
+        return
     token = _extract_ws_token(websocket)
     user, error_code = _authenticate_ws_user(token)
     if user is None:

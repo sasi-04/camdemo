@@ -1,260 +1,427 @@
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowRight,
+  Camera,
   CheckCircle2,
+  Clock,
   RefreshCw,
-  Server,
-  WifiOff,
+  ShieldCheck,
+  Video,
+  VideoOff,
+  XCircle,
 } from 'lucide-react'
-import { Badge, Button, DataTable, EmptyState } from '../../components/ui'
+import {
+  Badge,
+  Button,
+  DataTable,
+  MetricCard,
+  PageHeader,
+  SectionHeading,
+  StatusIndicator,
+} from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
-import { deriveSystemAlerts, getServiceHealthMatrix } from './monitoringUtils'
+import {
+  deriveOverallHealth,
+  deriveSystemAlerts,
+  getServiceHealthMatrix,
+} from './monitoringUtils'
+
+function isHttpStreamUrl(url) {
+  const s = String(url || '').trim().toLowerCase()
+  return s.startsWith('http://') || s.startsWith('https://')
+}
+
+function OverviewCameraPreview({ camera, formatTimestamp, onOpenCamera }) {
+  const [imgState, setImgState] = useState('loading') // loading | live | error
+  const streamUrl = String(camera?.stream_url || '').trim()
+  const sh = camera?.stream_health || {}
+  const isStreamEnabled = camera?.is_active !== false && camera?.is_online !== false && String(sh.health_status || '').toUpperCase() !== 'OFFLINE'
+  const canStream = isStreamEnabled && isHttpStreamUrl(streamUrl)
+
+  useEffect(() => {
+    setImgState(canStream ? 'loading' : 'error')
+  }, [canStream, streamUrl])
+
+  const effectiveStream = isStreamEnabled && imgState !== 'error'
+  const streamLabel = effectiveStream ? 'Stream' : 'Non-Stream'
+  const streamTone = effectiveStream ? 'success' : 'neutral'
+
+  return (
+    <div className="ui-service-panel" data-testid={`overview-camera-${camera.id}`}>
+      <div className="ui-service-panel-head">
+        <span className="ui-service-panel-title">
+          <Video size={15} aria-hidden="true" />
+          <span>{camera.camera_name}</span>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>
+            ID {camera.id}
+          </span>
+        </span>
+        <StatusIndicator tone={streamTone} label={streamLabel} />
+      </div>
+
+      <div className="ui-video-frame">
+        {canStream && (
+          <img
+            src={streamUrl}
+            alt={`Live video feed from ${camera.camera_name} (Camera ID ${camera.id})`}
+            style={{ display: imgState === 'live' ? 'block' : 'none' }}
+            onLoad={() => setImgState('live')}
+            onError={() => setImgState('error')}
+          />
+        )}
+        {canStream && imgState === 'loading' && (
+          <div className="ui-video-fallback">
+            <Video size={22} aria-hidden="true" />
+            <div className="ui-video-fallback-title">Connecting to camera stream...</div>
+            <div className="ui-video-fallback-sub">Waiting for live frame from {camera.camera_name}.</div>
+          </div>
+        )}
+        {(!canStream || imgState === 'error') && (
+          <div className="ui-video-fallback">
+            <VideoOff size={22} aria-hidden="true" style={{ color: 'var(--status-error)' }} />
+            <div className="ui-video-fallback-title">Non-Stream</div>
+            <div className="ui-video-fallback-sub">
+              {sh.error || 'No live video stream currently reachable.'}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="ui-camera-meta-bar">
+        <div className="ui-camera-meta-item">
+          <span>Stream Status</span>
+          <strong>{streamLabel}</strong>
+        </div>
+        <div className="ui-camera-meta-item">
+          <span>FPS</span>
+          <strong className="mono">
+            {sh.capture_fps != null ? `${sh.capture_fps} fps` : 'N/A'}
+          </strong>
+        </div>
+        <div className="ui-camera-meta-item">
+          <span>Last Heartbeat</span>
+          <strong>{formatTimestamp(camera.last_heartbeat_at || sh.last_frame_at || camera.last_message_at)}</strong>
+        </div>
+        <div className="ui-camera-meta-item">
+          <span>Camera ID</span>
+          <strong className="mono">{camera.id}</strong>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 2 }}>
+        <Button variant="primary" size="sm" onClick={onOpenCamera}>
+          <span>Open Camera</span>
+          <ArrowRight size={13} aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  )
+}
 
 export function OverviewSection({
-  session,
-  superAdmin,
-  normalUsers,
-  cameras,
-  activeCameras,
-  definitions,
-  activeDefinitionsCount,
-  adminEditableCount,
-  userViewGrantCount,
+  cameras = [],
+  activeCameras = [],
   queueStatus,
-  dlqMessages,
-  passengerValidations,
-  wsStatus,
+  systemMonitoring,
+  dlqMessages = [],
+  passengerValidations = [],
+  todayValidationSummary = null,
+  alertsPayload = null,
+  wsStatus = 'disconnected',
+  lastRefreshedAt = null,
   onRefresh,
   onNavigate,
 }) {
   const { formatTimestamp } = usePreferences()
-  const services = getServiceHealthMatrix({ queueStatus, hasLoadedData: true, wsStatus })
-  const alerts = deriveSystemAlerts({ queueStatus, cameras, dlqMessages, apiConnected: true })
+  const [now, setNow] = useState(() => new Date())
 
-  const onlineCameras = cameras.filter((c) => c.is_active !== false && c.is_online !== false).length
-  const offlineCameras = cameras.filter((c) => c.is_active !== false && c.is_online === false).length
-  const metrics = queueStatus?.metrics || {}
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 30000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  const services = useMemo(
+    () => getServiceHealthMatrix({ queueStatus, systemMonitoring, hasLoadedData: true, wsStatus }),
+    [queueStatus, systemMonitoring, wsStatus]
+  )
+  const overall = useMemo(
+    () => deriveOverallHealth({ systemMonitoring, services }),
+    [systemMonitoring, services]
+  )
+  const alerts = useMemo(() => {
+    if (Array.isArray(alertsPayload?.alerts) && alertsPayload.alerts.length > 0) {
+      return alertsPayload.alerts.filter((a) => !a.acknowledged)
+    }
+    return deriveSystemAlerts({
+      queueStatus,
+      cameras,
+      dlqMessages,
+      systemMonitoring,
+      apiConnected: true,
+    })
+  }, [alertsPayload, queueStatus, cameras, dlqMessages, systemMonitoring])
+
+  const streamingCameras = cameras.filter((c) => c.is_active !== false && c.is_online !== false).length
+  const nonStreamCameras = cameras.length - streamingCameras
+
+  // Real today's passenger validation counts (never fabricated)
+  const validationCounts = useMemo(() => {
+    if (todayValidationSummary && typeof todayValidationSummary.total === 'number') {
+      return {
+        total: todayValidationSummary.total,
+        valid: todayValidationSummary.valid_count ?? 0,
+        rejected: todayValidationSummary.invalid_count ?? 0,
+      }
+    }
+    const startOfToday = new Date()
+    startOfToday.setHours(0, 0, 0, 0)
+    let total = 0
+    let valid = 0
+    let rejected = 0
+    for (const row of passengerValidations) {
+      if (!row.received_at) continue
+      const dt = new Date(row.received_at)
+      if (!Number.isNaN(dt.getTime()) && dt >= startOfToday) {
+        total += 1
+        if (row.is_valid) valid += 1
+        else rejected += 1
+      }
+    }
+    return { total, valid, rejected }
+  }, [todayValidationSummary, passengerValidations])
+
+  // Prefer the real HTTP(S) streaming production camera (e.g. WEB CAM ID 5), fallback to first camera
+  const primaryCamera = useMemo(() => {
+    const streaming = cameras.find((c) => c.is_active !== false && isHttpStreamUrl(c.stream_url))
+    if (streaming) return streaming
+    const anyStreaming = cameras.find((c) => isHttpStreamUrl(c.stream_url))
+    if (anyStreaming) return anyStreaming
+    return cameras[0] || null
+  }, [cameras])
+
+  const otherCameras = useMemo(
+    () => (primaryCamera ? cameras.filter((c) => c.id !== primaryCamera.id) : []),
+    [cameras, primaryCamera]
+  )
 
   return (
     <div className="ui-section-stack">
-      <div className="welcome-section">
-        <div>
-          <h2>Welcome back, {session.username}!</h2>
-          <p>
-            {superAdmin
-              ? 'Operational overview of cameras, MQTT ingestion, Redis queue processing, and role permissions.'
-              : 'Operational overview of camera allocations, parameter configuration, and passenger queue status.'}
-          </p>
-        </div>
-        <Button variant="secondary" onClick={onRefresh}>
-          <RefreshCw size={14} aria-hidden="true" />
-          <span>Refresh</span>
-        </Button>
-      </div>
-
-      {/* Primary KPI Strip */}
-      <div className="overview-grid">
-        <article className="overview-card">
-          <span>Normal Users</span>
-          <strong>{normalUsers.length}</strong>
-          <small>Registered user accounts</small>
-        </article>
-        <article className="overview-card">
-          <span>Registered Cameras</span>
-          <strong>{cameras.length}</strong>
-          <small>{activeCameras.length} active · {onlineCameras} online · {offlineCameras} offline</small>
-        </article>
-        <article className="overview-card">
-          <span>Parameter Definitions</span>
-          <strong>{definitions.length}</strong>
-          <small>{activeDefinitionsCount} active in library</small>
-        </article>
-        {superAdmin && (
-          <article className="overview-card">
-            <span>Admin Editable Policies</span>
-            <strong>{adminEditableCount}</strong>
-            <small>Admin can always view all parameters</small>
-          </article>
-        )}
-        <article className="overview-card">
-          <span>User View Grants</span>
-          <strong>{userViewGrantCount}</strong>
-          <small>Active user camera-parameter views</small>
-        </article>
-        <article className="overview-card">
-          <span>MQTT Queue ({queueStatus?.redis?.status || 'unknown'})</span>
-          <strong>{queueStatus?.active_queue_count ?? 0} in queue</strong>
-          <small>
-            Pending: {queueStatus?.pending_count ?? 0} · Saved: {metrics.db_inserts ?? 0} · DLQ: {queueStatus?.dlq_length ?? 0} · Worker: {queueStatus?.worker?.alive ? 'online' : 'offline'}
-          </small>
-        </article>
-      </div>
-
-      {/* A. System Health */}
-      <div className="cc-card">
-        <div className="cc-card-heading">
-          <div>
-            <h2>System Health</h2>
-            <p>Live backend service states reported by FastAPI, EMQX MQTT, Redis, Worker, and PostgreSQL.</p>
-          </div>
-          <Button variant="ghost" size="sm" onClick={() => onNavigate('system-monitoring')}>
-            Open System Monitoring
+      <PageHeader
+        title="Operations Overview"
+        subtitle="Monitor camera availability, passenger validations and system performance."
+        meta={
+          <>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <Clock size={12} aria-hidden="true" />
+              <span>{now.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>
+            </span>
+            <span>
+              Last refreshed: {lastRefreshedAt ? formatTimestamp(lastRefreshedAt) : 'Just now'}
+            </span>
+            <StatusIndicator tone={overall.tone} label={`System: ${overall.label}`} />
+          </>
+        }
+        actions={
+          <Button variant="secondary" size="sm" onClick={onRefresh}>
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>Refresh</span>
           </Button>
-        </div>
-        <div className="ui-service-grid">
-          {services.map((svc) => {
-            const Icon = svc.tone === 'error' ? WifiOff : svc.tone === 'success' ? CheckCircle2 : Server
-            return (
-              <div className="ui-service-panel" key={svc.id}>
-                <div className="ui-service-panel-head">
-                  <span className="ui-service-panel-title">{svc.name}</span>
-                  <Badge tone={svc.tone} icon={Icon}>
-                    {svc.state}
-                  </Badge>
-                </div>
-                <small style={{ color: 'var(--text-muted)', fontSize: 12 }}>{svc.detail}</small>
-              </div>
-            )
-          })}
-        </div>
+        }
+      />
+
+      {/* Row 1: 6 compact enterprise KPI blocks */}
+      <div className="ui-metric-strip">
+        <MetricCard
+          label="Total Cameras"
+          value={cameras.length}
+          sublabel={`${streamingCameras} Stream · ${nonStreamCameras} Non-Stream`}
+          icon={Camera}
+        />
+        <MetricCard
+          label="Stream Cameras"
+          value={streamingCameras}
+          sublabel={nonStreamCameras > 0 ? `${nonStreamCameras} Non-Stream` : 'All streaming'}
+          tone={nonStreamCameras > 0 ? 'warning' : streamingCameras > 0 ? 'success' : 'default'}
+          icon={Video}
+        />
+        <MetricCard
+          label="Today's Validations"
+          value={validationCounts.total}
+          sublabel="Recorded since 00:00"
+        />
+        <MetricCard
+          label="Valid Passengers"
+          value={validationCounts.valid}
+          sublabel="Approved (201)"
+          tone={validationCounts.valid > 0 ? 'success' : 'default'}
+          icon={CheckCircle2}
+        />
+        <MetricCard
+          label="Rejected Passengers"
+          value={validationCounts.rejected}
+          sublabel="Invalid / denied"
+          tone={validationCounts.rejected > 0 ? 'error' : 'default'}
+          icon={XCircle}
+        />
+        <MetricCard
+          label="Overall System Health"
+          value={overall.label}
+          sublabel={`${services.filter((s) => s.tone === 'success').length} / ${services.length} healthy`}
+          tone={overall.tone === 'neutral' ? 'default' : overall.tone}
+          icon={ShieldCheck}
+        />
       </div>
 
-      {/* B. Message Activity & E. Recent Alerts */}
-      <div className="cc-two-column">
-        <div className="cc-card">
-          <div className="cc-card-heading">
-            <div>
-              <h2>Message Activity</h2>
-              <p>Real-time pipeline counters from Redis and PostgreSQL.</p>
-            </div>
-            <Button variant="ghost" size="sm" onClick={() => onNavigate('queue-monitor')}>
-              Queue Management
-            </Button>
-          </div>
-          <dl className="ui-kv-list">
-            <div className="ui-kv-row"><dt>Messages Received (MQTT)</dt><dd>{metrics.messages_received ?? 0}</dd></div>
-            <div className="ui-kv-row"><dt>Waiting in Redis Queue</dt><dd>{queueStatus?.active_queue_count ?? 0}</dd></div>
-            <div className="ui-kv-row"><dt>Currently Pending (In-Flight)</dt><dd>{queueStatus?.pending_count ?? 0}</dd></div>
-            <div className="ui-kv-row"><dt>Successfully Processed</dt><dd>{metrics.messages_processed ?? 0}</dd></div>
-            <div className="ui-kv-row"><dt>PostgreSQL Inserts</dt><dd>{metrics.db_inserts ?? 0}</dd></div>
-            <div className="ui-kv-row"><dt>Retry Attempts</dt><dd>{metrics.retry_attempts ?? 0}</dd></div>
-            <div className="ui-kv-row"><dt>Dead-Letter Queue</dt><dd>{queueStatus?.dlq_length ?? 0}</dd></div>
-          </dl>
-        </div>
-
-        <div className="cc-card">
-          <div className="cc-card-heading">
-            <div>
-              <h2>Active Alerts</h2>
-              <p>Current warnings and disconnections detected from live service state.</p>
-            </div>
-            <Button variant="ghost" size="sm" onClick={() => onNavigate('alerts')}>
-              View All Alerts
-            </Button>
-          </div>
-          {alerts.length === 0 ? (
-            <EmptyState title="No active alerts" description="All monitored services and cameras report healthy status." />
+      {/* Row 2: Live Camera Overview & Latest Passenger Validations */}
+      <div className="ui-overview-grid-main">
+        <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <SectionHeading
+            title="Live Camera Overview"
+            subtitle="Active production camera preview and stream status."
+            action={
+              <Button variant="ghost" size="sm" onClick={() => onNavigate('live-cameras')}>
+                View all
+              </Button>
+            }
+          />
+          {primaryCamera ? (
+            <OverviewCameraPreview
+              camera={primaryCamera}
+              formatTimestamp={formatTimestamp}
+              onOpenCamera={() => onNavigate('live-cameras')}
+            />
           ) : (
-            <div className="cc-list">
-              {alerts.slice(0, 4).map((alert) => (
-                <div className="cc-list-row" key={alert.id}>
-                  <div>
-                    <strong>{alert.title}</strong>
-                    <small>{alert.description}</small>
+            <div className="ui-state-box">
+              <h4>No cameras registered</h4>
+              <p>Registered production cameras will appear here once configured.</p>
+            </div>
+          )}
+
+          {otherCameras.length > 0 && (
+            <div className="ui-status-list" style={{ borderTop: '1px solid var(--border-divider)', paddingTop: 6 }}>
+              {otherCameras.slice(0, 4).map((cam) => (
+                <div className="ui-status-row" key={cam.id}>
+                  <div className="ui-status-row-info">
+                    <strong>{cam.camera_name}</strong>
+                    <small className="mono">ID {cam.id}</small>
                   </div>
-                  <Badge tone={alert.severity === 'critical' ? 'error' : 'warning'} icon={AlertTriangle}>
+                  <StatusIndicator
+                    tone={cam.is_active !== false && cam.is_online !== false ? 'success' : 'neutral'}
+                    label={cam.is_active !== false && cam.is_online !== false ? 'Stream' : 'Non-Stream'}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <SectionHeading
+            title="Passenger Validation"
+            subtitle="Latest passenger validation events recorded in PostgreSQL."
+            action={
+              <Button variant="ghost" size="sm" onClick={() => onNavigate('passenger-validation')}>
+                View all
+              </Button>
+            }
+          />
+          <DataTable
+            columns={[
+              { key: 'bus_id', header: 'Bus ID', mono: true },
+              {
+                key: 'passenger_name',
+                header: 'Passenger',
+                render: (row) => row.passenger_name || '-',
+              },
+              { key: 'username', header: 'Username / ID', mono: true },
+              {
+                key: 'is_valid',
+                header: 'Status',
+                render: (row) => (
+                  <Badge tone={row.is_valid ? 'success' : 'error'}>
+                    {row.is_valid ? `${row.status_code} VALID` : `${row.status_code} INVALID`}
+                  </Badge>
+                ),
+              },
+              {
+                key: 'received_at',
+                header: 'Received Time',
+                render: (row) => formatTimestamp(row.received_at),
+              },
+            ]}
+            rows={passengerValidations.slice(0, 8)}
+            emptyTitle="No recent passenger events"
+            emptyDescription="Validated passenger records appear here once processed."
+          />
+        </section>
+      </div>
+
+      {/* Row 3: System Health (compact status rows) & Alerts */}
+      <div className="ui-overview-grid-bottom">
+        <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <SectionHeading
+            title="System Health"
+            subtitle="Live status across core services, host and TLS certificates."
+            action={
+              <Button variant="ghost" size="sm" onClick={() => onNavigate('system-monitoring')}>
+                System Health
+              </Button>
+            }
+          />
+          <div className="ui-status-list">
+            {services.map((svc) => (
+              <div className="ui-status-row" key={svc.id}>
+                <div className="ui-status-row-info">
+                  <strong>{svc.name}</strong>
+                  <small>{svc.detail}</small>
+                </div>
+                <StatusIndicator tone={svc.tone} label={svc.state} />
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <SectionHeading
+            title="Alerts"
+            subtitle="Active warnings and operational faults requiring attention."
+            action={
+              <Button variant="ghost" size="sm" onClick={() => onNavigate('alerts')}>
+                Alerts &amp; Notifications
+              </Button>
+            }
+          />
+          {alerts.length === 0 ? (
+            <div
+              className="ui-banner ui-banner-success"
+              role="status"
+              style={{ justifyContent: 'flex-start', padding: '14px 16px' }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <CheckCircle2 size={16} aria-hidden="true" />
+                <span>All monitored services are operating normally.</span>
+              </span>
+            </div>
+          ) : (
+            <div className="ui-status-list">
+              {alerts.slice(0, 6).map((alert) => (
+                <div className="ui-status-row" key={alert.alert_id || alert.id}>
+                  <div className="ui-status-row-info">
+                    <strong>{alert.title}</strong>
+                    <small style={{ whiteSpace: 'normal' }}>{alert.description}</small>
+                  </div>
+                  <Badge
+                    tone={alert.severity === 'critical' ? 'error' : 'warning'}
+                    icon={AlertTriangle}
+                  >
                     {alert.severity}
                   </Badge>
                 </div>
               ))}
             </div>
           )}
-        </div>
-      </div>
-
-      {/* C. Camera Overview & D. Recent Validations */}
-      <div className="cc-two-column">
-        <div className="cc-card">
-          <div className="cc-card-heading">
-            <div>
-              <h2>Camera Overview</h2>
-              <p>Registered camera availability ({cameras.length} total).</p>
-            </div>
-            <Button variant="ghost" size="sm" onClick={() => onNavigate('live-cameras')}>
-              Live Status
-            </Button>
-          </div>
-          <DataTable
-            columns={[
-              { key: 'id', header: 'ID', numeric: true },
-              { key: 'camera_name', header: 'Camera' },
-              {
-                key: 'status',
-                header: 'Status',
-                render: (cam) =>
-                  cam.is_active === false ? (
-                    <Badge tone="neutral">Inactive</Badge>
-                  ) : cam.is_online === false ? (
-                    <Badge tone="error">Offline</Badge>
-                  ) : (
-                    <Badge tone="success">Online</Badge>
-                  ),
-              },
-            ]}
-            rows={cameras.slice(0, 6)}
-            emptyTitle="No cameras registered"
-            emptyDescription="Add cameras in Camera Management."
-          />
-        </div>
-
-        <div className="cc-card">
-          <div className="cc-card-heading">
-            <div>
-              <h2>Recent Events &amp; Validations</h2>
-              <p>Latest passenger validations committed to PostgreSQL.</p>
-            </div>
-            <Button variant="ghost" size="sm" onClick={() => onNavigate('passenger-validation')}>
-              View All
-            </Button>
-          </div>
-          <DataTable
-            columns={[
-              { key: 'bus_id', header: 'Bus', mono: true },
-              { key: 'username', header: 'User' },
-              {
-                key: 'is_valid',
-                header: 'Result',
-                render: (row) => (
-                  <Badge tone={row.is_valid ? 'success' : 'error'}>
-                    {row.is_valid ? `${row.status_code} Valid` : row.status_code}
-                  </Badge>
-                ),
-              },
-              {
-                key: 'received_at',
-                header: 'Received',
-                render: (row) => formatTimestamp(row.received_at),
-              },
-            ]}
-            rows={passengerValidations.slice(0, 6)}
-            emptyTitle="No recent validations"
-            emptyDescription="Validated MQTT passenger messages appear here after worker commit."
-          />
-        </div>
-      </div>
-
-      {/* Management Workflow Shortcuts */}
-      <div className="cc-card">
-        <h2>Management workflow</h2>
-        <div className="cc-quick-grid">
-          {superAdmin && <button onClick={() => onNavigate('cameras')}><strong>0. Camera management</strong><span>Add new cameras or activate/deactivate existing ones.</span></button>}
-          <button onClick={() => onNavigate('users-cameras')}><strong>1. Allocate cameras</strong><span>Assign, block, or unblock cameras for registered users.</span></button>
-          <button onClick={() => onNavigate('parameter-allocation')}><strong>2. Camera parameter allocation</strong><span>Assign multiple parameters to each camera.</span></button>
-          <button onClick={() => onNavigate('configuration')}><strong>3. Configure values</strong><span>Read and update assigned camera parameter values.</span></button>
-          <button onClick={() => onNavigate('parameter-library')}><strong>4. Manage parameter library</strong><span>Create, edit, activate/deactivate, or delete definitions.</span></button>
-          {superAdmin && <button onClick={() => onNavigate('access-policies')}><strong>5. Role access policies</strong><span>Grant or revoke Admin edit access across parameters.</span></button>}
-          <button onClick={() => onNavigate('user-permissions')}><strong>{superAdmin ? '6.' : '5.'} User parameter permissions</strong><span>Set View only or No access per user and camera.</span></button>
-          <button onClick={() => onNavigate('queue-monitor')}><strong>{superAdmin ? '7.' : '6.'} Queue Management</strong><span>Inspect Redis stream health, Dead-Letter Queue, and replays.</span></button>
-        </div>
+        </section>
       </div>
     </div>
   )

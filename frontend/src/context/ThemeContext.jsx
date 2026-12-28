@@ -4,8 +4,8 @@ const THEME_STORAGE_KEY = 'cc_theme'
 const VALID_THEMES = new Set(['light', 'dark', 'system'])
 
 const ThemeContext = createContext({
-  theme: 'light',
-  resolvedTheme: 'light',
+  theme: 'dark',
+  resolvedTheme: 'dark',
   setTheme: () => {},
 })
 
@@ -16,14 +16,14 @@ function readStoredTheme() {
   } catch {
     // Storage may be unavailable in restricted contexts.
   }
-  return 'system'
+  return 'dark'
 }
 
 function getSystemPreference() {
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   }
-  return 'light'
+  return 'dark'
 }
 
 export function ThemeProvider({ children }) {
@@ -50,7 +50,7 @@ export function ThemeProvider({ children }) {
   }, [resolvedTheme])
 
   const setTheme = useCallback((nextTheme) => {
-    const normalized = VALID_THEMES.has(nextTheme) ? nextTheme : 'system'
+    const normalized = VALID_THEMES.has(nextTheme) ? nextTheme : 'dark'
     setThemeState(normalized)
     try {
       localStorage.setItem(THEME_STORAGE_KEY, normalized)

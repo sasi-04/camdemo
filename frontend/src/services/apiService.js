@@ -1,4 +1,4 @@
-const API_BASE_URL = '/api/v1'
+import { API_BASE_URL } from '../config/apiConfig'
 
 let refreshPromise = null
 
@@ -276,6 +276,8 @@ export const getPassengerValidationsPaged = ({
   is_valid = '',
   ticket_type = '',
   time_range = '',
+  date_from = '',
+  date_to = '',
 } = {}) => {
   const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
   if (search) qs.set('search', search)
@@ -283,6 +285,8 @@ export const getPassengerValidationsPaged = ({
   if (is_valid !== '' && is_valid !== null && is_valid !== undefined) qs.set('is_valid', String(is_valid))
   if (ticket_type && ticket_type !== 'all') qs.set('ticket_type', ticket_type)
   if (time_range) qs.set('time_range', time_range)
+  if (date_from) qs.set('date_from', date_from)
+  if (date_to) qs.set('date_to', date_to)
   return apiRequest(`/passenger/validations/paged?${qs.toString()}`)
 }
 

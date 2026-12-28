@@ -1,3 +1,5 @@
+import { buildWsUrl } from '../config/apiConfig'
+
 const HEARTBEAT_MS = 25000
 const MAX_BACKOFF_MS = 30000
 const DEDUPE_LIMIT = 200
@@ -56,8 +58,7 @@ class WebSocketClientService {
   }
 
   _buildUrl(token) {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${window.location.host}/api/v1/ws?token=${encodeURIComponent(token)}`
+    return buildWsUrl('/api/v1/ws', token)
   }
 
   _clearTimers() {

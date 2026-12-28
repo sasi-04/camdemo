@@ -6,6 +6,9 @@ import {
   DataTable,
   DEFAULT_TIME_RANGE,
   Dialog,
+  MetricCard,
+  PageHeader,
+  SectionHeading,
   TimeRangeFilter,
   getTimeRangeCutoff,
 } from '../../components/ui'
@@ -133,76 +136,77 @@ export function QueueManagementSection({
 
   return (
     <div className="ui-section-stack">
-      <div className="welcome-section">
-        <div>
-          <h2>MQTT → Redis → Worker Pipeline</h2>
-          <p>Live active queue status is always visible; time filter applies to historical DLQ, audit, and validation records.</p>
-        </div>
-        <div className="cc-row-actions">
-          <TimeRangeFilter value={timeRange} onChange={setTimeRange} />
+      <PageHeader
+        title="Queue Management"
+        subtitle="MQTT → Redis → Worker pipeline monitoring, dead-letter queue replays and worker controls."
+        meta={
           <Badge tone={alertTone}>Alert: {queueStatus?.alert_level || 'normal'}</Badge>
-          {onToggleWorkerPause && (
+        }
+        actions={
+          <>
+            <TimeRangeFilter value={timeRange} onChange={setTimeRange} />
+            {onToggleWorkerPause && (
+              <Button
+                variant={workerPaused ? 'primary' : 'danger'}
+                size="sm"
+                disabled={workerControlBusy}
+                onClick={() => setConfirmWorkerAction(workerPaused ? 'resume' : 'pause')}
+              >
+                {workerPaused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+                <span>{workerPaused ? 'Resume Processing' : 'Pause Processing'}</span>
+              </Button>
+            )}
             <Button
-              variant={workerPaused ? 'primary' : 'danger'}
-              disabled={workerControlBusy}
-              onClick={() => setConfirmWorkerAction(workerPaused ? 'resume' : 'pause')}
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void fetchFilteredHistory()
+                onRefresh?.()
+              }}
             >
-              {workerPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
-              <span>{workerPaused ? 'Resume Processing' : 'Pause Processing'}</span>
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Refresh</span>
             </Button>
-          )}
-          <Button
-            variant="secondary"
-            onClick={() => {
-              void fetchFilteredHistory()
-              onRefresh?.()
-            }}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>Refresh</span>
-          </Button>
-        </div>
+          </>
+        }
+      />
+
+      <div className="ui-kpi-grid">
+        <MetricCard
+          label={`Queue Length (${queueStatus?.redis?.status || 'unknown'})`}
+          value={`${queueStatus?.active_queue_count ?? 0} in queue`}
+          sublabel={`${queueStatus?.stream_name || 'camera:messages'} · Unread: ${queueStatus?.unread_count ?? 0}`}
+        />
+        <MetricCard
+          label="Pending Messages"
+          value={queueStatus?.pending_count ?? 0}
+          sublabel={`Retries: ${metrics.retry_attempts ?? 0} · Avg: ${queueStatus?.avg_processing_ms ?? 0} ms`}
+        />
+        <MetricCard
+          label="Processed / DB Inserts"
+          value={`${metrics.db_inserts ?? 0} saved`}
+          sublabel={`Received: ${metrics.messages_received ?? 0} · Processed: ${metrics.messages_processed ?? 0}`}
+          tone={(metrics.db_inserts ?? 0) > 0 ? 'success' : 'default'}
+        />
+        <MetricCard
+          label="Dead-Letter Queue"
+          value={`${queueStatus?.dlq_length ?? dlqMessages.length} failed`}
+          sublabel={`Rejections: ${metrics.validation_rejections ?? 0} · Duplicates: ${metrics.duplicates_skipped ?? 0}`}
+          tone={(queueStatus?.dlq_length ?? dlqMessages.length) > 0 ? 'warning' : 'default'}
+        />
+        <MetricCard
+          label="Worker Status"
+          value={workerPaused ? 'Paused' : queueStatus?.worker?.alive ? 'Online' : 'Offline'}
+          sublabel={`MQTT: ${queueStatus?.mqtt?.connected ? 'connected' : 'disconnected'} (QoS ${queueStatus?.mqtt?.qos ?? 1})`}
+          tone={workerPaused ? 'warning' : queueStatus?.worker?.alive ? 'success' : 'error'}
+        />
       </div>
 
-      <div className="overview-grid">
-        <article className="overview-card">
-          <span>Redis Queue ({queueStatus?.redis?.status || 'unknown'})</span>
-          <strong>{queueStatus?.active_queue_count ?? 0} in queue</strong>
-          <small>
-            {queueStatus?.stream_name || 'camera:messages'} · Unread: {queueStatus?.unread_count ?? 0} · Total logged: {queueStatus?.stream_length ?? 0}
-          </small>
-        </article>
-        <article className="overview-card">
-          <span>MQTT Broker</span>
-          <strong>{queueStatus?.mqtt?.connected ? 'connected' : 'disconnected'}</strong>
-          <small>{queueStatus?.mqtt?.topic || 'bus/+/passenger/validation'} (QoS {queueStatus?.mqtt?.qos ?? 1})</small>
-        </article>
-        <article className="overview-card">
-          <span>Background Worker</span>
-          <strong>{workerPaused ? 'paused' : queueStatus?.worker?.alive ? 'online' : 'offline'}</strong>
-          <small>
-            Pending: {queueStatus?.pending_count ?? 0} · Retries: {metrics.retry_attempts ?? 0} · Avg: {queueStatus?.avg_processing_ms ?? 0} ms
-          </small>
-        </article>
-        <article className="overview-card">
-          <span>Processed / DB Inserts</span>
-          <strong>{metrics.db_inserts ?? 0} saved</strong>
-          <small>Received: {metrics.messages_received ?? 0} · Processed: {metrics.messages_processed ?? 0}</small>
-        </article>
-        <article className="overview-card">
-          <span>Dead-Letter Queue</span>
-          <strong>{queueStatus?.dlq_length ?? dlqMessages.length} failed</strong>
-          <small>Rejections: {metrics.validation_rejections ?? 0} · Duplicates skipped: {metrics.duplicates_skipped ?? 0}</small>
-        </article>
-      </div>
-
-      <div className="cc-card">
-        <div className="cc-card-heading">
-          <div>
-            <h2>Dead-Letter Queue ({queueStatus?.dlq_stream || 'camera:messages:dlq'})</h2>
-            <p>Messages that exceeded retry limits. Replay preserves validation rules and DB idempotency.</p>
-          </div>
-        </div>
+      <div className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <SectionHeading
+          title={`Dead-Letter Queue (${queueStatus?.dlq_stream || 'camera:messages:dlq'})`}
+          subtitle="Messages that exceeded retry limits. Replay preserves validation rules and DB idempotency."
+        />
         <DataTable
           keyField="dlq_id"
           columns={[
@@ -234,66 +238,74 @@ export function QueueManagementSection({
         />
       </div>
 
-      <div className="cc-card">
-        <div className="cc-card-heading">
-          <div>
-            <h2>Operator Audit Log</h2>
-            <p>Recorded queue pause/resume, DLQ replay, threshold, and alert acknowledgement actions.</p>
-          </div>
+      <details className="ui-disclosure" open>
+        <summary>
+          <span>Operator Audit Log</span>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>
+            {displayedAudit.length} record(s)
+          </span>
+        </summary>
+        <div className="ui-disclosure-body" style={{ paddingTop: 12 }}>
+          <DataTable
+            keyField="audit_id"
+            columns={[
+              { key: 'timestamp', header: 'Timestamp', render: (r) => formatTimestamp(r.timestamp) },
+              { key: 'operator_username', header: 'Operator' },
+              { key: 'action', header: 'Action', mono: true },
+              { key: 'target', header: 'Target', mono: true },
+              { key: 'outcome', header: 'Outcome' },
+              { key: 'details', header: 'Details' },
+            ]}
+            rows={displayedAudit}
+            loading={loadingHistory && displayedAudit.length === 0}
+            emptyTitle="No operator audit records"
+            emptyDescription="Queue control actions and alert acknowledgements are recorded here."
+          />
         </div>
-        <DataTable
-          keyField="audit_id"
-          columns={[
-            { key: 'timestamp', header: 'Timestamp', render: (r) => formatTimestamp(r.timestamp) },
-            { key: 'operator_username', header: 'Operator' },
-            { key: 'action', header: 'Action', mono: true },
-            { key: 'target', header: 'Target', mono: true },
-            { key: 'outcome', header: 'Outcome' },
-            { key: 'details', header: 'Details' },
-          ]}
-          rows={displayedAudit}
-          loading={loadingHistory && displayedAudit.length === 0}
-          emptyTitle="No operator audit records"
-          emptyDescription="Queue control actions and alert acknowledgements are recorded here."
-        />
-      </div>
+      </details>
 
-      <div className="cc-card">
-        <div className="cc-card-heading">
-          <div>
-            <h2>Recent Passenger Validations (PostgreSQL)</h2>
-            <p>Latest validated passenger records committed by the background worker.</p>
-          </div>
+      <details className="ui-disclosure" open>
+        <summary>
+          <span>Recent Passenger Validations (PostgreSQL)</span>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>
+            {displayedValidations.length} record(s)
+          </span>
+        </summary>
+        <div className="ui-disclosure-body" style={{ paddingTop: 12 }}>
+          <DataTable
+            columns={[
+              { key: 'id', header: 'ID', numeric: true },
+              { key: 'bus_id', header: 'Bus', mono: true },
+              { key: 'username', header: 'Username' },
+              { key: 'passenger_name', header: 'Passenger Name' },
+              {
+                key: 'status_code',
+                header: 'Status',
+                render: (row) => (
+                  <Badge tone={row.is_valid ? 'success' : 'error'}>
+                    {row.is_valid ? `${row.status_code} VALID` : `${row.status_code} INVALID`}
+                  </Badge>
+                ),
+              },
+              {
+                key: 'message_id',
+                header: 'Message ID',
+                mono: true,
+                render: (row) => row.message_id || 'legacy',
+              },
+              {
+                key: 'received_at',
+                header: 'Received At',
+                render: (row) => formatTimestamp(row.received_at),
+              },
+            ]}
+            rows={displayedValidations}
+            loading={loadingHistory && displayedValidations.length === 0}
+            emptyTitle="No passenger validations stored yet"
+            emptyDescription="Validated passenger records appear here after worker commit."
+          />
         </div>
-        <DataTable
-          columns={[
-            { key: 'id', header: 'ID', numeric: true },
-            { key: 'bus_id', header: 'Bus', mono: true },
-            { key: 'username', header: 'Username' },
-            { key: 'passenger_name', header: 'Passenger Name' },
-            {
-              key: 'status_code',
-              header: 'Status',
-              render: (row) => (row.is_valid ? `${row.status_code} Valid` : row.status_code),
-            },
-            {
-              key: 'message_id',
-              header: 'Message ID',
-              mono: true,
-              render: (row) => row.message_id || 'legacy',
-            },
-            {
-              key: 'received_at',
-              header: 'Received At',
-              render: (row) => formatTimestamp(row.received_at),
-            },
-          ]}
-          rows={displayedValidations}
-          loading={loadingHistory && displayedValidations.length === 0}
-          emptyTitle="No passenger validations stored yet"
-          emptyDescription="Validated passenger records appear here after worker commit."
-        />
-      </div>
+      </details>
 
       <Dialog
         open={Boolean(confirmItem)}

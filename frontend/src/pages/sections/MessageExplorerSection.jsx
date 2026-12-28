@@ -7,6 +7,7 @@ import {
   DEFAULT_TIME_RANGE,
   Dialog,
   Input,
+  PageHeader,
   Select,
   TimeRangeFilter,
   getTimeRangeCutoff,
@@ -171,6 +172,24 @@ export function MessageExplorerSection({
 
   return (
     <div className="ui-section-stack">
+      <PageHeader
+        title="Message Explorer"
+        subtitle="Search MQTT messages, filter processing states and inspect raw payloads."
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              void fetchServerMessages()
+              onRefresh?.()
+            }}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>Refresh</span>
+          </Button>
+        }
+      />
+
       <div className="ui-toolbar">
         <div className="ui-toolbar-filters">
           <TimeRangeFilter
@@ -204,16 +223,6 @@ export function MessageExplorerSection({
             <option value="rejected">Rejected (PostgreSQL)</option>
           </Select>
         </div>
-        <Button
-          variant="secondary"
-          onClick={() => {
-            void fetchServerMessages()
-            onRefresh?.()
-          }}
-        >
-          <RefreshCw size={14} aria-hidden="true" />
-          <span>Refresh</span>
-        </Button>
       </div>
 
       <DataTable

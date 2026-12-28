@@ -19,7 +19,7 @@ import {
   Unplug,
   Wifi,
 } from 'lucide-react'
-import { Badge, Button } from '../../components/ui'
+import { Badge, Button, PageHeader, SectionHeading } from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
 
 const AUTO_REFRESH_MS = 15000
@@ -242,29 +242,27 @@ export function SystemMonitoringSection({
 
   return (
     <div className="ui-section-stack">
-      <div className="welcome-section">
-        <div>
-          <h2>Infrastructure &amp; Service Monitoring</h2>
-          <p>
-            Live production health across FastAPI, MQTT/TLS, Worker, Redis Streams, PostgreSQL, WebSockets, Docker, EC2 host, frontend availability, and SSL certificates.
-          </p>
-        </div>
-        <div className="ui-monitoring-controls">
-          <Button
-            variant={autoRefresh ? 'secondary' : 'ghost'}
-            size="sm"
-            onClick={() => setAutoRefresh((prev) => !prev)}
-            aria-pressed={autoRefresh}
-          >
-            <Activity size={13} aria-hidden="true" />
-            <span>{autoRefresh ? 'Auto-refresh: 15s' : 'Auto-refresh: Off'}</span>
-          </Button>
-          <Button variant="secondary" size="sm" disabled={refreshing} onClick={handleManualRefresh}>
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>{refreshing ? 'Refreshing...' : 'Refresh Now'}</span>
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="System Health"
+        subtitle="Infrastructure telemetry across FastAPI, MQTT/TLS, Redis, Worker, PostgreSQL, WebSocket, Docker, EC2 and SSL certificates."
+        actions={
+          <div className="ui-monitoring-controls">
+            <Button
+              variant={autoRefresh ? 'secondary' : 'ghost'}
+              size="sm"
+              onClick={() => setAutoRefresh((prev) => !prev)}
+              aria-pressed={autoRefresh}
+            >
+              <Activity size={13} aria-hidden="true" />
+              <span>{autoRefresh ? 'Auto-refresh: 15s' : 'Auto-refresh: Off'}</span>
+            </Button>
+            <Button variant="secondary" size="sm" disabled={refreshing} onClick={handleManualRefresh}>
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{refreshing ? 'Refreshing...' : 'Refresh Now'}</span>
+            </Button>
+          </div>
+        }
+      />
 
       {/* Overall System Health Summary */}
       <div className={`ui-monitoring-summary ${summaryBorderClass}`} data-testid="overall-health-summary">
@@ -361,21 +359,11 @@ export function SystemMonitoringSection({
         </div>
       )}
 
-      {/* SSL Certificate Monitoring (Website vs MQTT Broker strictly separated) */}
-      <div className="ui-monitoring-subheading">
-        <h3>SSL / TLS Certificate Expiry Monitoring</h3>
-        <span>Thresholds: &gt;30 days HEALTHY · 15–30 days WARNING · 1–14 days CRITICAL · Expired EXPIRED</span>
-      </div>
-      <div className="ui-ssl-grid">
-        <SslCertificateCard cert={sslWeb} formatTimestamp={formatTimestamp} />
-        <SslCertificateCard cert={sslMqtt} formatTimestamp={formatTimestamp} />
-      </div>
-
-      {/* Individual Service Health Cards */}
-      <div className="ui-monitoring-subheading">
-        <h3>Application &amp; Service Health</h3>
-        <span>Live backend probes with safe caching &amp; timeouts</span>
-      </div>
+      {/* Section A. Application Health */}
+      <SectionHeading
+        title="A. Application Health"
+        subtitle="Live backend service probes across API, MQTT, Redis, Worker, PostgreSQL and WebSocket."
+      />
       <div className="ui-service-grid">
         <div className="ui-service-panel">
           <div className="ui-service-panel-head">
@@ -636,6 +624,16 @@ export function SystemMonitoringSection({
             </span>
           </div>
         )}
+      </div>
+
+      {/* Section B. Security & SSL */}
+      <SectionHeading
+        title="B. Security & SSL"
+        subtitle="Certificate validity, expiry dates, remaining days and TLS verification (>30d healthy, 15–30d warning, 1–14d critical)."
+      />
+      <div className="ui-ssl-grid">
+        <SslCertificateCard cert={sslWeb} formatTimestamp={formatTimestamp} />
+        <SslCertificateCard cert={sslMqtt} formatTimestamp={formatTimestamp} />
       </div>
     </div>
   )

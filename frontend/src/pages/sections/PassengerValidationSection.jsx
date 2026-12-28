@@ -6,6 +6,8 @@ import {
   DataTable,
   DEFAULT_TIME_RANGE,
   Input,
+  MetricCard,
+  PageHeader,
   Select,
   TimeRangeFilter,
   getTimeRangeCutoff,
@@ -26,12 +28,14 @@ function getTicketCount(rawPayload) {
   return 1
 }
 
-function recordMatchesBaseFilters(record, { timeRange, search, statusFilter }) {
+function recordMatchesBaseFilters(record, { timeRange, search, busFilter, statusFilter }) {
   const cutoff = getTimeRangeCutoff(timeRange)
   if (cutoff && record.received_at) {
     const dt = new Date(record.received_at)
     if (Number.isNaN(dt.getTime()) || dt < cutoff) return false
   }
+  const busQ = String(busFilter || '').trim().toLowerCase()
+  if (busQ && !String(record.bus_id || '').toLowerCase().includes(busQ)) return false
   const q = search.trim().toLowerCase()
   if (q) {
     const hay = `${record.bus_id || ''} ${record.username || ''} ${record.passenger_name || ''} ${record.message_id || ''}`.toLowerCase()
@@ -58,6 +62,7 @@ function isSameRecord(a, b) {
 export function PassengerValidationSection({ validations = [], onRefresh }) {
   const { formatTimestamp } = usePreferences()
   const [search, setSearch] = useState('')
+  const [busFilter, setBusFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [ticketType, setTicketType] = useState('all')
   const [timeRange, setTimeRange] = useState(DEFAULT_TIME_RANGE)
@@ -66,11 +71,11 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
   const [loading, setLoading] = useState(false)
   const reqIdRef = useRef(0)
   const seenRecordKeysRef = useRef(new Set())
-  const filtersRef = useRef({ search, statusFilter, ticketType, timeRange, page })
+  const filtersRef = useRef({ search, busFilter, statusFilter, ticketType, timeRange, page })
 
   useEffect(() => {
-    filtersRef.current = { search, statusFilter, ticketType, timeRange, page }
-  }, [search, statusFilter, ticketType, timeRange, page])
+    filtersRef.current = { search, busFilter, statusFilter, ticketType, timeRange, page }
+  }, [search, busFilter, statusFilter, ticketType, timeRange, page])
 
   const fetchValidations = useCallback(async ({ silent = false } = {}) => {
     const reqId = ++reqIdRef.current
@@ -80,6 +85,7 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
         page,
         limit: PAGE_LIMIT,
         search: search.trim(),
+        bus_id: busFilter.trim(),
         is_valid: statusFilter === 'all' ? '' : statusFilter === 'valid',
         ticket_type: ticketType,
         time_range: timeRange,
@@ -100,7 +106,7 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
     } finally {
       if (reqId === reqIdRef.current && !silent) setLoading(false)
     }
-  }, [page, search, statusFilter, ticketType, timeRange])
+  }, [page, search, busFilter, statusFilter, ticketType, timeRange])
 
   useEffect(() => {
     void fetchValidations()
@@ -181,7 +187,6 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
         return
       }
 
-      // Backward compatibility if a worker emits legacy completion events without a record payload.
       if (
         (envelope.event === 'message.processed' || envelope.event === 'message.failed') &&
         !envelope.data?.record &&
@@ -202,10 +207,10 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
   const fallbackRows = useMemo(() => {
     return validations.filter(
       (row) =>
-        recordMatchesBaseFilters(row, { timeRange, search, statusFilter }) &&
+        recordMatchesBaseFilters(row, { timeRange, search, busFilter, statusFilter }) &&
         recordMatchesTicketType(row, ticketType)
     )
-  }, [validations, search, statusFilter, ticketType, timeRange])
+  }, [validations, search, busFilter, statusFilter, ticketType, timeRange])
 
   const rows = serverData ? serverData.items : fallbackRows
   const totalCount = serverData ? serverData.total ?? rows.length : fallbackRows.length
@@ -229,41 +234,63 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
 
   return (
     <div className="ui-section-stack">
+      <PageHeader
+        title="Passenger Validation"
+        subtitle="Inspect ticket validations, bus assignments and validation outcomes in real time."
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              void fetchValidations()
+              onRefresh?.()
+            }}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>Refresh</span>
+          </Button>
+        }
+      />
+
       <div className="ui-kpi-grid">
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Total Validations</div>
-          <div className="ui-kpi-value">{summary.total}</div>
-        </div>
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Valid Tickets</div>
-          <div className="ui-kpi-value">{summary.valid_count}</div>
-        </div>
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Invalid Tickets</div>
-          <div className="ui-kpi-value">{summary.invalid_count}</div>
-        </div>
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Single / Group</div>
-          <div className="ui-kpi-value">{summary.single_count} / {summary.group_count}</div>
-        </div>
+        <MetricCard label="Total Records" value={summary.total} />
+        <MetricCard
+          label="Valid"
+          value={summary.valid_count}
+          sublabel="Eligible (201)"
+          tone={summary.valid_count > 0 ? 'success' : 'default'}
+        />
+        <MetricCard
+          label="Invalid / Rejected"
+          value={summary.invalid_count}
+          sublabel="Failed eligibility"
+          tone={summary.invalid_count > 0 ? 'error' : 'default'}
+        />
+        <MetricCard
+          label="Single / Group"
+          value={`${summary.single_count} / ${summary.group_count}`}
+          sublabel="Ticket breakdown"
+        />
       </div>
 
       <div className="ui-toolbar">
         <div className="ui-toolbar-filters">
-          <TimeRangeFilter
-            value={timeRange}
-            onChange={(val) => {
-              setPage(1)
-              setTimeRange(val)
-            }}
-          />
           <Input
-            label="Search validations"
-            placeholder="Bus ID, username, passenger, message ID..."
+            label="Search"
+            placeholder="Name, username, ID..."
             value={search}
             onChange={(e) => {
               setPage(1)
               setSearch(e.target.value)
+            }}
+          />
+          <Input
+            label="Bus ID"
+            placeholder="e.g. 001"
+            value={busFilter}
+            onChange={(e) => {
+              setPage(1)
+              setBusFilter(e.target.value)
             }}
           />
           <Select
@@ -290,26 +317,35 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
             <option value="single">Single ticket</option>
             <option value="group">Group ticket</option>
           </Select>
+          <TimeRangeFilter
+            value={timeRange}
+            onChange={(val) => {
+              setPage(1)
+              setTimeRange(val)
+            }}
+          />
         </div>
-        <Button
-          variant="secondary"
-          onClick={() => {
-            void fetchValidations()
-            onRefresh?.()
-          }}
-        >
-          <RefreshCw size={14} aria-hidden="true" />
-          <span>Refresh</span>
-        </Button>
       </div>
 
       <DataTable
         loading={loading && rows.length === 0}
         columns={[
-          { key: 'id', header: 'ID', numeric: true },
+          {
+            key: 'message_id',
+            header: 'Message ID',
+            mono: true,
+            render: (row) => {
+              const id = row.message_id || 'legacy'
+              return id.length > 18 ? (
+                <span title={id}>{`${id.slice(0, 8)}…${id.slice(-4)}`}</span>
+              ) : (
+                id
+              )
+            },
+          },
           { key: 'bus_id', header: 'Bus ID', mono: true },
-          { key: 'username', header: 'Username / ID' },
           { key: 'passenger_name', header: 'Passenger Name' },
+          { key: 'username', header: 'Username', mono: true },
           {
             key: 'ticket_count',
             header: 'Ticket',
@@ -324,23 +360,17 @@ export function PassengerValidationSection({ validations = [], onRefresh }) {
           },
           {
             key: 'status_code',
-            header: 'Status',
+            header: 'Result',
             render: (row) => (
               <Badge tone={row.is_valid ? 'success' : 'error'} icon={row.is_valid ? CheckCircle2 : XCircle}>
                 {row.is_valid ? `${row.status_code} VALID` : `${row.status_code} INVALID`}
               </Badge>
             ),
           },
-          { key: 'validation_reason', header: 'Reason' },
-          {
-            key: 'message_id',
-            header: 'Message ID',
-            mono: true,
-            render: (row) => row.message_id || 'legacy',
-          },
+          { key: 'validation_reason', header: 'Validation Reason' },
           {
             key: 'received_at',
-            header: 'Received At',
+            header: 'Received Time',
             render: (row) => formatTimestamp(row.received_at),
           },
         ]}

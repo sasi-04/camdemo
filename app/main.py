@@ -35,6 +35,7 @@ from app.models.configuration_log import ConfigurationLog
 
 from app.core.config import settings
 from app.core.logging_config import setup_logging
+from app.core.origins import get_cors_allowed_origins
 from app.core.rate_limiter import limiter
 from app.services.mqtt_client import start_mqtt, stop_mqtt, get_mqtt_status
 from app.services.redis_queue import check_redis_health, close_redis_client
@@ -77,13 +78,13 @@ app = FastAPI(
     version="3.0.0"
 )
 
-allowed_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
+allowed_origins = get_cors_allowed_origins()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     expose_headers=["X-Request-ID"],
 )
 

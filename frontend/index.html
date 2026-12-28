@@ -1,21 +1,32 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/logo-mark.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Camera Control &amp; Passenger Operations</title>
+    <title>Camera Control | Operations Console</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem('cc_theme') || 'system';
+          var saved = localStorage.getItem('cc_theme') || 'dark';
           var prefersDark =
             window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var resolved = saved === 'dark' || (saved === 'system' && prefersDark) ? 'dark' : 'light';
+          var resolved =
+            saved === 'light'
+              ? 'light'
+              : saved === 'system'
+                ? (prefersDark ? 'dark' : 'light')
+                : 'dark';
           document.documentElement.setAttribute('data-theme', resolved);
           document.documentElement.style.colorScheme = resolved;
         } catch (e) {
-          document.documentElement.setAttribute('data-theme', 'light');
+          document.documentElement.setAttribute('data-theme', 'dark');
         }
       })();
     </script>
