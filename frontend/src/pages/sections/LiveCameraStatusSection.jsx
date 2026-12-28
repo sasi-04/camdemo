@@ -22,10 +22,10 @@ import {
   StatusIndicator,
 } from '../../components/ui'
 import { AuthenticatedStreamView } from '../../components/camera/AuthenticatedStreamView'
+import { VerifyPreviewModal } from '../../components/camera/VerifyPreviewModal'
 import {
   controlCameraStream,
   generateCameraStreamUrl,
-  verifyCameraFeed,
 } from '../../services/apiService'
 import { usePreferences } from '../../context/PreferencesContext'
 
@@ -83,6 +83,7 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
   const [relayLiveStatus, setRelayLiveStatus] = useState(null)
   const [streamSession, setStreamSession] = useState(null) // { ws_url, mode, expires_at, cloudflare_blockers }
   const [activePreview, setActivePreview] = useState(false)
+  const [previewModalOpen, setPreviewModalOpen] = useState(false)
 
   useEffect(() => {
     if (isRelay) return undefined
@@ -140,19 +141,6 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
       if (typeof onRetryHealth === 'function') onRetryHealth()
     } catch (err) {
       setRelayError(err?.message || 'Unable to stop camera stream.')
-    } finally {
-      setRelayBusy(false)
-    }
-  }
-
-  async function handleVerify() {
-    setRelayBusy(true)
-    setRelayError('')
-    try {
-      await verifyCameraFeed(camera.id, true)
-      if (typeof onRetryHealth === 'function') onRetryHealth()
-    } catch (err) {
-      setRelayError(err?.message || 'Unable to verify camera.')
     } finally {
       setRelayBusy(false)
     }
@@ -266,17 +254,23 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
             <Square size={12} aria-hidden="true" />
             <span>Stop</span>
           </Button>
-          {(lifecycle === 'ONLINE_PENDING_VERIFICATION' || lifecycle === 'DRAFT') && (
-            <Button variant="secondary" size="sm" disabled={relayBusy} onClick={handleVerify}>
-              <CheckCircle2 size={12} aria-hidden="true" />
-              <span>Verify &amp; Activate</span>
-            </Button>
-          )}
+          <Button variant="secondary" size="sm" disabled={relayBusy} onClick={() => setPreviewModalOpen(true)}>
+            <CheckCircle2 size={12} aria-hidden="true" />
+            <span>Preview</span>
+          </Button>
           <Button variant="secondary" size="sm" onClick={() => onInspect(camera)}>
             Details
           </Button>
         </div>
       )}
+      <VerifyPreviewModal
+        camera={camera}
+        open={previewModalOpen}
+        onClose={() => setPreviewModalOpen(false)}
+        onVerified={() => {
+          if (typeof onRetryHealth === 'function') onRetryHealth()
+        }}
+      />
 
       {relayError && (
         <div className="ui-error-item" role="alert">

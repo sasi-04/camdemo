@@ -41,7 +41,7 @@ function formatShortTime(ts) {
  *   2. ONVIF Discovery (reachable LAN cameras)
  *   3. Manual IP / RTSP Registration (with collapsed advanced settings & encryption at rest)
  */
-export function DynamicAddCameraPanel({ onCameraCreated }) {
+export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated }) {
   const [tab, setTab] = useState('agent') // agent | onvif | rtsp
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState({ type: '', text: '' })
@@ -357,7 +357,14 @@ export function DynamicAddCameraPanel({ onCameraCreated }) {
           {agentDevices.length > 0 ? (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 12 }}>
               {agentDevices.map((dev) => {
-                const already = Boolean(dev.registered_camera_id)
+                const normDevId = String(dev.device_identifier || '').trim().toLowerCase()
+                // Derive live registration status strictly from current registeredCameras inventory
+                // so deleted cameras immediately expose Register again without stale cache.
+                const matchedCam = registeredCameras.find(
+                  (c) => String(c.device_identifier || '').trim().toLowerCase() === normDevId,
+                )
+                const registeredId = matchedCam ? matchedCam.id : null
+                const already = Boolean(registeredId)
                 const isIntegrated = dev.source_type === 'integrated'
                 return (
                   <div
@@ -387,7 +394,7 @@ export function DynamicAddCameraPanel({ onCameraCreated }) {
                     {already ? (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--status-success)', fontSize: 12, marginTop: 4 }}>
                         <CheckCircle2 size={14} aria-hidden="true" />
-                        <span>Registered (Camera ID {dev.registered_camera_id})</span>
+                        <span>Registered (Camera ID {registeredId})</span>
                       </div>
                     ) : (
                       <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>

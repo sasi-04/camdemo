@@ -259,3 +259,61 @@ def test_cloudflare_managed_tunnel_route_idempotent_and_cleanup():
         clean = cleanup_cloudflare_camera_route(camera_id=7, cf_hostname=res["hostname"], cf_route_id=res["route_id"])
         assert clean["cleaned"] is True
         assert any(m == "DELETE" and "dns_rec_42" in p for m, p, _ in calls)
+
+
+def test_deleted_camera_releases_identity_for_reregistration_and_prunes_stale_cache(client, db_session):
+    """Deleting a USB, Integrated, or IP camera MUST release device_identifier & prune stale hub cache."""
+    sa = _login(client, "superadmin_test", "Super@123")
+    usb_id = r"usb\vid_0c49&pid_636f&mi_00\rereg_test_usb"
+    camera_relay_hub.set_discovered_devices([
+        {
+            "device_identifier": usb_id,
+            "friendly_name": "USB 2.0 Camera",
+            "source_type": "usb",
+            "device_type": "external_usb",
+            "camera_connected": True,
+            "capabilities": {"discrete_modes": ["640x480"], "controls": {}},
+        }
+    ])
+
+    # 1. Register -> Delete -> Poison stale in-memory cache -> Discovery MUST show registered_camera_id=None
+    r1 = client.post("/api/v1/super-admin/cameras/register-discovered", headers=_hdr(sa), json={"camera_name": "USB 2.0 Camera", "device_identifier": usb_id, "source_type": "usb"})
+    assert r1.status_code == 201
+    cid1 = r1.json()["camera"]["id"]
+    assert client.delete(f"/api/v1/super-admin/cameras/{cid1}", headers=_hdr(sa)).status_code == 200
+
+    # Simulate stale cache from before delete / crash
+    camera_relay_hub._device_to_camera_id[usb_id] = cid1
+    disc = client.get("/api/v1/camera-agent/discovered-devices", headers=_hdr(sa)).json()
+    usb_entry = next(d for d in disc["devices"] if d["device_identifier"] == usb_id)
+    assert usb_entry["registered_camera_id"] is None
+    assert usb_id not in camera_relay_hub._device_to_camera_id
+
+    # 2. Re-register exact same physical USB device -> MUST succeed (201) with new active record
+    r2 = client.post("/api/v1/super-admin/cameras/register-discovered", headers=_hdr(sa), json={"camera_name": "USB 2.0 Camera", "device_identifier": usb_id, "source_type": "usb"})
+    assert r2.status_code == 201
+    cid2 = r2.json()["camera"]["id"]
+    assert cid2 != cid1
+    disc2 = client.get("/api/v1/camera-agent/discovered-devices", headers=_hdr(sa)).json()
+    assert next(d for d in disc2["devices"] if d["device_identifier"] == usb_id)["registered_camera_id"] == cid2
+
+    # 3. IP RTSP camera: Register -> Delete -> Re-register exact same IP/port/path -> MUST succeed
+    ip_payload = {
+        "camera_name": "Dock IP Cam",
+        "source_type": "ip_rtsp",
+        "connection_method": "rtsp",
+        "transport_mode": "relay",
+        "ip_address": "192.168.10.25",
+        "network_port": 554,
+        "rtsp_path": "/stream1",
+    }
+    ip1 = client.post("/api/v1/super-admin/cameras", headers=_hdr(sa), json=ip_payload)
+    assert ip1.status_code == 201
+    ip_id1 = ip1.json()["camera"]["id"]
+    # Duplicate active IP registration blocked (409)
+    assert client.post("/api/v1/super-admin/cameras", headers=_hdr(sa), json={**ip_payload, "camera_name": "Dock IP Dup"}).status_code == 409
+    assert client.delete(f"/api/v1/super-admin/cameras/{ip_id1}", headers=_hdr(sa)).status_code == 200
+    # Same IP/port/path re-registration succeeds after deletion!
+    ip2 = client.post("/api/v1/super-admin/cameras", headers=_hdr(sa), json=ip_payload)
+    assert ip2.status_code == 201
+    assert ip2.json()["camera"]["id"] != ip_id1

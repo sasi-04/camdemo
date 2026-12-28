@@ -1945,6 +1945,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
               {superAdmin && section === 'cameras' && (
                 <>
                   <DynamicAddCameraPanel
+                    registeredCameras={cameras}
                     onCameraCreated={(cam) => {
                       if (cam) handleCameraCreated(cam)
                       void loadDashboard({ silent: true })

@@ -148,7 +148,6 @@ export function RegisteredCameraCardGrid({
         // Never show Online when Heartbeat is Never!
         const isOnline = Boolean(isActive && lastHb && (stats.is_online ?? camera.is_online))
         const lifecycle = String(camera.lifecycle_status || 'ACTIVE').toUpperCase()
-        const canVerify = ['DRAFT', 'CONNECTING', 'ONLINE_PENDING_VERIFICATION'].includes(lifecycle)
         const sessionInfo = activeStreams[camera.id]
         const previewing = Boolean(sessionInfo)
         const busy = working || Boolean(cardBusy[camera.id])
@@ -240,19 +239,25 @@ export function RegisteredCameraCardGrid({
                 </div>
               </div>
 
-              {/* Primary Action + Secondary Actions Menu */}
+              {/* Primary Actions + Secondary Actions Menu */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 'auto', paddingTop: 6 }}>
-                {previewing ? (
-                  <Button variant="secondary" size="sm" disabled={busy} onClick={() => handleStopCardStream(camera)}>
-                    <Square size={12} aria-hidden="true" />
-                    <span>Stop Stream</span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {previewing ? (
+                    <Button variant="secondary" size="sm" disabled={busy} onClick={() => handleStopCardStream(camera)}>
+                      <Square size={12} aria-hidden="true" />
+                      <span>Stop Stream</span>
+                    </Button>
+                  ) : (
+                    <Button variant="primary" size="sm" disabled={busy} onClick={() => handleStartCardStream(camera)}>
+                      <Play size={12} aria-hidden="true" />
+                      <span>Stream</span>
+                    </Button>
+                  )}
+                  <Button variant="secondary" size="sm" disabled={busy} onClick={() => setVerifyTarget(camera)}>
+                    <Video size={12} aria-hidden="true" />
+                    <span>Preview</span>
                   </Button>
-                ) : (
-                  <Button variant="primary" size="sm" disabled={busy} onClick={() => handleStartCardStream(camera)}>
-                    <Play size={12} aria-hidden="true" />
-                    <span>Stream</span>
-                  </Button>
-                )}
+                </div>
 
                 <details style={{ position: 'relative' }}>
                   <summary
@@ -279,16 +284,14 @@ export function RegisteredCameraCardGrid({
                       zIndex: 20,
                     }}
                   >
-                    {canVerify && (
-                      <button
-                        type="button"
-                        className="cc-secondary-button"
-                        disabled={busy}
-                        onClick={() => setVerifyTarget(camera)}
-                      >
-                        Verify Preview
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="cc-secondary-button"
+                      disabled={busy}
+                      onClick={() => setVerifyTarget(camera)}
+                    >
+                      Preview
+                    </button>
                     <button
                       type="button"
                       className="cc-secondary-button"

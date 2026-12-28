@@ -136,17 +136,19 @@ export function VerifyPreviewModal({ camera, open, onClose, onVerified }) {
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
             <Button variant="secondary" size="sm" onClick={onClose}>
-              Cancel
+              {['ACTIVE', 'ASSIGNED'].includes(String(camera.lifecycle_status || '').toUpperCase()) ? 'Close' : 'Cancel'}
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={frameCount < 1 || confirming}
-              onClick={handleConfirmActivate}
-            >
-              <CheckCircle2 size={13} aria-hidden="true" />
-              <span>{confirming ? 'Activating...' : 'Step B: Confirm & Activate'}</span>
-            </Button>
+            {!['ACTIVE', 'ASSIGNED'].includes(String(camera.lifecycle_status || '').toUpperCase()) && (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={frameCount < 1 || confirming}
+                onClick={handleConfirmActivate}
+              >
+                <CheckCircle2 size={13} aria-hidden="true" />
+                <span>{confirming ? 'Activating...' : 'Step B: Confirm & Activate'}</span>
+              </Button>
+            )}
           </div>
         </div>
       )}

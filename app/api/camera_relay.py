@@ -589,6 +589,7 @@ def get_camera_agent_status(
 @router.get("/camera-agent/discovered-devices")
 async def get_discovered_agent_devices(
     refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_super_admin),
 ):
     status_info = camera_relay_hub.get_agent_status()
@@ -598,7 +599,28 @@ async def get_discovered_agent_devices(
         if not res.get("ok"):
             discovery_error = res.get("error") or "Agent discovery request failed"
         status_info = camera_relay_hub.get_agent_status()
-    devices = camera_relay_hub.get_discovered_devices()
+
+    # Always reconcile against live PostgreSQL cameras table so deleted cameras
+    # NEVER remain marked as "Registered (Camera ID X)" in discovery responses.
+    db_rows = (
+        db.query(Camera.id, Camera.device_identifier)
+        .filter(Camera.device_identifier.isnot(None))
+        .all()
+    )
+    db_device_map = {
+        str(row.device_identifier).strip().lower(): int(row.id)
+        for row in db_rows
+        if row.device_identifier
+    }
+    await camera_relay_hub.reconcile_registered_devices(db_device_map)
+
+    devices = [
+        {
+            **dev,
+            "registered_camera_id": db_device_map.get(str(dev.get("device_identifier") or "").strip().lower()),
+        }
+        for dev in camera_relay_hub.get_discovered_devices()
+    ]
     if not camera_relay_hub.agent_connected:
         agent_state = "disconnected"
     elif discovery_error:

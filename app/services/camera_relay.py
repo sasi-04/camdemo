@@ -238,6 +238,30 @@ class CameraRelayHub:
                 "camera_id": cid,
             })
 
+    async def reconcile_registered_devices(self, db_device_map: dict[str, int]) -> list[int]:
+        """
+        Reconcile in-memory device->camera_id mappings against live PostgreSQL truth.
+        Prunes stale entries for deleted cameras immediately and notifies live agent.
+        """
+        normalized = {str(k).strip().lower(): int(v) for k, v in (db_device_map or {}).items() if k}
+        valid_ids = set(normalized.values())
+        pruned_ids: list[int] = []
+        async with self._lock:
+            for dev_id, old_cid in list(self._device_to_camera_id.items()):
+                if int(old_cid) not in valid_ids or normalized.get(dev_id) != int(old_cid):
+                    self._device_to_camera_id.pop(dev_id, None)
+                    if int(old_cid) not in valid_ids:
+                        pruned_ids.append(int(old_cid))
+                        self._cameras.pop(int(old_cid), None)
+                        self._rtsp_configs.pop(int(old_cid), None)
+            for dev_id, cid in normalized.items():
+                self._device_to_camera_id[dev_id] = cid
+            agent_ws = self._agent_ws
+        if agent_ws is not None:
+            for cid in sorted(set(pruned_ids)):
+                await self._send_agent_json(agent_ws, {"type": "device_unmapped", "camera_id": cid})
+        return sorted(set(pruned_ids))
+
     async def update_camera_telemetry(
         self,
         camera_id: int,
