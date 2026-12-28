@@ -25,6 +25,11 @@ from typing import Any, Optional
 from fastapi import WebSocket
 
 from app.core.config import settings
+from app.services.frame_processor import (
+    USER_OVERRIDABLE_VISUAL_KEYS,
+    profile_signature,
+    transform_jpeg_for_profile,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +74,8 @@ class CameraRelayHub:
         self._pending_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._discovered_devices: dict[str, dict[str, Any]] = {}
         self._rtsp_configs: dict[int, dict[str, Any]] = {}
+        # Isolated per-(user_id, camera_id) visual override profiles (never touch hardware!)
+        self._user_visual_profiles: dict[tuple[int, int], dict[str, Any]] = {}
 
     def _get_or_create_state(self, camera_id: int) -> RelayCameraState:
         state = self._cameras.get(camera_id)
@@ -194,6 +201,52 @@ class CameraRelayHub:
             self._rtsp_configs.pop(int(camera_id), None)
         else:
             self._rtsp_configs[int(camera_id)] = rtsp_config
+
+    def set_user_visual_profile(self, user_id: int, camera_id: int, overrides: Optional[dict[str, Any]]) -> None:
+        """Set isolated in-memory visual transform profile for one (user_id, camera_id)."""
+        key = (int(user_id), int(camera_id))
+        if not overrides:
+            self._user_visual_profiles.pop(key, None)
+            return
+        cleaned = {
+            k: v
+            for k, v in overrides.items()
+            if k in USER_OVERRIDABLE_VISUAL_KEYS and v is not None
+        }
+        if cleaned:
+            self._user_visual_profiles[key] = cleaned
+        else:
+            self._user_visual_profiles.pop(key, None)
+
+    def get_user_visual_profile(self, user_id: int, camera_id: int) -> dict[str, Any]:
+        return dict(self._user_visual_profiles.get((int(user_id), int(camera_id))) or {})
+
+    def clear_user_camera_profile(self, user_id: int, camera_id: int) -> None:
+        self._user_visual_profiles.pop((int(user_id), int(camera_id)), None)
+
+    def _get_frame_for_viewer(
+        self,
+        raw_jpeg: bytes,
+        *,
+        role: str,
+        user_id: int,
+        camera_id: int,
+        capabilities: dict[str, Any],
+        cache: Optional[dict[str, bytes]] = None,
+    ) -> bytes:
+        """Return untouched raw frame for Admin/Super Admin, or isolated transformed copy for user."""
+        if role != "user":
+            return raw_jpeg
+        profile = self._user_visual_profiles.get((int(user_id), int(camera_id)))
+        sig = profile_signature(profile)
+        if not sig:
+            return raw_jpeg
+        if cache is not None and sig in cache:
+            return cache[sig]
+        transformed, _changed = transform_jpeg_for_profile(raw_jpeg, profile, capabilities)
+        if cache is not None:
+            cache[sig] = transformed
+        return transformed
 
     def get_camera_viewers(self, camera_id: int) -> list[dict[str, Any]]:
         bucket = self._viewers.get(int(camera_id)) or {}
@@ -347,7 +400,8 @@ class CameraRelayHub:
             state = self._get_or_create_state(int(camera_id))
             if state.manual_stream_override is False:
                 return 0
-            state.latest_jpeg = jpeg_bytes
+            # Never mutate the original shared camera frame!
+            state.latest_jpeg = bytes(jpeg_bytes)
             state.frame_seq += 1
             state.last_frame_mono = now_mono
             state.last_frame_at = now_iso
@@ -355,13 +409,25 @@ class CameraRelayHub:
             state.last_heartbeat_at = now_iso
             state.camera_connected = True
             state.last_error = None
+            caps_snapshot = dict(state.capabilities) if isinstance(state.capabilities, dict) else {}
             viewers = list((self._viewers.get(int(camera_id)) or {}).items())
 
+        # Local per-frame cache keyed strictly by profile signature so identical overrides
+        # avoid duplicate CPU while distinct user profiles remain 100% isolated.
+        frame_cache: dict[str, bytes] = {}
         dead: list[str] = []
         sent = 0
         for conn_id, info in viewers:
             try:
-                await info["ws"].send_bytes(jpeg_bytes)
+                outbound = self._get_frame_for_viewer(
+                    jpeg_bytes,
+                    role=str(info.get("role") or ""),
+                    user_id=int(info.get("user_id") or 0),
+                    camera_id=int(camera_id),
+                    capabilities=caps_snapshot,
+                    cache=frame_cache,
+                )
+                await info["ws"].send_bytes(outbound)
                 sent += 1
             except Exception:
                 dead.append(conn_id)
@@ -408,7 +474,14 @@ class CameraRelayHub:
             await self._send_agent_json(agent_ws, payload)
         if latest is not None:
             try:
-                await ws.send_bytes(latest)
+                outbound = self._get_frame_for_viewer(
+                    latest,
+                    role=str(role),
+                    user_id=int(user_id),
+                    camera_id=int(camera_id),
+                    capabilities=dict(state.capabilities) if isinstance(state.capabilities, dict) else {},
+                )
+                await ws.send_bytes(outbound)
             except Exception:
                 pass
         return conn_id
@@ -573,6 +646,26 @@ class CameraRelayHub:
         if (time.monotonic() - state.last_frame_mono) > settings.CAMERA_FRAME_TTL_SECONDS:
             return None
         return state.latest_jpeg
+
+    def get_latest_snapshot_for_viewer(
+        self,
+        camera_id: int,
+        *,
+        user_id: int,
+        role: str,
+    ) -> Optional[bytes]:
+        state = self._cameras.get(int(camera_id))
+        if state is None or state.latest_jpeg is None or state.last_frame_mono <= 0:
+            return None
+        if (time.monotonic() - state.last_frame_mono) > settings.CAMERA_FRAME_TTL_SECONDS:
+            return None
+        return self._get_frame_for_viewer(
+            state.latest_jpeg,
+            role=str(role),
+            user_id=int(user_id),
+            camera_id=int(camera_id),
+            capabilities=dict(state.capabilities) if isinstance(state.capabilities, dict) else {},
+        )
 
     def get_camera_health_snapshot(self, camera_id: int) -> dict[str, Any]:
         now_mono = time.monotonic()

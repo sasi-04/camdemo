@@ -11,6 +11,7 @@ import {
   getAssignedCameraParameters,
   updateAssignedCameraParameter,
   updateAssignedCameraResolution,
+  resetAssignedCameraParameterOverride,
   getCameraConfigurationHistory,
 } from '../services/apiService'
 import '../styles/parameter-management.css'
@@ -291,7 +292,7 @@ function UserDashboard({ session, onLogout }) {
         return
       }
 
-      if (ev === 'parameter.updated' && data.camera_id !== undefined) {
+      if (ev === 'parameter.user_updated' && data.camera_id !== undefined) {
         const camId = Number(data.camera_id)
         if (Number(selectedCameraRef.current?.camera_id) === camId && data.parameter_id !== undefined) {
           const pid = Number(data.parameter_id)
@@ -299,10 +300,58 @@ function UserDashboard({ session, onLogout }) {
             confirmedValuesRef.current.set(String(pid), data.new_value)
             if (data.parameter_key) confirmedValuesRef.current.set(data.parameter_key, data.new_value)
             setParameters((prev) => prev.map((p) => (
-              Number(p.parameter_id) === pid ? { ...p, value: data.new_value } : p
+              Number(p.parameter_id) === pid
+                ? { ...p, value: data.new_value, is_overridden: Boolean(data.is_overridden) }
+                : p
             )))
           }
         }
+        return
+      }
+
+      if (ev === 'parameter.updated' && data.camera_id !== undefined) {
+        const camId = Number(data.camera_id)
+        if (Number(selectedCameraRef.current?.camera_id) === camId && data.parameter_id !== undefined) {
+          const pid = Number(data.parameter_id)
+          if (!pendingParamIdsRef.current.has(pid)) {
+            setParameters((prev) => prev.map((p) => {
+              if (Number(p.parameter_id) !== pid) return p
+              // Preserve existing user-specific overrides when camera defaults change!
+              if (p.is_overridden) {
+                return { ...p, camera_default_value: data.new_value }
+              }
+              confirmedValuesRef.current.set(String(pid), data.new_value)
+              if (data.parameter_key) confirmedValuesRef.current.set(data.parameter_key, data.new_value)
+              return { ...p, value: data.new_value, camera_default_value: data.new_value }
+            }))
+          }
+        }
+        return
+      }
+
+      if (
+        (ev === 'camera.stream.started' || ev === 'camera.stream.stopped') &&
+        data.camera_id !== undefined
+      ) {
+        const camId = Number(data.camera_id)
+        const started = ev === 'camera.stream.started'
+        setCameras((prev) => prev.map((c) => (
+          Number(c.camera_id) === camId
+            ? {
+                ...c,
+                stream_started_by_admin: started,
+                is_online: data.is_online ?? c.is_online,
+                stream_health: c.stream_health
+                  ? { ...c.stream_health, stream_started_by_admin: started, streaming: started }
+                  : c.stream_health,
+              }
+            : c
+        )))
+        setSelectedCamera((prev) => (
+          prev && Number(prev.camera_id) === camId
+            ? { ...prev, stream_started_by_admin: started, is_online: data.is_online ?? prev.is_online }
+            : prev
+        ))
         return
       }
 
@@ -385,7 +434,14 @@ function UserDashboard({ session, onLogout }) {
       confirmedValuesRef.current.set(parameter.key, confirmed)
       pendingParamIdsRef.current.delete(pid)
       setParameters((prev) => prev.map((item) => (
-        Number(item.parameter_id) === pid ? { ...item, value: confirmed } : item
+        Number(item.parameter_id) === pid
+          ? {
+              ...item,
+              value: confirmed,
+              is_overridden: res.is_overridden !== undefined ? Boolean(res.is_overridden) : item.is_overridden,
+              camera_default_value: res.camera_default_value !== undefined ? res.camera_default_value : item.camera_default_value,
+            }
+          : item
       )))
       setParamStates((prev) => ({
         ...prev,
@@ -495,6 +551,36 @@ function UserDashboard({ session, onLogout }) {
           error: err.message || `Hardware rejected ${width}x${height}`,
           retryValue: { width, height },
         },
+      }))
+    }
+  }, [])
+
+  const handleResetOverride = useCallback(async (parameter) => {
+    const activeCam = selectedCameraRef.current
+    if (!activeCam) return
+    const pid = Number(parameter.parameter_id)
+    const stateKey = String(pid)
+    setParamStates((prev) => ({
+      ...prev,
+      [stateKey]: { status: 'pending', error: '' },
+    }))
+    try {
+      const res = await resetAssignedCameraParameterOverride(activeCam.camera_id, pid)
+      confirmedValuesRef.current.set(stateKey, res.value)
+      confirmedValuesRef.current.set(parameter.key, res.value)
+      setParameters((prev) => prev.map((item) => (
+        Number(item.parameter_id) === pid
+          ? { ...item, value: res.value, camera_default_value: res.camera_default_value, is_overridden: false }
+          : item
+      )))
+      setParamStates((prev) => ({
+        ...prev,
+        [stateKey]: { status: 'applied', error: '', ts: Date.now() },
+      }))
+    } catch (err) {
+      setParamStates((prev) => ({
+        ...prev,
+        [stateKey]: { status: 'failed', error: err.message || 'Unable to reset override' },
       }))
     }
   }, [])
@@ -779,6 +865,7 @@ function UserDashboard({ session, onLogout }) {
                   onSliderChange={handleSliderChange}
                   onToggleChange={handleToggleChange}
                   onResolutionChange={handleResolutionChange}
+                  onResetOverride={handleResetOverride}
                   onRetry={commitParameter}
                   onRefresh={refreshSelectedCamera}
                   offlineNotice={
@@ -888,6 +975,7 @@ function UserDashboard({ session, onLogout }) {
                     onSliderChange={handleSliderChange}
                     onToggleChange={handleToggleChange}
                     onResolutionChange={handleResolutionChange}
+                    onResetOverride={handleResetOverride}
                     onRetry={commitParameter}
                     offlineNotice={
                       selectedCamera.is_online === false

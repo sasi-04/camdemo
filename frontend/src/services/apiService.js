@@ -232,6 +232,14 @@ export const updateAssignedCameraResolution = (cameraId, width, height) =>
     body: JSON.stringify({ width: Number(width), height: Number(height) }),
   })
 
+export const resetAssignedCameraParameterOverride = (cameraId, parameterId) =>
+  apiRequest(`/configuration/cameras/${cameraId}/assigned-parameters/${parameterId}/override`, {
+    method: 'DELETE',
+  })
+
+export const getSuperAdminCameraUserProfiles = (cameraId) =>
+  apiRequest(`/super-admin/cameras/${cameraId}/user-profiles`)
+
 // Super Admin catalog and parameter types.
 export const getSuperAdminParameters = () => apiRequest('/super-admin/parameters')
 export const createCameraParameter = (body) =>

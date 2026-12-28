@@ -76,14 +76,25 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
   const isRelay = camera.transport_mode === 'relay' || (!streamUrl && Boolean(camera.device_identifier))
   const sh = camera.stream_health || {}
   const backendStreaming = isCameraStreaming(camera)
+  const adminStarted = Boolean(camera.stream_started_by_admin || sh.stream_started_by_admin)
   const shouldAttemptStream = !isRelay && backendStreaming && isHttpStreamUrl(streamUrl)
 
   const [relayBusy, setRelayBusy] = useState(false)
   const [relayError, setRelayError] = useState('')
   const [relayLiveStatus, setRelayLiveStatus] = useState(null)
   const [streamSession, setStreamSession] = useState(null) // { ws_url, mode, expires_at, cloudflare_blockers }
-  const [activePreview, setActivePreview] = useState(false)
+  const [activePreview, setActivePreview] = useState(adminStarted)
   const [previewModalOpen, setPreviewModalOpen] = useState(false)
+
+  // Immediately mirror shared Super Admin stream start/stop events without refresh
+  useEffect(() => {
+    if (!isRelay) return
+    if (adminStarted) {
+      setActivePreview(true)
+    } else if (!streamSession) {
+      setActivePreview(false)
+    }
+  }, [isRelay, adminStarted, streamSession])
 
   useEffect(() => {
     if (isRelay) return undefined
@@ -148,9 +159,11 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
 
   const effectiveSh = relayLiveStatus ? { ...sh, ...relayLiveStatus } : sh
   const effectiveStreaming = isRelay
-    ? Boolean(effectiveSh.is_online ?? backendStreaming)
+    ? Boolean(adminStarted || effectiveSh.is_online || backendStreaming)
     : (backendStreaming && imgState !== 'error')
-  const streamLabel = effectiveStreaming ? 'Stream' : 'Non-Stream'
+  const streamLabel = isRelay
+    ? (adminStarted ? 'Stream Live' : (effectiveStreaming ? 'Stream' : 'Non-Stream'))
+    : (effectiveStreaming ? 'Stream' : 'Non-Stream')
   const lifecycle = String(camera.lifecycle_status || 'ACTIVE').toUpperCase()
   const typeLabel = SOURCE_TYPE_LABELS[camera.source_type] || camera.source_type || 'USB'
 

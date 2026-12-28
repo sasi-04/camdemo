@@ -223,9 +223,9 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       is_online: true,
       hardware_capabilities: { discrete_modes: ['640x480', '1280x720'] },
       parameters: [
-        { parameter_id: 1, name: 'Brightness', key: 'brightness', data_type: 'integer', access_level: 'edit', can_edit: true, value: 0, hardware_support: { reported: true, supported: true, min: -64, max: 64, step: 1, default: 0, unit: 'native' } },
-        { parameter_id: 8, name: 'Resolution Width', key: 'resolution_width', data_type: 'integer', access_level: 'edit', can_edit: true, value: 640 },
-        { parameter_id: 9, name: 'Resolution Height', key: 'resolution_height', data_type: 'integer', access_level: 'edit', can_edit: true, value: 480 },
+        { parameter_id: 1, name: 'Brightness', key: 'brightness', data_type: 'integer', access_level: 'edit', can_edit: true, scope: 'user_override', user_overridable: true, value: 0, hardware_support: { reported: true, supported: true, min: -64, max: 64, step: 1, default: 0, unit: 'native' } },
+        { parameter_id: 8, name: 'Resolution Width', key: 'resolution_width', data_type: 'integer', access_level: 'edit', can_edit: false, scope: 'shared_hardware', user_overridable: false, value: 640 },
+        { parameter_id: 9, name: 'Resolution Height', key: 'resolution_height', data_type: 'integer', access_level: 'edit', can_edit: false, scope: 'shared_hardware', user_overridable: false, value: 480 },
       ],
     })
     vi.spyOn(apiService, 'getCameraConfigurationHistory').mockResolvedValue({ history: [] })
@@ -250,11 +250,10 @@ describe('UserDashboard read-only & dynamic live sync', () => {
     await waitFor(() => expect(screen.getByText('Applied')).toBeInTheDocument())
     expect(slider).toHaveValue('20')
 
-    // Atomic resolution mode switch -> sends paired {width: 1280, height: 720}
+    // Shared resolution is Admin Controlled / disabled for normal users
     const modeSelect = screen.getByLabelText('Resolution Mode')
-    fireEvent.change(modeSelect, { target: { value: '1280x720' } })
-    await waitFor(() => expect(resSpy).toHaveBeenCalledWith(5, 1280, 720))
-    expect(modeSelect).toHaveValue('1280x720')
+    expect(modeSelect).toBeDisabled()
+    expect(resSpy).not.toHaveBeenCalled()
   })
 
   it('immediately clears CAM 5 and its parameters when blocked on manual refresh', async () => {

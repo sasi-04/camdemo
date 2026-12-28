@@ -21,6 +21,7 @@ from app.services import event_bus
 from app.services.audit_service import record_assignment_audit
 from app.services.camera_defaults import get_hardware_support_info, validate_value_for_camera
 from app.services.camera_relay import camera_relay_hub
+from app.services.frame_processor import USER_OVERRIDABLE_VISUAL_KEYS, SHARED_HARDWARE_KEYS, is_visual_processor_available
 
 router = APIRouter(tags=["Camera Parameter Allocation"])
 
@@ -430,6 +431,7 @@ def get_assigned_camera_parameters(
         admin_edit_map = {int(p["parameter_id"]): bool(p["can_edit"]) for p in policy_rows}
 
     user_perm_map: dict[int, str] = {}
+    user_override_map: dict[int, Any] = {}
     if role == "user":
         perm_rows = db.execute(
             text(
@@ -442,33 +444,68 @@ def get_assigned_camera_parameters(
             {"user_id": user_id, "camera_id": camera_id},
         ).mappings().all()
         user_perm_map = {int(p["parameter_id"]): p["access_level"] for p in perm_rows}
+        override_rows = db.execute(
+            text(
+                """
+                SELECT parameter_id, value
+                FROM user_camera_parameter_values
+                WHERE user_id = :user_id AND camera_id = :camera_id
+                """
+            ),
+            {"user_id": user_id, "camera_id": camera_id},
+        ).mappings().all()
+        user_override_map = {int(r["parameter_id"]): r["value"] for r in override_rows}
 
     result = []
     for row in rows:
         parameter = dict(row)
         param_id = int(parameter["parameter_id"])
+        param_key = parameter.get("key") or ""
+        is_visual_overridable = param_key in USER_OVERRIDABLE_VISUAL_KEYS
+        camera_default_val = parameter.pop("stored_value")
+        if camera_default_val is None:
+            camera_default_val = parameter.get("default_value")
+
         access_level = "edit"
+        is_overridden = False
+        scope = "camera_default"
 
         if role == "user":
             perm_level = user_perm_map.get(param_id)
             if perm_level not in ("view", "edit"):
                 continue
             access_level = perm_level
-            can_edit = (perm_level == "edit")
+            if is_visual_overridable:
+                scope = "user_override"
+                can_edit = (perm_level == "edit")
+                if param_id in user_override_map and user_override_map[param_id] is not None:
+                    value = user_override_map[param_id]
+                    is_overridden = True
+                else:
+                    value = camera_default_val
+            else:
+                # Shared hardware parameters (exposure, gain, frame_rate, resolution, auto_exposure)
+                # are administrator-controlled so one user never disrupts shared camera hardware.
+                scope = "shared_hardware"
+                can_edit = False
+                value = camera_default_val
         elif role == "admin":
             can_edit = admin_edit_map.get(param_id, False)
             access_level = "edit" if can_edit else "view"
+            value = camera_default_val
         else:
             can_edit = True
+            value = camera_default_val
 
-        value = parameter.pop("stored_value")
-        if value is None:
-            value = parameter.get("default_value")
         parameter["value"] = value
+        parameter["camera_default_value"] = camera_default_val
+        parameter["is_overridden"] = is_overridden
+        parameter["scope"] = scope
+        parameter["user_overridable"] = is_visual_overridable
         parameter["data_type"] = (parameter.get("configuration_schema") or {}).get("data_type")
         parameter["access_level"] = access_level
         parameter["can_edit"] = can_edit
-        parameter["hardware_support"] = get_hardware_support_info(parameter.get("key") or "", capabilities)
+        parameter["hardware_support"] = get_hardware_support_info(param_key, capabilities)
         result.append(parameter)
 
     return {
@@ -477,9 +514,32 @@ def get_assigned_camera_parameters(
         "is_online": is_online,
         "transport_mode": camera_info.get("transport_mode", "relay"),
         "hardware_capabilities": capabilities,
+        "visual_processor_available": is_visual_processor_available(),
         "total": len(result),
         "parameters": result,
     }
+
+
+def _sync_user_profile_to_relay(db: Session, user_id: int, camera_id: int) -> dict[str, Any]:
+    rows = db.execute(
+        text(
+            """
+            SELECT p.key, u.value
+            FROM user_camera_parameter_values u
+            JOIN camera_parameters p ON p.id = u.parameter_id
+            WHERE u.user_id = :user_id AND u.camera_id = :camera_id
+              AND p.key = ANY(:visual_keys)
+            """
+        ),
+        {
+            "user_id": int(user_id),
+            "camera_id": int(camera_id),
+            "visual_keys": list(USER_OVERRIDABLE_VISUAL_KEYS),
+        },
+    ).mappings().all()
+    overrides = {str(r["key"]): r["value"] for r in rows if r["value"] is not None}
+    camera_relay_hub.set_user_visual_profile(int(user_id), int(camera_id), overrides)
+    return overrides
 
 
 @router.put("/configuration/cameras/{camera_id}/parameters/{parameter_id}")
@@ -515,6 +575,20 @@ async def update_assigned_camera_parameter(
 
     _check_configuration_access(db, current_user, camera_id, parameter_id, editing=True)
     parameter = dict(parameter_row)
+    param_key = parameter.get("key") or ""
+    caller_role = getattr(current_user, "role", "")
+    caller_id = int(getattr(current_user, "id", 0) or 0)
+
+    # Authorization gate first: normal users may only override visual parameters in their own profile.
+    if caller_role == "user" and param_key not in USER_OVERRIDABLE_VISUAL_KEYS:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"'{parameter.get('name') or param_key}' is a shared physical hardware setting "
+                "controlled by Admin or Super Admin and cannot be modified per user."
+            ),
+        )
+
     _validate_parameter_value(payload.value, parameter)
     data_type = (parameter.get("configuration_schema") or {}).get("data_type")
     paired_values: dict[str, Any] = {}
@@ -551,9 +625,112 @@ async def update_assigned_camera_parameter(
         ),
         {"camera_id": camera_id, "parameter_id": parameter_id},
     ).mappings().first()
-    old_value = old_row["value"] if old_row else parameter.get("default_value")
+    camera_default_value = old_row["value"] if old_row else parameter.get("default_value")
 
-    param_key = parameter.get("key") or ""
+    # =========================================================================
+    # NORMAL USER PATH: Strictly isolated per-user parameter profile.
+    # NEVER modifies shared physical hardware or `camera_parameter_values`.
+    # =========================================================================
+    if caller_role == "user":
+        prev_user_row = db.execute(
+            text(
+                """
+                SELECT value FROM user_camera_parameter_values
+                WHERE user_id = :user_id AND camera_id = :camera_id AND parameter_id = :parameter_id
+                """
+            ),
+            {"user_id": caller_id, "camera_id": camera_id, "parameter_id": parameter_id},
+        ).mappings().first()
+        old_user_value = prev_user_row["value"] if prev_user_row else camera_default_value
+        new_value_json = json.dumps(payload.value)
+        old_value_json = json.dumps(old_user_value)
+        try:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO user_camera_parameter_values
+                        (user_id, camera_id, parameter_id, value, updated_by, created_at, updated_at)
+                    VALUES
+                        (:user_id, :camera_id, :parameter_id, CAST(:value AS JSONB), :updated_by, NOW(), NOW())
+                    ON CONFLICT (user_id, camera_id, parameter_id)
+                    DO UPDATE SET value = EXCLUDED.value,
+                                  updated_by = EXCLUDED.updated_by,
+                                  updated_at = NOW()
+                    """
+                ),
+                {
+                    "user_id": caller_id,
+                    "camera_id": camera_id,
+                    "parameter_id": parameter_id,
+                    "value": new_value_json,
+                    "updated_by": caller_id,
+                },
+            )
+            db.execute(
+                text(
+                    """
+                    INSERT INTO configuration_logs
+                        (camera_id, parameter_id, changed_by, scope, target_user_id, old_value, new_value, changed_at)
+                    VALUES
+                        (:camera_id, :parameter_id, :changed_by, 'user', :target_user_id,
+                         CAST(:old_value AS JSONB), CAST(:new_value AS JSONB), NOW())
+                    """
+                ),
+                {
+                    "camera_id": camera_id,
+                    "parameter_id": parameter_id,
+                    "changed_by": caller_id,
+                    "target_user_id": caller_id,
+                    "old_value": old_value_json,
+                    "new_value": new_value_json,
+                },
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise HTTPException(status_code=500, detail="Unable to save user-specific parameter value")
+
+        _sync_user_profile_to_relay(db, caller_id, camera_id)
+
+        # STRICT PRIVACY: emit personal override event ONLY to this user's own connections.
+        event_bus.publish_event(
+            "parameter.user_updated",
+            {
+                "camera_id": camera_id,
+                "parameter_id": parameter_id,
+                "parameter_key": param_key,
+                "new_value": payload.value,
+                "scope": "user_override",
+                "is_overridden": True,
+                "stream_transform_applied": is_visual_processor_available(),
+            },
+            roles=["user"],
+            target_user_id=caller_id,
+        )
+
+        return {
+            "message": "Personal camera parameter saved (isolated to your profile and stream)",
+            "camera_id": camera_id,
+            "parameter_id": parameter_id,
+            "parameter_key": param_key,
+            "user_id": caller_id,
+            "scope": "user_override",
+            "is_overridden": True,
+            "camera_default_value": camera_default_value,
+            "old_value": old_user_value,
+            "new_value": payload.value,
+            "confirmed_value": payload.value,
+            "hardware_applied": False,
+            "hardware_status": "user_stream_overlay",
+            "stream_transform_applied": is_visual_processor_available(),
+            "applied_value": payload.value,
+            "hardware_error": None,
+        }
+
+    # =========================================================================
+    # ADMIN / SUPER ADMIN PATH: Shared camera-level default + hardware-first ACK
+    # =========================================================================
+    old_value = camera_default_value
     hw_applied = False
     hw_status = "not_relay"
     hw_error = None
@@ -655,23 +832,120 @@ async def update_assigned_camera_parameter(
             "parameter_id": parameter_id,
             "parameter_key": param_key,
             "new_value": confirmed_value,
+            "scope": "default",
             "hardware_applied": hw_applied,
         },
         roles=["super_admin", "admin", "user"],
     )
 
     return {
-        "message": "Camera parameter applied and saved" if hw_applied else "Camera parameter value updated successfully",
+        "message": "Camera default parameter applied and saved" if hw_applied else "Camera default parameter updated successfully",
         "camera_id": camera_id,
         "parameter_id": parameter_id,
         "parameter_key": param_key,
+        "scope": "camera_default",
         "old_value": old_value,
         "new_value": confirmed_value,
         "confirmed_value": confirmed_value,
+        "camera_default_value": confirmed_value,
         "hardware_applied": hw_applied,
         "hardware_status": hw_status,
         "applied_value": confirmed_value if hw_applied else None,
         "hardware_error": hw_error,
+    }
+
+
+@router.delete("/configuration/cameras/{camera_id}/assigned-parameters/{parameter_id}/override")
+def reset_user_camera_parameter_override(
+    camera_id: int,
+    parameter_id: int,
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Allow a normal user to reset their personal override back to the camera default."""
+    if getattr(current_user, "role", "") != "user":
+        raise HTTPException(status_code=403, detail="Only normal users have personal parameter overrides to reset")
+    _check_camera(db, camera_id)
+    _check_configuration_access(db, current_user, camera_id, parameter_id, editing=True)
+    user_id = int(getattr(current_user, "id", 0) or 0)
+
+    param_row = db.execute(
+        text(
+            """
+            SELECT p.key, p.default_value, v.value AS cam_default
+            FROM camera_parameters p
+            LEFT JOIN camera_parameter_values v
+              ON v.camera_id = :camera_id AND v.parameter_id = p.id
+            WHERE p.id = :parameter_id
+            """
+        ),
+        {"camera_id": camera_id, "parameter_id": parameter_id},
+    ).mappings().first()
+    if not param_row:
+        raise HTTPException(status_code=404, detail="Parameter not found")
+    baseline = param_row["cam_default"] if param_row["cam_default"] is not None else param_row["default_value"]
+
+    prev = db.execute(
+        text(
+            """
+            SELECT value FROM user_camera_parameter_values
+            WHERE user_id = :user_id AND camera_id = :camera_id AND parameter_id = :parameter_id
+            """
+        ),
+        {"user_id": user_id, "camera_id": camera_id, "parameter_id": parameter_id},
+    ).mappings().first()
+    if prev:
+        db.execute(
+            text(
+                """
+                DELETE FROM user_camera_parameter_values
+                WHERE user_id = :user_id AND camera_id = :camera_id AND parameter_id = :parameter_id
+                """
+            ),
+            {"user_id": user_id, "camera_id": camera_id, "parameter_id": parameter_id},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO configuration_logs
+                    (camera_id, parameter_id, changed_by, scope, target_user_id, old_value, new_value, changed_at)
+                VALUES
+                    (:camera_id, :parameter_id, :changed_by, 'user', :target_user_id,
+                     CAST(:old_value AS JSONB), CAST(:new_value AS JSONB), NOW())
+                """
+            ),
+            {
+                "camera_id": camera_id,
+                "parameter_id": parameter_id,
+                "changed_by": user_id,
+                "target_user_id": user_id,
+                "old_value": json.dumps(prev["value"]),
+                "new_value": json.dumps(baseline),
+            },
+        )
+        db.commit()
+
+    _sync_user_profile_to_relay(db, user_id, camera_id)
+    event_bus.publish_event(
+        "parameter.user_updated",
+        {
+            "camera_id": camera_id,
+            "parameter_id": parameter_id,
+            "parameter_key": param_row["key"],
+            "new_value": baseline,
+            "scope": "user_override",
+            "is_overridden": False,
+        },
+        roles=["user"],
+        target_user_id=user_id,
+    )
+    return {
+        "message": "Personal override reset to camera default",
+        "camera_id": camera_id,
+        "parameter_id": parameter_id,
+        "value": baseline,
+        "camera_default_value": baseline,
+        "is_overridden": False,
     }
 
 
@@ -683,6 +957,11 @@ async def update_assigned_camera_resolution_pair(
     current_user: Any = Depends(get_current_user),
 ):
     """Atomically validate, apply on hardware, and persist a (width, height) resolution pair."""
+    if getattr(current_user, "role", "") == "user":
+        raise HTTPException(
+            status_code=403,
+            detail="Resolution is a shared physical hardware setting controlled by Admin or Super Admin.",
+        )
     ensure_assignment_table(db)
     camera_info = _check_camera(db, camera_id)
     capabilities = camera_info.get("hardware_capabilities") or {}
@@ -917,16 +1196,20 @@ def get_camera_configuration_history(
                 """
                 SELECT l.id, l.camera_id, l.parameter_id, p.name AS parameter_name, p.key AS parameter_key,
                        l.changed_by, u.username AS changed_by_username,
+                       COALESCE(l.scope, 'default') AS scope,
+                       l.target_user_id,
                        l.old_value, l.new_value, l.changed_at
                 FROM configuration_logs l
                 LEFT JOIN camera_parameters p ON p.id = l.parameter_id
                 LEFT JOIN users u ON u.id = l.changed_by
-                WHERE l.camera_id = :camera_id AND l.parameter_id = ANY(:param_ids)
+                WHERE l.camera_id = :camera_id
+                  AND l.parameter_id = ANY(:param_ids)
+                  AND (COALESCE(l.scope, 'default') = 'default' OR l.target_user_id = :caller_id)
                 ORDER BY l.changed_at DESC, l.id DESC
                 LIMIT :limit
                 """
             ),
-            {"camera_id": camera_id, "param_ids": allowed_param_ids, "limit": eff_limit},
+            {"camera_id": camera_id, "param_ids": allowed_param_ids, "caller_id": user_id, "limit": eff_limit},
         ).mappings().all()
     else:
         rows = db.execute(
@@ -934,11 +1217,14 @@ def get_camera_configuration_history(
                 """
                 SELECT l.id, l.camera_id, l.parameter_id, p.name AS parameter_name, p.key AS parameter_key,
                        l.changed_by, u.username AS changed_by_username,
+                       COALESCE(l.scope, 'default') AS scope,
+                       l.target_user_id,
                        l.old_value, l.new_value, l.changed_at
                 FROM configuration_logs l
                 LEFT JOIN camera_parameters p ON p.id = l.parameter_id
                 LEFT JOIN users u ON u.id = l.changed_by
                 WHERE l.camera_id = :camera_id
+                  AND COALESCE(l.scope, 'default') = 'default'
                 ORDER BY l.changed_at DESC, l.id DESC
                 LIMIT :limit
                 """

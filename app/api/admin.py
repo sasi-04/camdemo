@@ -156,6 +156,7 @@ def get_all_cameras(
                 "verified_at": getattr(camera, "verified_at", None),
                 "verified_by": getattr(camera, "verified_by", None),
                 "active_viewers": len(camera_relay_hub.get_camera_viewers(camera.id)),
+                "stream_started_by_admin": bool(stream_health.get("stream_started_by_admin")),
                 "transport_mode": transport_mode,
                 "hardware_capabilities": getattr(camera, "hardware_capabilities", None) or {},
                 "is_active": camera.is_active,

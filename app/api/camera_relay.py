@@ -41,10 +41,13 @@ from app.dependencies import get_current_admin, get_current_super_admin, get_cur
 from app.models.admin_camera_assignment import AdminCameraAssignment
 from app.models.camera import Camera, USER_VISIBLE_LIFECYCLE_STATUSES
 from app.models.camera_assignment import CameraAssignment
+from app.models.camera_parameter import CameraParameter
+from app.models.user_camera_parameter_value import UserCameraParameterValue
 from app.models.user import User
 from app.services import event_bus
 from app.services.audit_service import record_assignment_audit
 from app.services.camera_relay import camera_relay_hub
+from app.services.frame_processor import USER_OVERRIDABLE_VISUAL_KEYS
 from app.services.cloudflare_stream import (
     ensure_cloudflare_camera_route,
     get_cloudflare_tunnel_blockers,
@@ -216,6 +219,22 @@ def _resolve_camera_for_device(device_identifier: str, hinted_camera_id: int | N
         return None
     finally:
         db.close()
+
+
+def _warm_user_visual_profile(db: Session, user_id: int, camera_id: int) -> None:
+    """Load saved per-user visual overrides into relay memory so restarts/re-logins preserve them."""
+    rows = (
+        db.query(CameraParameter.key, UserCameraParameterValue.value)
+        .join(UserCameraParameterValue, UserCameraParameterValue.parameter_id == CameraParameter.id)
+        .filter(
+            UserCameraParameterValue.user_id == int(user_id),
+            UserCameraParameterValue.camera_id == int(camera_id),
+            CameraParameter.key.in_(list(USER_OVERRIDABLE_VISUAL_KEYS)),
+        )
+        .all()
+    )
+    overrides = {str(key): val for key, val in rows if val is not None}
+    camera_relay_hub.set_user_visual_profile(int(user_id), int(camera_id), overrides)
 
 
 def _authenticate_stream_request(
@@ -391,6 +410,8 @@ async def camera_viewer_stream_ws(websocket: WebSocket, camera_id: int):
                 camera_relay_hub.set_rtsp_stream_config(camera_id, rtsp_cfg)
             except ValueError:
                 pass
+        if getattr(user, "role", "") == "user":
+            _warm_user_visual_profile(db, user.id, camera_id)
     finally:
         db.close()
 
@@ -544,7 +565,13 @@ def get_authenticated_snapshot(
             status_code=status.HTTP_403_FORBIDDEN if err_code == 4403 else status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized camera snapshot access",
         )
-    jpeg = camera_relay_hub.get_latest_snapshot(camera_id)
+    if getattr(user, "role", "") == "user":
+        _warm_user_visual_profile(db, user.id, camera_id)
+    jpeg = camera_relay_hub.get_latest_snapshot_for_viewer(
+        camera_id,
+        user_id=user.id,
+        role=user.role,
+    )
     if jpeg is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -578,14 +605,21 @@ async def control_camera_stream(
     stream_started = payload.action == "start"
     if not stream_started:
         await camera_relay_hub.disconnect_role_viewers(camera_id, role="user")
+    event_payload = {
+        "camera_id": camera_id,
+        "camera_name": cam.camera_name if cam else None,
+        "is_online": bool(camera_relay_hub.get_camera_health_snapshot(camera_id).get("is_online")),
+        "stream_started_by_admin": stream_started,
+        "streaming": bool(res.get("streaming")),
+    }
+    event_bus.publish_event(
+        "camera.stream.started" if stream_started else "camera.stream.stopped",
+        event_payload,
+        roles=["super_admin", "admin", "user"],
+    )
     event_bus.publish_event(
         "camera.status",
-        {
-            "camera_id": camera_id,
-            "camera_name": cam.camera_name if cam else None,
-            "stream_started_by_admin": stream_started,
-            "streaming": bool(res.get("streaming")),
-        },
+        event_payload,
         roles=["super_admin", "admin", "user"],
     )
     return res

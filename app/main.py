@@ -28,6 +28,7 @@ from app.models.parameter_type import ParameterType
 from app.models.camera_parameter import CameraParameter
 from app.models.camera_parameter_assignment import CameraParameterAssignment
 from app.models.camera_parameter_value import CameraParameterValue
+from app.models.user_camera_parameter_value import UserCameraParameterValue
 from app.models.parameter_access_policy import ParameterAccessPolicy
 from app.models.camera_parameter_permission import CameraParameterPermission
 from app.models.configuration_log import ConfigurationLog
@@ -79,6 +80,10 @@ def ensure_schema_columns() -> None:
         "CREATE INDEX IF NOT EXISTS ix_cameras_lifecycle_status ON cameras (lifecycle_status)",
         "ALTER TABLE passenger_validations ADD COLUMN IF NOT EXISTS message_id VARCHAR(64)",
         "CREATE UNIQUE INDEX IF NOT EXISTS ix_passenger_validations_message_id ON passenger_validations (message_id)",
+        "ALTER TABLE configuration_logs ADD COLUMN IF NOT EXISTS scope VARCHAR(20) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE configuration_logs ADD COLUMN IF NOT EXISTS target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+        "CREATE INDEX IF NOT EXISTS ix_configuration_logs_scope ON configuration_logs (scope)",
+        "CREATE INDEX IF NOT EXISTS ix_configuration_logs_target_user_id ON configuration_logs (target_user_id)",
     ]
     with engine.begin() as conn:
         for stmt in statements:

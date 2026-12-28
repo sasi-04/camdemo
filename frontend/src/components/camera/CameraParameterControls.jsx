@@ -59,6 +59,7 @@ export function CameraParameterControls({
   onSliderChange,
   onToggleChange,
   onResolutionChange,
+  onResetOverride,
   onRetry,
   onRefresh,
   standalone = false,
@@ -112,7 +113,7 @@ export function CameraParameterControls({
           </h3>
           <p style={{ marginBottom: 0 }}>
             {camera
-              ? `Camera ID ${camera.camera_id} · Changes apply directly to hardware and persist only after confirmed readback.`
+              ? `Camera ID ${camera.camera_id} · Visual adjustments save privately to your personal profile and stream — shared hardware settings are Admin-controlled.`
               : 'Select an assigned camera to view and adjust its permitted parameters.'}
           </p>
         </div>
@@ -144,7 +145,9 @@ export function CameraParameterControls({
             const dataType = param.data_type || param.configuration_schema?.data_type
             const hw = param.hardware_support || {}
             const unsupported = hw.reported && hw.supported === false
-            const isEdit = param.access_level === 'edit' || param.can_edit === true
+            const isSharedHardware = param.scope === 'shared_hardware' || param.user_overridable === false
+            const isOverridden = Boolean(param.is_overridden)
+            const isEdit = (param.access_level === 'edit' || param.can_edit === true) && !isSharedHardware
             const interactive = isEdit && !unsupported
             const unitLabel = formatUnit(param)
             const statusObj = paramStates[String(param.parameter_id)] || paramStates[param.key]
@@ -170,6 +173,8 @@ export function CameraParameterControls({
                     </div>
                     <div className="up-badge-row">
                       {unsupported && <span className="up-chip error">UNSUPPORTED</span>}
+                      {isSharedHardware && <span className="up-chip view">Admin Controlled</span>}
+                      {isOverridden && <span className="up-chip stream">Personal</span>}
                       <span className={`up-chip ${isEdit ? 'edit' : 'view'}`}>
                         {isEdit ? 'EDIT' : 'VIEW'}
                       </span>
@@ -238,6 +243,8 @@ export function CameraParameterControls({
                   </div>
                   <div className="up-badge-row">
                     {unsupported && <span className="up-chip error">UNSUPPORTED</span>}
+                    {isSharedHardware && <span className="up-chip view">Admin Controlled</span>}
+                    {isOverridden && <span className="up-chip stream">Personal</span>}
                     <span className={`up-chip ${isEdit ? 'edit' : 'view'}`}>
                       {isEdit ? 'EDIT' : 'VIEW'}
                     </span>
@@ -250,7 +257,11 @@ export function CameraParameterControls({
                     {unitLabel ? <small style={{ marginLeft: 4, fontWeight: 500, color: 'var(--text-muted)' }}>{unitLabel}</small> : null}
                   </span>
                   <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    {hw.reported ? (hw.supported ? 'HW Supported' : 'Unsupported') : 'Pending report'}
+                    {isSharedHardware
+                      ? 'Shared hardware (read-only)'
+                      : isOverridden
+                        ? `Default: ${param.camera_default_value ?? '-'}`
+                        : (hw.reported ? (hw.supported ? 'HW Supported' : 'Unsupported') : 'Pending report')}
                   </span>
                 </div>
 
@@ -277,6 +288,15 @@ export function CameraParameterControls({
 
                 <div className="up-param-footer">
                   {renderStatusChip(statusObj)}
+                  {isOverridden && interactive && onResetOverride && (
+                    <button
+                      type="button"
+                      className="up-mode-btn"
+                      onClick={() => onResetOverride(param)}
+                    >
+                      Reset to Default
+                    </button>
+                  )}
                   {statusObj?.status === 'failed' && (
                     <>
                       <span className="up-param-error">{statusObj.error}</span>
@@ -301,7 +321,12 @@ export function CameraParameterControls({
             const wUnsupported = widthParam.hardware_support?.reported && widthParam.hardware_support?.supported === false
             const hUnsupported = heightParam.hardware_support?.reported && heightParam.hardware_support?.supported === false
             const unsupported = wUnsupported || hUnsupported
+            const isSharedRes =
+              widthParam.scope === 'shared_hardware' ||
+              heightParam.scope === 'shared_hardware' ||
+              widthParam.user_overridable === false
             const canEditBoth =
+              !isSharedRes &&
               (widthParam.access_level === 'edit' || widthParam.can_edit === true) &&
               (heightParam.access_level === 'edit' || heightParam.can_edit === true)
             const interactive = canEditBoth && !unsupported
@@ -332,6 +357,7 @@ export function CameraParameterControls({
                   </div>
                   <div className="up-badge-row">
                     {unsupported && <span className="up-chip error">UNSUPPORTED</span>}
+                    {isSharedRes && <span className="up-chip view">Admin Controlled</span>}
                     <span className={`up-chip ${canEditBoth ? 'edit' : 'view'}`}>
                       {canEditBoth ? 'EDIT' : 'VIEW'}
                     </span>

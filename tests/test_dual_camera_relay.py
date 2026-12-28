@@ -237,7 +237,9 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     listed = client.get(f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters?include_offline=true", headers=_hdr(u1)).json()["parameters"]
     by_key = {p["key"]: p for p in listed}
     assert set(by_key.keys()) == {"gain", "brightness"}
-    assert by_key["gain"]["can_edit"] is True
+    # `gain` is a shared hardware setting -> read-only for normal users even if perm is `edit`
+    assert by_key["gain"]["can_edit"] is False
+    assert by_key["gain"]["scope"] == "shared_hardware"
     assert by_key["brightness"]["can_edit"] is False
 
     # User 3 CANNOT edit view-only brightness
@@ -255,11 +257,18 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     )
     assert r_oor.status_code == 422
 
-    # User 3 CAN request c1 gain=5 (within 1..8) — while agent is offline, hardware-first guarantee
-    # MUST return 409 WITHOUT overwriting PostgreSQL or fabricating hardware_applied=True.
-    r_offline = client.put(
+    # Normal user CANNOT modify shared hardware-only parameter `gain` (403)
+    assert client.put(
         f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters/{params['gain'].id}",
         headers=_hdr(u1),
+        json={"value": 5},
+    ).status_code == 403
+
+    # Super Admin hardware-first guarantee on shared camera defaults:
+    # While agent is offline, MUST return 409 WITHOUT overwriting PostgreSQL or fabricating hardware_applied=True.
+    r_offline = client.put(
+        f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters/{params['gain'].id}",
+        headers=_hdr(sa),
         json={"value": 5},
     )
     assert r_offline.status_code == 409, r_offline.text
@@ -268,7 +277,7 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     assert r_offline.json()["confirmed_value"] != 5
 
     # History stays empty because hardware did not confirm the change
-    hist = client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(u1)).json()
+    hist = client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(sa)).json()
     assert hist["total"] == 0
 
     # With a simulated hardware ACK failure -> returns 502 and leaves DB untouched
@@ -278,12 +287,12 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     with patch.object(camera_relay_hub, "send_parameter_command", side_effect=_fake_fail):
         r_fail = client.put(
             f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters/{params['gain'].id}",
-            headers=_hdr(u1),
+            headers=_hdr(sa),
             json={"value": 6},
         )
     assert r_fail.status_code == 502
     assert r_fail.json()["hardware_applied"] is False
-    assert client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(u1)).json()["total"] == 0
+    assert client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(sa)).json()["total"] == 0
 
     # With a confirmed hardware ACK returning readback applied_value=5 -> persists 5 to DB & logs history
     async def _fake_ok(*_args, **_kwargs):
@@ -292,7 +301,7 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     with patch.object(camera_relay_hub, "send_parameter_command", side_effect=_fake_ok):
         r_ok = client.put(
             f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters/{params['gain'].id}",
-            headers=_hdr(u1),
+            headers=_hdr(sa),
             json={"value": 5},
         )
     assert r_ok.status_code == 200, r_ok.text
@@ -301,12 +310,12 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     assert r_ok.json()["hardware_applied"] is True
     assert r_ok.json()["hardware_status"] == "applied"
 
-    # History returns confirmed gain update to user 3
-    hist = client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(u1)).json()
+    # History returns confirmed gain update
+    hist = client.get(f"/api/v1/configuration/cameras/{c1.id}/history", headers=_hdr(sa)).json()
     assert hist["total"] == 1
     assert hist["history"][0]["new_value"] == 5
 
-    # Atomic resolution-pair endpoint: grant EDIT on resolution_width + resolution_height
+    # Atomic resolution-pair endpoint: grant EDIT on resolution_width + resolution_height to test denial for user
     assert client.put(
         "/api/v1/super-admin/camera-permissions/bulk",
         headers=_hdr(sa),
@@ -324,14 +333,21 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
         },
     ).status_code == 200
 
-    # Invalid pair (1280x480) rejected 422
+    # User CANNOT call atomic resolution endpoint (403 shared hardware)
     assert client.put(
         f"/api/v1/configuration/cameras/{c1.id}/resolution",
         headers=_hdr(u1),
+        json={"width": 1280, "height": 720},
+    ).status_code == 403
+
+    # Invalid pair (1280x480) rejected 422 for Super Admin
+    assert client.put(
+        f"/api/v1/configuration/cameras/{c1.id}/resolution",
+        headers=_hdr(sa),
         json={"width": 1280, "height": 480},
     ).status_code == 422
 
-    # Valid pair (1280x720) with confirmed hardware ACK persists BOTH width & height atomically
+    # Valid pair (1280x720) with confirmed hardware ACK persists BOTH width & height atomically for Super Admin
     async def _fake_res_ok(_cid, key, value, **_kwargs):
         assert key == "set_resolution"
         return {"ok": True, "status": "applied", "applied_value": {"width": value["width"], "height": value["height"]}}
@@ -339,7 +355,7 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     with patch.object(camera_relay_hub, "send_parameter_command", side_effect=_fake_res_ok):
         r_res = client.put(
             f"/api/v1/configuration/cameras/{c1.id}/resolution",
-            headers=_hdr(u1),
+            headers=_hdr(sa),
             json={"width": 1280, "height": 720},
         )
     assert r_res.status_code == 200, r_res.text
@@ -347,7 +363,7 @@ def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, d
     assert r_res.json()["hardware_applied"] is True
     after_params = {
         p["key"]: p["value"]
-        for p in client.get(f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters?include_offline=true", headers=_hdr(u1)).json()["parameters"]
+        for p in client.get(f"/api/v1/configuration/cameras/{c1.id}/assigned-parameters?include_offline=true", headers=_hdr(sa)).json()["parameters"]
     }
     assert after_params["resolution_width"] == 1280
     assert after_params["resolution_height"] == 720

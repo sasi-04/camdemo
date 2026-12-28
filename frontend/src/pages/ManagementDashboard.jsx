@@ -654,21 +654,39 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         handleCameraUpdated(envelope.data.camera)
       } else if (envelope.event === 'camera.deleted' && envelope.data?.camera_id) {
         handleCameraDeleted(envelope.data.camera_id)
-      } else if (envelope.event === 'camera.status' && envelope.data?.camera_id) {
+      } else if (
+        (envelope.event === 'camera.status' ||
+          envelope.event === 'camera.stream.started' ||
+          envelope.event === 'camera.stream.stopped') &&
+        envelope.data?.camera_id
+      ) {
         const cid = Number(envelope.data.camera_id)
         if (!deletedCameraIdsRef.current.has(cid)) {
           setCameras((prev) =>
-            prev.map((cam) =>
-              Number(cam.id) === cid
-                ? {
-                    ...cam,
-                    is_online: envelope.data.is_online ?? cam.is_online,
-                    is_active: envelope.data.is_active ?? cam.is_active,
-                    lifecycle_status: envelope.data.lifecycle_status ?? cam.lifecycle_status,
-                    last_error: envelope.data.last_error !== undefined ? envelope.data.last_error : cam.last_error,
-                  }
-                : cam
-            )
+            prev.map((cam) => {
+              if (Number(cam.id) !== cid) return cam
+              const nextStarted =
+                envelope.event === 'camera.stream.started'
+                  ? true
+                  : envelope.event === 'camera.stream.stopped'
+                    ? false
+                    : (envelope.data.stream_started_by_admin ?? cam.stream_started_by_admin)
+              return {
+                ...cam,
+                is_online: envelope.data.is_online ?? cam.is_online,
+                is_active: envelope.data.is_active ?? cam.is_active,
+                lifecycle_status: envelope.data.lifecycle_status ?? cam.lifecycle_status,
+                last_error: envelope.data.last_error !== undefined ? envelope.data.last_error : cam.last_error,
+                stream_started_by_admin: nextStarted,
+                stream_health: cam.stream_health
+                  ? {
+                      ...cam.stream_health,
+                      stream_started_by_admin: nextStarted,
+                      streaming: envelope.data.streaming ?? cam.stream_health.streaming,
+                    }
+                  : cam.stream_health,
+              }
+            })
           )
         }
       } else if (envelope.event === 'worker.status' && envelope.data) {

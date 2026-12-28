@@ -1,6 +1,7 @@
-﻿from sqlalchemy import (
+from sqlalchemy import (
     Column,
     Integer,
+    String,
     DateTime,
     ForeignKey,
     Index
@@ -35,6 +36,20 @@ class ConfigurationLog(Base):
     )
 
     changed_by = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+
+    scope = Column(
+        String(20),
+        nullable=False,
+        server_default="default",
+        index=True
+    )
+
+    target_user_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,

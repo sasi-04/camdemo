@@ -1055,3 +1055,63 @@ def list_assignment_audit_logs(
             for r in rows
         ],
     }
+
+
+# ==========================================
+# 10. SUPER ADMIN READ-ONLY AUDIT: USER PARAMETER PROFILES
+# ==========================================
+
+@router.get("/cameras/{camera_id}/user-profiles")
+def get_camera_user_parameter_profiles(
+    camera_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    """Read-only audit view of personal parameter overrides per user for one camera.
+    Strictly separate from shared camera defaults (`camera_parameter_values`)."""
+    from sqlalchemy import text
+    camera = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+
+    rows = db.execute(
+        text(
+            """
+            SELECT upv.user_id, u.username, upv.parameter_id, p.key AS parameter_key,
+                   p.name AS parameter_name, upv.value AS user_value,
+                   COALESCE(cpv.value, p.default_value) AS camera_default_value,
+                   upv.updated_at
+            FROM user_camera_parameter_values upv
+            JOIN users u ON u.id = upv.user_id
+            JOIN camera_parameters p ON p.id = upv.parameter_id
+            LEFT JOIN camera_parameter_values cpv
+              ON cpv.camera_id = upv.camera_id AND cpv.parameter_id = upv.parameter_id
+            WHERE upv.camera_id = :camera_id
+            ORDER BY u.username, p.id
+            """
+        ),
+        {"camera_id": camera_id},
+    ).mappings().all()
+
+    by_user: dict[int, dict] = {}
+    for r in rows:
+        uid = int(r["user_id"])
+        bucket = by_user.setdefault(
+            uid,
+            {"user_id": uid, "username": r["username"], "overrides": []},
+        )
+        bucket["overrides"].append({
+            "parameter_id": int(r["parameter_id"]),
+            "parameter_key": r["parameter_key"],
+            "parameter_name": r["parameter_name"],
+            "user_value": r["user_value"],
+            "camera_default_value": r["camera_default_value"],
+            "updated_at": r["updated_at"],
+        })
+
+    return {
+        "camera_id": camera_id,
+        "camera_name": camera.camera_name,
+        "total_users": len(by_user),
+        "profiles": list(by_user.values()),
+    }
