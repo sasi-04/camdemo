@@ -10,7 +10,6 @@ from sqlalchemy import text
 
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
 
 from app.api.router import api_router
 from app.dependencies import get_db, get_current_user, get_current_admin
@@ -36,7 +35,7 @@ from app.models.configuration_log import ConfigurationLog
 from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.core.origins import get_cors_allowed_origins
-from app.core.rate_limiter import limiter
+from app.core.rate_limiter import RateLimitMiddleware, limiter
 from app.services.mqtt_client import start_mqtt, stop_mqtt, get_mqtt_status
 from app.services.redis_queue import check_redis_health, close_redis_client
 from app.services.monitoring_service import record_api_request
@@ -71,12 +70,20 @@ Base.metadata.create_all(bind=engine)
 ensure_schema_columns()
 
 
-# Create FastAPI application
+# Create FastAPI application (API docs disabled in production unless ENABLE_API_DOCS=true)
+_docs_enabled = bool(settings.ENABLE_API_DOCS)
 app = FastAPI(
     title="Login API + Passenger Validation + Camera Parameters",
     description="FastAPI + PostgreSQL + JWT + MQTT Passenger Validation + Dynamic Camera Parameter Management",
-    version="3.0.0"
+    version="3.0.0",
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
 )
+
+# Register RateLimitMiddleware BEFORE CORSMiddleware so CORSMiddleware wraps it
+# outermost (Starlette executes middleware LIFO) and attaches CORS headers to 429 responses.
+app.add_middleware(RateLimitMiddleware)
 
 allowed_origins = get_cors_allowed_origins()
 app.add_middleware(
@@ -85,19 +92,17 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
-    expose_headers=["X-Request-ID"],
+    expose_headers=["X-Request-ID", "Retry-After"],
 )
 
 
-# Connect rate limiter to FastAPI
+# Connect rate limiter state for compatibility
 app.state.limiter = limiter
 
 app.add_exception_handler(
     RateLimitExceeded,
     _rate_limit_exceeded_handler
 )
-
-app.add_middleware(SlowAPIMiddleware)
 
 
 @app.middleware("http")

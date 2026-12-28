@@ -34,9 +34,12 @@ USER appuser
 # 9. Application port
 EXPOSE 8000
 
-# 10. Start FastAPI
+# 10. Start FastAPI (trust proxy headers only from Docker bridge gateway; hide server header)
 CMD ["uvicorn", "app.main:app", \
      "--host", "0.0.0.0", \
      "--port", "8000", \
+     "--proxy-headers", \
+     "--forwarded-allow-ips", "172.18.0.1", \
+     "--no-server-header", \
      "--access-log", \
      "--log-level", "info"]

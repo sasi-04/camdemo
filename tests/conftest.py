@@ -58,7 +58,7 @@ with psycopg.connect(
         if not cur.fetchone():
             cur.execute(f'CREATE DATABASE "{TEST_DB_NAME}"')
 
-from app.core.rate_limiter import limiter  # noqa: E402
+from app.core.rate_limiter import clear_fallback_buckets, limiter  # noqa: E402
 from app.db.database import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.camera import Camera  # noqa: E402
@@ -162,6 +162,7 @@ def db_session():
 @pytest.fixture()
 def client(db_session):
     limiter.reset()
+    clear_fallback_buckets()
     with patch("app.main.start_mqtt"), patch("app.main.stop_mqtt"):
         with TestClient(app) as test_client:
             yield test_client

@@ -16,7 +16,7 @@ from app.core.security import (
     create_access_token,
     create_refresh_token
 )
-from app.core.rate_limiter import limiter
+from app.core.rate_limiter import check_rate_limit, get_verified_client_ip, hash_identity, rate_limit_response
 
 
 router = APIRouter()
@@ -28,7 +28,6 @@ password_hash = PasswordHash.recommended()
 # ==========================================
 
 @router.post("/register")
-@limiter.limit("5/minute")
 def register(
     request: Request,
     data: UserRegister,
@@ -85,12 +84,22 @@ def register(
 # ==========================================
 
 @router.post("/login")
-@limiter.limit("5/minute")
 def login(
     request: Request,
     data: UserLogin,
     db: Session = Depends(get_db)
 ):
+    client_ip = get_verified_client_ip(request)
+    username_norm = (data.username or "").strip().lower()
+    allowed, retry_after = check_rate_limit(
+        "login_user",
+        hash_identity(f"{client_ip}:{username_norm}"),
+        settings.RATE_LIMIT_LOGIN_USER_PER_MIN,
+        60,
+    )
+    if not allowed:
+        return rate_limit_response(retry_after)
+
     user = db.query(User).filter(
         User.username == data.username
     ).first()
@@ -154,7 +163,6 @@ def login(
 # ==========================================
 
 @router.post("/refresh")
-@limiter.limit("10/minute")
 def refresh(
     request: Request,
     data: RefreshRequest,

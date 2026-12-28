@@ -1,0 +1,268 @@
+name: camera-control-prod
+
+services:
+  mqtt-broker:
+    image: eclipse-mosquitto:2.0.20
+
+    container_name: prod_mqtt_broker
+
+    ports:
+      - "8883:8883"
+
+    volumes:
+      - ./mqtt/prod/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mqtt/prod/passwd:/mosquitto/config/passwd:ro
+      - ./mqtt/prod/acl:/mosquitto/config/acl:ro
+      - ./mqtt/prod/certs/ca.crt:/mosquitto/certs/ca.crt:ro
+      - ./mqtt/prod/certs/server.crt:/mosquitto/certs/server.crt:ro
+      - ./mqtt/prod/certs/server.key:/mosquitto/certs/server.key:ro
+      - prod_mqtt_data:/mosquitto/data
+
+    networks:
+      default:
+        aliases:
+          - mqtt-broker
+          - emqx-edge
+
+    restart: unless-stopped
+    init: true
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "pgrep mosquitto >/dev/null && grep -q ':22B3 ' /proc/net/tcp"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: prod_login_api
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_KEY_PREFIX: ${RATE_LIMIT_KEY_PREFIX:-rl:}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.18.0.1,127.0.0.1}
+
+      # Production Mosquitto MQTT Configuration (TLS over Docker network: mqtt-broker:8883)
+      MQTT_BROKER_HOST: ${MQTT_BROKER_HOST:-mqtt-broker}
+      MQTT_BROKER_PORT: ${MQTT_BROKER_PORT:-8883}
+      MQTT_TLS_ENABLED: ${MQTT_TLS_ENABLED:-true}
+      MQTT_CA_CERTS: ${MQTT_CA_CERTS:-/etc/mqtt/ca.crt}
+      MQTT_TLS_INSECURE: ${MQTT_TLS_INSECURE:-false}
+      MQTT_USERNAME: ${MQTT_USERNAME:-mqtt_api_prod}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      MQTT_TOPIC: ${MQTT_TOPIC:-bus/+/passenger/validation}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-cam-api-prod}
+      MQTT_QOS: ${MQTT_QOS:-1}
+      MQTT_MAX_PAYLOAD_BYTES: ${MQTT_MAX_PAYLOAD_BYTES:-16384}
+      MQTT_IGNORE_RETAINED: ${MQTT_IGNORE_RETAINED:-false}
+
+      # Redis Queue Configuration
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_STREAM_NAME: ${REDIS_STREAM_NAME:-camera:messages}
+      REDIS_CONSUMER_GROUP: ${REDIS_CONSUMER_GROUP:-camera:processors}
+      REDIS_DLQ_STREAM: ${REDIS_DLQ_STREAM:-camera:messages:dlq}
+      REDIS_CONSUMER_NAME: ${REDIS_CONSUMER_NAME:-worker-1}
+      REDIS_SOCKET_TIMEOUT: ${REDIS_SOCKET_TIMEOUT:-10.0}
+      REDIS_SOCKET_CONNECT_TIMEOUT: ${REDIS_SOCKET_CONNECT_TIMEOUT:-5.0}
+      QUEUE_WARNING_THRESHOLD: ${QUEUE_WARNING_THRESHOLD:-1000}
+      QUEUE_CRITICAL_THRESHOLD: ${QUEUE_CRITICAL_THRESHOLD:-5000}
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mqtt-broker:
+        condition: service_healthy
+
+    volumes:
+      - ./mqtt/prod/certs/ca.crt:/etc/mqtt/ca.crt:ro
+
+    restart: unless-stopped
+    init: true
+    read_only: true
+
+    tmpfs:
+      - /tmp
+
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: prod_login_worker
+
+    command: ["python", "-m", "app.services.message_worker"]
+
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+
+      # Redis Queue & Retry Configuration
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_STREAM_NAME: ${REDIS_STREAM_NAME:-camera:messages}
+      REDIS_CONSUMER_GROUP: ${REDIS_CONSUMER_GROUP:-camera:processors}
+      REDIS_DLQ_STREAM: ${REDIS_DLQ_STREAM:-camera:messages:dlq}
+      REDIS_CONSUMER_NAME: ${REDIS_CONSUMER_NAME:-worker-1}
+      REDIS_BATCH_SIZE: ${REDIS_BATCH_SIZE:-1}
+      REDIS_BLOCK_MS: ${REDIS_BLOCK_MS:-5000}
+      REDIS_PENDING_IDLE_MS: ${REDIS_PENDING_IDLE_MS:-30000}
+      REDIS_SOCKET_TIMEOUT: ${REDIS_SOCKET_TIMEOUT:-10.0}
+      REDIS_SOCKET_CONNECT_TIMEOUT: ${REDIS_SOCKET_CONNECT_TIMEOUT:-5.0}
+      MESSAGE_MAX_RETRIES: ${MESSAGE_MAX_RETRIES:-5}
+      MESSAGE_RETRY_BASE_DELAY: ${MESSAGE_RETRY_BASE_DELAY:-2}
+      MESSAGE_RETRY_MAX_DELAY: ${MESSAGE_RETRY_MAX_DELAY:-60}
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+
+    tmpfs:
+      - /tmp
+
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -m
+        - app.services.message_worker
+        - --healthcheck
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+
+    container_name: prod_login_redis
+
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - "60"
+      - "1000"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+
+    volumes:
+      - prod_redis_data:/data
+
+    restart: unless-stopped
+
+    healthcheck:
+      test:
+        - CMD
+        - redis-cli
+        - ping
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  db:
+    image: postgres:18
+
+    container_name: prod_login_database
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+
+    volumes:
+      - prod_postgres_data:/var/lib/postgresql
+
+    restart: unless-stopped
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  prod_postgres_data:
+  prod_redis_data:
+  prod_mqtt_data:

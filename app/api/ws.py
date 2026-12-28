@@ -8,6 +8,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.core.config import settings
 from app.core.origins import is_ws_origin_allowed
+from app.core.rate_limiter import check_rate_limit, get_verified_client_ip
 from app.db.database import SessionLocal
 from app.models.user import User
 from app.services.ws_manager import ws_manager
@@ -57,6 +58,12 @@ async def websocket_endpoint(websocket: WebSocket):
     if not is_ws_origin_allowed(origin):
         logger.warning("Rejected WebSocket connection from disallowed origin: %r", origin)
         await websocket.close(code=4403)
+        return
+    ws_ip = get_verified_client_ip(websocket)
+    allowed, _retry_after = check_rate_limit("ws", ws_ip, settings.RATE_LIMIT_WS_PER_MIN, 60)
+    if not allowed:
+        logger.warning("Rate limited WebSocket connection attempt from ip=%s", ws_ip)
+        await websocket.close(code=4429)
         return
     token = _extract_ws_token(websocket)
     user, error_code = _authenticate_ws_user(token)

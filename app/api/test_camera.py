@@ -14,7 +14,9 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from pydantic import BaseModel, Field
 
 from app.api.ws import _authenticate_ws_user, _extract_ws_token
+from app.core.config import settings
 from app.core.origins import is_ws_origin_allowed
+from app.core.rate_limiter import check_rate_limit, get_verified_client_ip
 from app.dependencies import get_current_super_admin
 from app.models.user import User
 from app.services import redis_queue, test_camera_queue
@@ -106,6 +108,12 @@ async def test_camera_websocket(websocket: WebSocket, session_id: str):
     if not is_ws_origin_allowed(origin):
         logger.warning("Rejected test-camera WebSocket connection from disallowed origin: %r", origin)
         await websocket.close(code=4403)
+        return
+    ws_ip = get_verified_client_ip(websocket)
+    allowed, _retry_after = check_rate_limit("ws", ws_ip, settings.RATE_LIMIT_WS_PER_MIN, 60)
+    if not allowed:
+        logger.warning("Rate limited test-camera WebSocket connection attempt from ip=%s", ws_ip)
+        await websocket.close(code=4429)
         return
     token = _extract_ws_token(websocket)
     user, error_code = _authenticate_ws_user(token)
