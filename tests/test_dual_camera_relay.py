@@ -422,10 +422,10 @@ def test_authenticated_camera_agent_relay_and_viewer_ws_isolation(client, db_ses
             agent_ws.send_bytes(struct.pack(">I", c1.id) + MINIMAL_JPEG)
             agent_ws.send_bytes(struct.pack(">I", c2.id) + MINIMAL_JPEG_2)
 
-            # Normal user u1 is strictly blocked from stream snapshot and stream-ws (Admin / Super Admin only)
-            assert client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 403
-            assert client.get(f"/api/v1/camera/{c2.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 403
+            # Normal user u1 cannot start/control stream OR view it BEFORE Super Admin starts it
             assert client.post(f"/api/v1/camera/{c1.id}/stream-url", headers=_hdr(u1)).status_code == 403
+            assert client.post(f"/api/v1/camera/{c1.id}/stream-control", headers=_hdr(u1), json={"action": "start"}).status_code == 403
+            assert client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 403
             with pytest.raises(WebSocketDisconnect) as exc:
                 with client.websocket_connect(
                     f"/api/v1/camera/{c1.id}/stream-ws?token={u1}",
@@ -434,7 +434,32 @@ def test_authenticated_camera_agent_relay_and_viewer_ws_isolation(client, db_ses
                     pass
             assert exc.value.code == 4403
 
-            # Super Admin receives c1 snapshot (200) and c1 stream-ws JPEG frame
+            # Super Admin starts the stream for c1 -> assigned u1 can now VIEW (read-only), unassigned u2 still 403
+            start_res = client.post(f"/api/v1/camera/{c1.id}/stream-control", headers=_hdr(sa), json={"action": "start"})
+            assert start_res.status_code == 200
+            agent_ws.send_bytes(struct.pack(">I", c1.id) + MINIMAL_JPEG)
+
+            assert client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 200
+            assert client.get(f"/api/v1/camera/{c2.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 403
+            assert client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(u2)).status_code == 403
+
+            with client.websocket_connect(
+                f"/api/v1/camera/{c1.id}/stream-ws?token={u1}",
+                headers={"origin": "http://localhost:5173"},
+            ) as user_ws:
+                status_msg = json.loads(user_ws.receive_text())
+                assert status_msg["event"] == "stream.status"
+                assert status_msg["data"]["stream_started_by_admin"] is True
+                assert user_ws.receive_bytes() == MINIMAL_JPEG
+
+            # Super Admin stops the stream -> u1 is immediately blocked from viewing again
+            stop_res = client.post(f"/api/v1/camera/{c1.id}/stream-control", headers=_hdr(sa), json={"action": "stop"})
+            assert stop_res.status_code == 200
+            assert client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 403
+
+            # Super Admin resumes auto/start -> receives c1 snapshot (200) and c1 stream-ws JPEG frame
+            assert client.post(f"/api/v1/camera/{c1.id}/stream-control", headers=_hdr(sa), json={"action": "auto"}).status_code == 200
+            agent_ws.send_bytes(struct.pack(">I", c1.id) + MINIMAL_JPEG)
             snap1 = client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(sa))
             assert snap1.status_code == 200
             assert snap1.content == MINIMAL_JPEG

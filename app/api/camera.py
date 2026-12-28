@@ -77,6 +77,7 @@ def get_my_cameras(
                 "is_online": is_online,
                 "last_heartbeat_at": getattr(camera, "last_heartbeat_at", None),
                 "last_error": getattr(camera, "last_error", None),
+                "stream_started_by_admin": bool(stream_health.get("stream_started_by_admin")),
                 "stream_health": stream_health,
                 "hardware_capabilities": getattr(camera, "hardware_capabilities", None) or {},
                 "permission_summary": {

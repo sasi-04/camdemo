@@ -88,6 +88,30 @@ class CameraRelayHub:
     def agent_connected(self) -> bool:
         return self._agent_ws is not None
 
+    def is_stream_started_by_admin(self, camera_id: int) -> bool:
+        """True only when Admin / Super Admin explicitly started streaming for this camera."""
+        state = self._cameras.get(int(camera_id))
+        return bool(state is not None and state.manual_stream_override is True)
+
+    async def disconnect_role_viewers(self, camera_id: int, role: str = "user") -> int:
+        """Immediately disconnect live viewer sockets matching a role (e.g. when Admin stops stream)."""
+        cid = int(camera_id)
+        targets: list[tuple[str, WebSocket]] = []
+        async with self._lock:
+            bucket = self._viewers.get(cid) or {}
+            for conn_id, info in bucket.items():
+                if str(info.get("role") or "") == role:
+                    targets.append((conn_id, info["ws"]))
+        closed = 0
+        for conn_id, ws in targets:
+            await self.remove_viewer(cid, conn_id)
+            try:
+                await ws.close(code=4403, reason="Stream stopped by administrator")
+            except Exception:
+                pass
+            closed += 1
+        return closed
+
     async def register_agent(self, ws: WebSocket, agent_id: str) -> None:
         old_ws: Optional[WebSocket] = None
         async with self._lock:
@@ -572,6 +596,7 @@ class CameraRelayHub:
                 "last_heartbeat_at": None,
                 "active_viewers": viewer_count,
                 "streaming": False,
+                "stream_started_by_admin": bool(state is not None and state.manual_stream_override is True),
                 "checked_at": _utc_now_iso(),
                 "error": "Camera agent is offline" if not self.agent_connected else "Awaiting camera heartbeat",
             }
@@ -610,6 +635,7 @@ class CameraRelayHub:
             "last_heartbeat_at": state.last_heartbeat_at,
             "active_viewers": viewer_count,
             "streaming": bool(streaming),
+            "stream_started_by_admin": bool(state.manual_stream_override is True),
             "checked_at": _utc_now_iso(),
             "error": err,
         }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, LayoutDashboard, Settings, Sliders } from 'lucide-react'
+import { Camera, LayoutDashboard, Settings, Sliders, Video } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
+import { AuthenticatedStreamView } from '../components/camera/AuthenticatedStreamView'
 import { CameraParameterControls } from '../components/camera/CameraParameterControls'
 import { DisconnectedBanner, PageHeader, StatusIndicator } from '../components/ui'
 import { SettingsSection } from './sections/SettingsSection'
@@ -565,10 +566,14 @@ function UserDashboard({ session, onLogout }) {
       <StatusIndicator tone="error" label="WS Disconnected" />
     )
 
+  const isAdminStreaming = (camera) =>
+    Boolean(camera?.stream_started_by_admin || camera?.stream_health?.stream_started_by_admin)
+
   const renderCameraCard = (camera) => {
     const camId = Number(camera.camera_id)
     const isSelected = Number(selectedCamera?.camera_id) === camId
     const online = isCameraTrulyOnline(camera)
+    const adminStreamActive = isAdminStreaming(camera)
     const fps = camera.stream_health?.capture_fps
     const resText = camera.stream_health?.resolution ?? '-'
     const hbRaw = camera.last_heartbeat_at
@@ -581,6 +586,23 @@ function UserDashboard({ session, onLogout }) {
         key={camera.assignment_id || camId}
         data-testid={`user-camera-card-${camId}`}
       >
+        <div className="up-camera-preview">
+          {adminStreamActive ? (
+            <AuthenticatedStreamView
+              cameraId={camId}
+              cameraName={camera.camera_name}
+              isActive
+              isOnline={online}
+              token={session?.access_token || ''}
+            />
+          ) : (
+            <div className="up-preview-standby">
+              <Video size={24} aria-hidden="true" />
+              <span>Waiting for Super Admin to start stream</span>
+            </div>
+          )}
+        </div>
+
         <div className="up-camera-body">
           <div className="up-camera-top">
             <div className="up-camera-title">
@@ -593,6 +615,9 @@ function UserDashboard({ session, onLogout }) {
           <div className="up-badge-row">
             <span className={`up-chip ${online ? 'online' : 'offline'}`}>
               {online ? 'Online' : 'Offline'}
+            </span>
+            <span className={`up-chip ${adminStreamActive ? 'stream' : ''}`}>
+              {adminStreamActive ? 'Stream Live' : 'Non-Stream'}
             </span>
             <span className="up-chip">
               {editCount > 0 ? `${editCount} Edit · ${viewCount} View` : `${viewCount} View`}
@@ -810,23 +835,46 @@ function UserDashboard({ session, onLogout }) {
               {!selectedCamera ? (
                 <p className="empty-message">No cameras have been assigned to your account.</p>
               ) : (
-                <div>
-                  <div className="ui-camera-meta-bar" style={{ marginBottom: 14 }}>
-                    <div className="ui-camera-meta-item">
-                      <span>Status</span>
-                      <strong>{isCameraTrulyOnline(selectedCamera) ? 'Online' : 'Offline'}</strong>
+                <div className="up-workspace-split">
+                  <div>
+                    <div className="up-camera-preview" style={{ borderRadius: 'var(--radius-lg)', border: '1px solid var(--border-subtle)' }}>
+                      {isAdminStreaming(selectedCamera) ? (
+                        <AuthenticatedStreamView
+                          cameraId={selectedCamera.camera_id}
+                          cameraName={selectedCamera.camera_name}
+                          isActive
+                          isOnline={isCameraTrulyOnline(selectedCamera)}
+                          token={session?.access_token || ''}
+                        />
+                      ) : (
+                        <div className="up-preview-standby">
+                          <Video size={26} aria-hidden="true" />
+                          <span>Waiting for Super Admin to start stream</span>
+                        </div>
+                      )}
                     </div>
-                    <div className="ui-camera-meta-item">
-                      <span>Capture FPS</span>
-                      <strong className="mono">{selectedCamera.stream_health?.capture_fps ?? '-'}</strong>
-                    </div>
-                    <div className="ui-camera-meta-item">
-                      <span>Resolution</span>
-                      <strong className="mono">{selectedCamera.stream_health?.resolution ?? '-'}</strong>
-                    </div>
-                    <div className="ui-camera-meta-item">
-                      <span>Last Heartbeat</span>
-                      <strong>{formatHeartbeat(selectedCamera.last_heartbeat_at)}</strong>
+
+                    <div className="ui-camera-meta-bar" style={{ marginTop: 10 }}>
+                      <div className="ui-camera-meta-item">
+                        <span>Status</span>
+                        <strong>{isCameraTrulyOnline(selectedCamera) ? 'Online' : 'Offline'}</strong>
+                      </div>
+                      <div className="ui-camera-meta-item">
+                        <span>Stream</span>
+                        <strong>{isAdminStreaming(selectedCamera) ? 'Stream Live' : 'Non-Stream'}</strong>
+                      </div>
+                      <div className="ui-camera-meta-item">
+                        <span>Capture FPS</span>
+                        <strong className="mono">{selectedCamera.stream_health?.capture_fps ?? '-'}</strong>
+                      </div>
+                      <div className="ui-camera-meta-item">
+                        <span>Resolution</span>
+                        <strong className="mono">{selectedCamera.stream_health?.resolution ?? '-'}</strong>
+                      </div>
+                      <div className="ui-camera-meta-item">
+                        <span>Last Heartbeat</span>
+                        <strong>{formatHeartbeat(selectedCamera.last_heartbeat_at)}</strong>
+                      </div>
                     </div>
                   </div>
 

@@ -73,8 +73,19 @@ def _verify_agent_token(websocket: WebSocket) -> bool:
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
-def user_can_access_camera(db: Session, user: User, camera_id: int) -> tuple[bool, str]:
-    """Fail-closed per-camera authorization + lifecycle visibility check."""
+def user_can_access_camera(
+    db: Session,
+    user: User,
+    camera_id: int,
+    *,
+    for_viewing_only: bool = False,
+) -> tuple[bool, str]:
+    """Fail-closed per-camera authorization + lifecycle visibility check.
+
+    - Start/stop/control stream operations (`for_viewing_only=False`): Admin (scoped) & Super Admin only.
+    - View-only stream access (`for_viewing_only=True`): assigned Normal Users may view ONLY while
+      Admin / Super Admin has explicitly started that camera's stream.
+    """
     cam = db.query(Camera).filter(Camera.id == camera_id).first()
     if cam is None:
         return False, "Camera not found"
@@ -100,7 +111,24 @@ def user_can_access_camera(db: Session, user: User, camera_id: int) -> tuple[boo
             return False, "Camera is outside your assigned Admin scope"
         return True, ""
     if role == "user":
-        return False, "Stream access is restricted to Admin and Super Admin"
+        if not for_viewing_only:
+            return False, "Only Admin or Super Admin can start or control camera streams"
+        if lifecycle not in USER_VISIBLE_LIFECYCLE_STATUSES:
+            return False, "Camera has not been verified and activated yet"
+        row = (
+            db.query(CameraAssignment.id)
+            .filter(
+                CameraAssignment.user_id == user.id,
+                CameraAssignment.camera_id == camera_id,
+                CameraAssignment.status == "allocated",
+            )
+            .first()
+        )
+        if row is None:
+            return False, "Camera is not allocated to your account"
+        if not camera_relay_hub.is_stream_started_by_admin(camera_id):
+            return False, "Stream has not been started by Super Admin"
+        return True, ""
     return False, "Your role cannot access camera streams"
 
 
@@ -206,7 +234,7 @@ def _authenticate_stream_request(
             user = db.query(User).filter(User.id == int(rec["user_id"]), User.is_active.is_(True)).first()
             if user is None:
                 return None, 4401
-            ok, _reason = user_can_access_camera(db, user, camera_id)
+            ok, _reason = user_can_access_camera(db, user, camera_id, for_viewing_only=True)
             if not ok:
                 return None, 4403
             return user, 0
@@ -218,7 +246,7 @@ def _authenticate_stream_request(
         return None, err_code or 4401
     db = SessionLocal()
     try:
-        ok, _reason = user_can_access_camera(db, user, camera_id)
+        ok, _reason = user_can_access_camera(db, user, camera_id, for_viewing_only=True)
         if not ok:
             return None, 4403
         return user, 0
@@ -389,7 +417,7 @@ async def camera_viewer_stream_ws(websocket: WebSocket, camera_id: int):
                     break
                 db = SessionLocal()
                 try:
-                    still_ok, _ = user_can_access_camera(db, user, camera_id)
+                    still_ok, _ = user_can_access_camera(db, user, camera_id, for_viewing_only=True)
                 finally:
                     db.close()
                 if not still_ok:
@@ -546,7 +574,21 @@ async def control_camera_stream(
             rtsp_cfg = _resolve_rtsp_runtime_config(cam)
         except ValueError as exc:
             raise HTTPException(status_code=500, detail=str(exc))
-    return await camera_relay_hub.set_manual_stream_control(camera_id, payload.action, rtsp_config=rtsp_cfg)
+    res = await camera_relay_hub.set_manual_stream_control(camera_id, payload.action, rtsp_config=rtsp_cfg)
+    stream_started = payload.action == "start"
+    if not stream_started:
+        await camera_relay_hub.disconnect_role_viewers(camera_id, role="user")
+    event_bus.publish_event(
+        "camera.status",
+        {
+            "camera_id": camera_id,
+            "camera_name": cam.camera_name if cam else None,
+            "stream_started_by_admin": stream_started,
+            "streaming": bool(res.get("streaming")),
+        },
+        roles=["super_admin", "admin", "user"],
+    )
+    return res
 
 
 @router.get("/camera/{camera_id}/viewers")
