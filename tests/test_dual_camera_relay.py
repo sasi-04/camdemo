@@ -422,15 +422,25 @@ def test_authenticated_camera_agent_relay_and_viewer_ws_isolation(client, db_ses
             agent_ws.send_bytes(struct.pack(">I", c1.id) + MINIMAL_JPEG)
             agent_ws.send_bytes(struct.pack(">I", c2.id) + MINIMAL_JPEG_2)
 
-            # Authorized u1 receives c1 snapshot (200) and CANNOT receive c2 snapshot (403)
-            snap1 = client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(u1))
+            # Normal user u1 is strictly blocked from stream snapshot and stream-ws (Admin / Super Admin only)
+            assert client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 403
+            assert client.get(f"/api/v1/camera/{c2.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 403
+            assert client.post(f"/api/v1/camera/{c1.id}/stream-url", headers=_hdr(u1)).status_code == 403
+            with pytest.raises(WebSocketDisconnect) as exc:
+                with client.websocket_connect(
+                    f"/api/v1/camera/{c1.id}/stream-ws?token={u1}",
+                    headers={"origin": "http://localhost:5173"},
+                ):
+                    pass
+            assert exc.value.code == 4403
+
+            # Super Admin receives c1 snapshot (200) and c1 stream-ws JPEG frame
+            snap1 = client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(sa))
             assert snap1.status_code == 200
             assert snap1.content == MINIMAL_JPEG
-            assert client.get(f"/api/v1/camera/{c2.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 403
 
-            # Authorized viewer u1 connects to c1 stream-ws and receives stream.status + JPEG frame
             with client.websocket_connect(
-                f"/api/v1/camera/{c1.id}/stream-ws?token={u1}",
+                f"/api/v1/camera/{c1.id}/stream-ws?token={sa}",
                 headers={"origin": "http://localhost:5173"},
             ) as viewer_ws:
                 status_msg = json.loads(viewer_ws.receive_text())
@@ -439,8 +449,8 @@ def test_authenticated_camera_agent_relay_and_viewer_ws_isolation(client, db_ses
                 frame_bytes = viewer_ws.receive_bytes()
                 assert frame_bytes == MINIMAL_JPEG
 
-        # After agent disconnects, snapshots return 503 and hub marks offline
-        assert client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(u1)).status_code == 503
+        # After agent disconnects, snapshots return 503 for Super Admin and hub marks offline
+        assert client.get(f"/api/v1/camera/{c1.id}/snapshot.jpg", headers=_hdr(sa)).status_code == 503
         assert camera_relay_hub.get_camera_health_snapshot(c1.id)["is_online"] is False
     _reset_relay_hub()
 

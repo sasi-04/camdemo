@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, LayoutDashboard, Play, Settings, Sliders, Square, Video } from 'lucide-react'
+import { Camera, LayoutDashboard, Settings, Sliders } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
-import { AuthenticatedStreamView } from '../components/camera/AuthenticatedStreamView'
 import { CameraParameterControls } from '../components/camera/CameraParameterControls'
 import { DisconnectedBanner, PageHeader, StatusIndicator } from '../components/ui'
 import { SettingsSection } from './sections/SettingsSection'
@@ -60,8 +59,6 @@ function UserDashboard({ session, onLogout }) {
   const [parameters, setParameters] = useState([])
   const [historyRows, setHistoryRows] = useState([])
   const [paramStates, setParamStates] = useState({})
-  const [streamingCameraIds, setStreamingCameraIds] = useState(() => new Set())
-  const [liveStatusByCamera, setLiveStatusByCamera] = useState({})
   const [loading, setLoading] = useState(true)
   const [parameterLoading, setParameterLoading] = useState(false)
   const [error, setError] = useState('')
@@ -90,26 +87,6 @@ function UserDashboard({ session, onLogout }) {
     pendingParamIdsRef.current.clear()
   }, [])
 
-  const stopCameraStream = useCallback((cameraId) => {
-    const cid = Number(cameraId)
-    setStreamingCameraIds((prev) => {
-      if (!prev.has(cid)) return prev
-      const next = new Set(prev)
-      next.delete(cid)
-      return next
-    })
-  }, [])
-
-  const toggleCameraStream = useCallback((cameraId) => {
-    const cid = Number(cameraId)
-    setStreamingCameraIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(cid)) next.delete(cid)
-      else next.add(cid)
-      return next
-    })
-  }, [])
-
   const setConfirmedFromList = useCallback((paramList) => {
     const nextMap = new Map()
     for (const p of paramList || []) {
@@ -119,12 +96,9 @@ function UserDashboard({ session, onLogout }) {
     confirmedValuesRef.current = nextMap
   }, [])
 
-  const clearRevokedCamera = useCallback((cameraName, noticeMessage, cameraId = null) => {
+  const clearRevokedCamera = useCallback((cameraName, noticeMessage) => {
     cameraViewVersionRef.current += 1
     clearPendingTimers()
-    if (cameraId !== null) {
-      stopCameraStream(cameraId)
-    }
     setSelectedCamera(null)
     setParameters([])
     setHistoryRows([])
@@ -136,7 +110,7 @@ function UserDashboard({ session, onLogout }) {
       noticeMessage ||
       `${cameraName || 'Selected camera'} is no longer available or has been blocked.`
     )
-  }, [clearPendingTimers, stopCameraStream])
+  }, [clearPendingTimers])
 
   const loadCameraParameters = useCallback(async (camera, { silent = false } = {}) => {
     if (!camera) return
@@ -229,20 +203,6 @@ function UserDashboard({ session, onLogout }) {
       )
       setCameras(nextCameras)
 
-      // Prune streams for any camera no longer allocated
-      const activeIds = new Set(
-        nextCameras.filter((c) => c.status === 'allocated').map((c) => Number(c.camera_id))
-      )
-      setStreamingCameraIds((prev) => {
-        let changed = false
-        const next = new Set()
-        for (const id of prev) {
-          if (activeIds.has(id)) next.add(id)
-          else changed = true
-        }
-        return changed ? next : prev
-      })
-
       const activeSelected = selectedCameraRef.current
       if (activeSelected) {
         const stillAllocated = nextCameras.find(
@@ -323,10 +283,9 @@ function UserDashboard({ session, onLogout }) {
       if (ev === 'camera.deleted' && data.camera_id !== undefined) {
         const delId = Number(data.camera_id)
         deletedCameraIdsRef.current.add(delId)
-        stopCameraStream(delId)
         setCameras((prev) => prev.filter((c) => Number(c.camera_id) !== delId))
         if (Number(selectedCameraRef.current?.camera_id) === delId) {
-          clearRevokedCamera(data.camera_name || `Camera ${delId}`, 'This camera was removed by Super Admin.', delId)
+          clearRevokedCamera(data.camera_name || `Camera ${delId}`, 'This camera was removed by Super Admin.')
         }
         return
       }
@@ -372,7 +331,7 @@ function UserDashboard({ session, onLogout }) {
       document.removeEventListener('visibilitychange', triggerSilentSync)
       window.removeEventListener('popstate', onPopState)
     }
-  }, [syncUserState, session?.access_token, clearPendingTimers, clearRevokedCamera, stopCameraStream])
+  }, [syncUserState, session?.access_token, clearPendingTimers, clearRevokedCamera])
 
   const selectCameraInline = useCallback((camera, { openDedicated = false } = {}) => {
     cameraViewVersionRef.current += 1
@@ -609,13 +568,10 @@ function UserDashboard({ session, onLogout }) {
   const renderCameraCard = (camera) => {
     const camId = Number(camera.camera_id)
     const isSelected = Number(selectedCamera?.camera_id) === camId
-    const isStreaming = streamingCameraIds.has(camId)
-    const liveStatus = liveStatusByCamera[camId] || null
-    const online = isCameraTrulyOnline(camera, liveStatus)
-    const streamActive = Boolean(isStreaming && online)
-    const fps = liveStatus?.capture_fps ?? camera.stream_health?.capture_fps
-    const resText = liveStatus?.resolution ?? camera.stream_health?.resolution ?? '-'
-    const hbRaw = liveStatus?.last_heartbeat_at || camera.last_heartbeat_at
+    const online = isCameraTrulyOnline(camera)
+    const fps = camera.stream_health?.capture_fps
+    const resText = camera.stream_health?.resolution ?? '-'
+    const hbRaw = camera.last_heartbeat_at
     const editCount = camera.permission_summary?.edit_count || 0
     const viewCount = camera.permission_summary?.view_count || 0
 
@@ -625,26 +581,6 @@ function UserDashboard({ session, onLogout }) {
         key={camera.assignment_id || camId}
         data-testid={`user-camera-card-${camId}`}
       >
-        <div className="up-camera-preview">
-          {isStreaming ? (
-            <AuthenticatedStreamView
-              cameraId={camId}
-              cameraName={camera.camera_name}
-              isActive
-              isOnline={online}
-              token={session?.access_token || ''}
-              onStatusUpdate={(st) => {
-                setLiveStatusByCamera((prev) => ({ ...prev, [camId]: st }))
-              }}
-            />
-          ) : (
-            <div className="up-preview-standby">
-              <Video size={26} aria-hidden="true" />
-              <span>{online ? 'Preview stopped — click Stream to view live feed' : 'Camera is currently Offline'}</span>
-            </div>
-          )}
-        </div>
-
         <div className="up-camera-body">
           <div className="up-camera-top">
             <div className="up-camera-title">
@@ -657,9 +593,6 @@ function UserDashboard({ session, onLogout }) {
           <div className="up-badge-row">
             <span className={`up-chip ${online ? 'online' : 'offline'}`}>
               {online ? 'Online' : 'Offline'}
-            </span>
-            <span className={`up-chip ${streamActive || (camera.is_online !== false && !camera.transport_mode) ? 'stream' : ''}`}>
-              {streamActive || (online && camera.stream_health?.streaming) ? 'Stream' : 'Non-Stream'}
             </span>
             <span className="up-chip">
               {editCount > 0 ? `${editCount} Edit · ${viewCount} View` : `${viewCount} View`}
@@ -689,14 +622,6 @@ function UserDashboard({ session, onLogout }) {
                 onClick={() => selectCameraInline(camera, { openDedicated: false })}
               >
                 {isSelected ? 'Selected' : 'Select Camera'}
-              </button>
-              <button
-                type="button"
-                className={`up-btn ${isStreaming ? 'active' : ''}`}
-                onClick={() => toggleCameraStream(camId)}
-              >
-                {isStreaming ? <Square size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
-                <span>{isStreaming ? 'Stop Stream' : 'Stream'}</span>
               </button>
               <button
                 type="button"
@@ -779,7 +704,7 @@ function UserDashboard({ session, onLogout }) {
                 <div className="cc-card-heading">
                   <div>
                     <h2>My available cameras</h2>
-                    <p>Start a live preview or jump straight into permitted hardware controls.</p>
+                    <p>Select a camera to view or tune its permitted hardware parameters.</p>
                   </div>
                   <button type="button" className="up-btn" onClick={() => handleSelectSection('cameras')}>
                     Open My Cameras
@@ -803,7 +728,7 @@ function UserDashboard({ session, onLogout }) {
                 <div>
                   <h2>My Cameras</h2>
                   <p>
-                    Click <strong>Select Camera</strong> to inspect and tune its permitted parameters below, or click <strong>Stream</strong> for live on-demand video.
+                    Click <strong>Select Camera</strong> to inspect and tune its permitted parameters below.
                   </p>
                 </div>
                 <button type="button" className="refresh-button" onClick={() => syncUserState({ silent: false })}>
@@ -864,18 +789,6 @@ function UserDashboard({ session, onLogout }) {
                   </select>
                 </div>
                 <div className="cc-row-actions">
-                  {selectedCamera && (
-                    <button
-                      type="button"
-                      className={`up-btn ${streamingCameraIds.has(Number(selectedCamera.camera_id)) ? 'active' : ''}`}
-                      onClick={() => toggleCameraStream(selectedCamera.camera_id)}
-                    >
-                      {streamingCameraIds.has(Number(selectedCamera.camera_id))
-                        ? <Square size={12} aria-hidden="true" />
-                        : <Play size={12} aria-hidden="true" />}
-                      <span>{streamingCameraIds.has(Number(selectedCamera.camera_id)) ? 'Stop Stream' : 'Stream'}</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     className="refresh-button"
@@ -897,59 +810,23 @@ function UserDashboard({ session, onLogout }) {
               {!selectedCamera ? (
                 <p className="empty-message">No cameras have been assigned to your account.</p>
               ) : (
-                <div className="up-workspace-split">
-                  <div>
-                    <div className="up-camera-preview" style={{ borderRadius: 'var(--radius-lg)', border: '1px solid var(--border-subtle)' }}>
-                      {streamingCameraIds.has(Number(selectedCamera.camera_id)) ? (
-                        <AuthenticatedStreamView
-                          cameraId={selectedCamera.camera_id}
-                          cameraName={selectedCamera.camera_name}
-                          isActive
-                          isOnline={isCameraTrulyOnline(selectedCamera, liveStatusByCamera[Number(selectedCamera.camera_id)])}
-                          token={session?.access_token || ''}
-                          onStatusUpdate={(st) => {
-                            const cid = Number(selectedCamera.camera_id)
-                            setLiveStatusByCamera((prev) => ({ ...prev, [cid]: st }))
-                          }}
-                        />
-                      ) : (
-                        <div className="up-preview-standby">
-                          <Video size={28} aria-hidden="true" />
-                          <span>Click Stream above to monitor live changes while adjusting controls.</span>
-                        </div>
-                      )}
+                <div>
+                  <div className="ui-camera-meta-bar" style={{ marginBottom: 14 }}>
+                    <div className="ui-camera-meta-item">
+                      <span>Status</span>
+                      <strong>{isCameraTrulyOnline(selectedCamera) ? 'Online' : 'Offline'}</strong>
                     </div>
-
-                    <div className="ui-camera-meta-bar" style={{ marginTop: 10 }}>
-                      <div className="ui-camera-meta-item">
-                        <span>Status</span>
-                        <strong>{isCameraTrulyOnline(selectedCamera, liveStatusByCamera[Number(selectedCamera.camera_id)]) ? 'Online' : 'Offline'}</strong>
-                      </div>
-                      <div className="ui-camera-meta-item">
-                        <span>Stream</span>
-                        <strong>
-                          {streamingCameraIds.has(Number(selectedCamera.camera_id)) &&
-                          isCameraTrulyOnline(selectedCamera, liveStatusByCamera[Number(selectedCamera.camera_id)])
-                            ? 'Stream'
-                            : 'Non-Stream'}
-                        </strong>
-                      </div>
-                      <div className="ui-camera-meta-item">
-                        <span>Capture FPS</span>
-                        <strong className="mono">
-                          {liveStatusByCamera[Number(selectedCamera.camera_id)]?.capture_fps ?? selectedCamera.stream_health?.capture_fps ?? '-'}
-                        </strong>
-                      </div>
-                      <div className="ui-camera-meta-item">
-                        <span>Resolution</span>
-                        <strong className="mono">
-                          {liveStatusByCamera[Number(selectedCamera.camera_id)]?.resolution ?? selectedCamera.stream_health?.resolution ?? '-'}
-                        </strong>
-                      </div>
-                      <div className="ui-camera-meta-item">
-                        <span>Last Heartbeat</span>
-                        <strong>{formatHeartbeat(liveStatusByCamera[Number(selectedCamera.camera_id)]?.last_heartbeat_at || selectedCamera.last_heartbeat_at)}</strong>
-                      </div>
+                    <div className="ui-camera-meta-item">
+                      <span>Capture FPS</span>
+                      <strong className="mono">{selectedCamera.stream_health?.capture_fps ?? '-'}</strong>
+                    </div>
+                    <div className="ui-camera-meta-item">
+                      <span>Resolution</span>
+                      <strong className="mono">{selectedCamera.stream_health?.resolution ?? '-'}</strong>
+                    </div>
+                    <div className="ui-camera-meta-item">
+                      <span>Last Heartbeat</span>
+                      <strong>{formatHeartbeat(selectedCamera.last_heartbeat_at)}</strong>
                     </div>
                   </div>
 

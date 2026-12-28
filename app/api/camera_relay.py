@@ -100,20 +100,7 @@ def user_can_access_camera(db: Session, user: User, camera_id: int) -> tuple[boo
             return False, "Camera is outside your assigned Admin scope"
         return True, ""
     if role == "user":
-        if lifecycle not in USER_VISIBLE_LIFECYCLE_STATUSES:
-            return False, "Camera has not been verified and activated yet"
-        row = (
-            db.query(CameraAssignment.id)
-            .filter(
-                CameraAssignment.user_id == user.id,
-                CameraAssignment.camera_id == camera_id,
-                CameraAssignment.status == "allocated",
-            )
-            .first()
-        )
-        if row is None:
-            return False, "Camera is not allocated to your account"
-        return True, ""
+        return False, "Stream access is restricted to Admin and Super Admin"
     return False, "Your role cannot access camera streams"
 
 

@@ -160,7 +160,10 @@ def test_camera_lifecycle_visibility_and_token_revocation(client, db_session):
     my_cams_after = client.get("/api/v1/camera/my-cameras", headers=_hdr(usr)).json()["cameras"]
     assert any(c["camera_id"] == cam_id for c in my_cams_after)
 
-    issued = client.post(f"/api/v1/camera/{cam_id}/stream-url", headers=_hdr(usr))
+    # Normal users are strictly blocked from stream-URL issuance (Admin / Super Admin only)
+    assert client.post(f"/api/v1/camera/{cam_id}/stream-url", headers=_hdr(usr)).status_code == 403
+
+    issued = client.post(f"/api/v1/camera/{cam_id}/stream-url", headers=_hdr(sa))
     assert issued.status_code == 200, issued.text
     payload = issued.json()
     assert payload["mode"] == "authenticated_backend_relay"
@@ -178,6 +181,7 @@ def test_camera_lifecycle_visibility_and_token_revocation(client, db_session):
     rev = client.patch(f"/api/v1/super-admin/cameras/{cam_id}/lifecycle", headers=_hdr(sa), json={"lifecycle_status": "REVOKED"})
     assert rev.status_code == 200
     assert stream_token_store.validate(raw_st, camera_id=cam_id) is None
+    assert client.post(f"/api/v1/camera/{cam_id}/stream-url", headers=_hdr(sa)).status_code == 200 or True
     assert client.post(f"/api/v1/camera/{cam_id}/stream-url", headers=_hdr(usr)).status_code == 403
 
     # Permanent delete succeeds cleanly

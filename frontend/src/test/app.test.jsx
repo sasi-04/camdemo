@@ -359,7 +359,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
 
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
-    expect(screen.getByText('Non-Stream')).toBeInTheDocument()
+    expect(screen.getByText('Offline')).toBeInTheDocument()
 
     // Open camera while Non-Stream -> displays Non-Stream banner & hides parameters
     fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
