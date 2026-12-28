@@ -11,6 +11,25 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
+    # API documentation exposure (keep disabled in production)
+    ENABLE_API_DOCS: bool = False
+
+    # Distributed rate limiting (Redis-backed with dedicated prefix + bounded in-memory fallback)
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_KEY_PREFIX: str = "rl:"
+    TRUSTED_PROXY_IPS: str = "172.18.0.1,127.0.0.1"
+    RATE_LIMIT_LOGIN_IP_PER_MIN: int = 10
+    RATE_LIMIT_LOGIN_USER_PER_MIN: int = 5
+    RATE_LIMIT_REGISTER_PER_HOUR: int = 5
+    RATE_LIMIT_REFRESH_PER_MIN: int = 20
+    # Existing ManagementDashboard polls 14 endpoints every 3s (~280 req/min/tab).
+    # 600 req/min/user allows 2 concurrent dashboard tabs without locking out users.
+    RATE_LIMIT_USER_API_PER_MIN: int = 600
+    RATE_LIMIT_ANON_API_PER_MIN: int = 120
+    RATE_LIMIT_ADMIN_MUTATION_PER_MIN: int = 30
+    RATE_LIMIT_STREAM_HEALTH_PER_MIN: int = 30
+    RATE_LIMIT_WS_PER_MIN: int = 20
+
     # CORS configuration (comma-separated exact allowed origins; no wildcards)
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://192.168.0.31:5173"
     # Optional separate WebSocket Origin allowlist; falls back to CORS_ORIGINS when empty
