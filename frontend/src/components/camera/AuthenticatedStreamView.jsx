@@ -1,15 +1,30 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { Loader2, RefreshCw, VideoOff } from 'lucide-react'
-import { buildCameraStreamWsUrl } from '../../config/apiConfig'
+import { useCameraStream, useCameraStreamManager } from '../../context/CameraStreamContext'
+import { STREAM_STATES } from '../../services/cameraStreamManager'
 import { Button } from '../ui'
 
-const RECONNECT_DELAY_MS = 3000
-const PING_INTERVAL_MS = 20000
-const NO_FRAME_WARN_MS = 8000
+const STATE_LABELS = {
+  [STREAM_STATES.IDLE]: 'Idle',
+  [STREAM_STATES.STARTING]: 'Starting stream',
+  [STREAM_STATES.CONNECTING]: 'Connecting',
+  [STREAM_STATES.RECEIVING_FRAMES]: 'Awaiting frames',
+  [STREAM_STATES.STREAMING]: 'Streaming',
+  [STREAM_STATES.RECONNECTING]: 'Reconnecting',
+  [STREAM_STATES.STOPPING]: 'Stopping',
+  [STREAM_STATES.STOPPED]: 'Stopped',
+  [STREAM_STATES.AUTHENTICATION_FAILED]: 'Authentication failed',
+  [STREAM_STATES.CAMERA_OFFLINE]: 'Camera offline',
+  [STREAM_STATES.PERMISSION_REVOKED]: 'Permission revoked',
+  [STREAM_STATES.SESSION_EXPIRED]: 'Session expired',
+  [STREAM_STATES.STREAM_ERROR]: 'Stream error',
+}
 
 /**
- * Renders live authenticated binary JPEG frames streamed over WebSocket from the EC2 relay.
- * Shows honest diagnostic states (never substitutes Online or black screen for missing frames).
+ * Stateless live video preview subscribed to the persistent `cameraStreamManager`.
+ *
+ * CRITICAL: Unmounting this component during page navigation NEVER closes the
+ * underlying WebSocket, revokes its Blob URL, or stops the camera stream.
  */
 export function AuthenticatedStreamView({
   cameraId,
@@ -18,173 +33,82 @@ export function AuthenticatedStreamView({
   isOnline = false,
   token = '',
   wsUrlOverride = '',
+  autoAttach = true,
   onStatusUpdate = null,
   onFrameReceived = null,
 }) {
-  const [streamState, setStreamState] = useState('connecting') // connecting | waiting_agent | starting | no_frame | live | offline | interrupted | denied
-  const [errorText, setErrorText] = useState('')
-  const [retryKey, setRetryKey] = useState(0)
-  const [frameSrc, setFrameSrc] = useState('')
-
-  const prevBlobUrlRef = useRef('')
-  const frameSeqRef = useRef(0)
+  const manager = useCameraStreamManager()
+  const entry = useCameraStream(cameraId)
   const onStatusRef = useRef(onStatusUpdate)
   const onFrameRef = useRef(onFrameReceived)
-  onStatusRef.current = onStatusUpdate
-  onFrameRef.current = onFrameReceived
+  const lastReportedFrameRef = useRef(0)
 
   useEffect(() => {
-    const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('access_token') : '')
-    const canConnect = Boolean(wsUrlOverride) || Boolean(authToken)
-    if (!cameraId || !isActive || !canConnect || typeof WebSocket === 'undefined') {
-      setStreamState('offline')
-      setErrorText(!isActive ? 'Camera is inactive.' : 'Authentication required to view stream.')
-      return undefined
+    onStatusRef.current = onStatusUpdate
+    onFrameRef.current = onFrameReceived
+  })
+
+  // Attach persistent viewer if autoAttach is enabled and camera is active
+  // (does NOT close on unmount!).
+  useEffect(() => {
+    if (!autoAttach || !cameraId || !isActive) return
+    manager.attachViewer(cameraId, {
+      cameraName,
+      token,
+      wsUrl: wsUrlOverride || '',
+    })
+  }, [manager, autoAttach, cameraId, cameraName, isActive, token, wsUrlOverride])
+
+  // Notify parent listeners of live telemetry updates from shared manager
+  useEffect(() => {
+    if (!entry) return
+    if (typeof onStatusRef.current === 'function') {
+      onStatusRef.current({
+        agent_connected: entry.agentConnected,
+        is_online: entry.cameraOnline,
+        camera_online: entry.cameraOnline,
+        capture_running: entry.captureRunning,
+        source_streaming: entry.sourceStreaming,
+        streaming: entry.lifecycleState === STREAM_STATES.STREAMING,
+        stream_started_by_admin: entry.streamStartedByAdmin,
+        viewer_connected: entry.viewerConnected,
+        frames_received: entry.framesReceived,
+        capture_fps: entry.actualFps,
+        target_fps: entry.targetFps,
+        resolution: entry.resolution,
+        last_heartbeat_at: entry.lastHeartbeatAt,
+        last_frame_at: entry.lastFrameAt,
+        active_viewers: entry.activeViewers,
+        lifecycle_state: entry.lifecycleState,
+        error: entry.error,
+      })
     }
-
-    let closedByCleanup = false
-    let reconnectTimer = null
-    let noFrameTimer = null
-    let pingTimer = null
-    let ws = null
-    let gotAnyFrame = false
-
-    frameSeqRef.current = 0
-    setStreamState('starting')
-    setErrorText('Camera starting...')
-
-    const revokePrevUrl = () => {
-      if (prevBlobUrlRef.current) {
-        try {
-          URL.revokeObjectURL(prevBlobUrlRef.current)
-        } catch {
-          // Ignore revoke error
-        }
-        prevBlobUrlRef.current = ''
-      }
+    if (
+      typeof onFrameRef.current === 'function' &&
+      entry.framesReceived > lastReportedFrameRef.current
+    ) {
+      lastReportedFrameRef.current = entry.framesReceived
+      onFrameRef.current({ seq: entry.framesReceived, byteLength: 0 })
     }
+  }, [entry])
 
-    try {
-      const wsUrl = wsUrlOverride || buildCameraStreamWsUrl(cameraId, authToken)
-      ws = new WebSocket(wsUrl)
-      ws.binaryType = 'blob'
-    } catch (err) {
-      setStreamState('offline')
-      setErrorText(err?.message || 'Unable to establish stream WebSocket.')
-      return undefined
-    }
-
-    noFrameTimer = window.setTimeout(() => {
-      if (!closedByCleanup && !gotAnyFrame) {
-        setStreamState((prev) => (prev === 'waiting_agent' || prev === 'offline' || prev === 'denied' ? prev : 'no_frame'))
-        setErrorText((prev) => prev || 'No frame received yet from physical camera.')
-      }
-    }, NO_FRAME_WARN_MS)
-
-    ws.onopen = () => {
-      if (closedByCleanup) return
-      pingTimer = window.setInterval(() => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send('ping')
-        }
-      }, PING_INTERVAL_MS)
-    }
-
-    ws.onmessage = (event) => {
-      if (closedByCleanup) return
-      if (event.data instanceof Blob) {
-        gotAnyFrame = true
-        frameSeqRef.current += 1
-        if (noFrameTimer) {
-          window.clearTimeout(noFrameTimer)
-          noFrameTimer = null
-        }
-        const nextUrl = URL.createObjectURL(event.data)
-        revokePrevUrl()
-        prevBlobUrlRef.current = nextUrl
-        setFrameSrc(nextUrl)
-        setStreamState('live')
-        setErrorText('')
-        if (typeof onFrameRef.current === 'function') {
-          onFrameRef.current({ seq: frameSeqRef.current, byteLength: event.data.size })
-        }
-        return
-      }
-      if (typeof event.data === 'string') {
-        try {
-          const msg = JSON.parse(event.data)
-          if (msg?.event === 'stream.status' && msg?.data) {
-            if (typeof onStatusRef.current === 'function') {
-              onStatusRef.current(msg.data)
-            }
-            if (!msg.data.agent_connected) {
-              setStreamState('waiting_agent')
-              setErrorText('Waiting for camera agent to connect.')
-            } else if (!msg.data.is_online) {
-              setStreamState('offline')
-              setErrorText(msg.data.error || 'Camera disconnected.')
-            } else if (!gotAnyFrame) {
-              setStreamState(msg.data.streaming ? 'starting' : 'starting')
-              setErrorText(msg.data.streaming ? 'Camera starting — awaiting first frame...' : 'Opening physical camera...')
-            }
-          }
-        } catch {
-          // Ignore malformed JSON event
-        }
-      }
-    }
-
-    ws.onclose = (ev) => {
-      if (pingTimer) window.clearInterval(pingTimer)
-      if (noFrameTimer) window.clearTimeout(noFrameTimer)
-      if (closedByCleanup) return
-      if (ev.code === 4403 || ev.code === 4401) {
-        setStreamState('denied')
-        setErrorText('Authentication failed or camera access revoked.')
-        revokePrevUrl()
-        setFrameSrc('')
-        return
-      }
-      setStreamState(gotAnyFrame ? 'interrupted' : 'offline')
-      setErrorText(gotAnyFrame ? 'Stream interrupted. Reconnecting...' : 'Stream disconnected. Retrying...')
-      reconnectTimer = window.setTimeout(() => setRetryKey((k) => k + 1), RECONNECT_DELAY_MS)
-    }
-
-    ws.onerror = () => {
-      if (!closedByCleanup && !gotAnyFrame) {
-        setStreamState('interrupted')
-      }
-    }
-
-    return () => {
-      closedByCleanup = true
-      if (pingTimer) window.clearInterval(pingTimer)
-      if (noFrameTimer) window.clearTimeout(noFrameTimer)
-      if (reconnectTimer) window.clearTimeout(reconnectTimer)
-      if (ws) {
-        try {
-          ws.close(1000, 'Viewer closed')
-        } catch {
-          // Ignore
-        }
-      }
-      revokePrevUrl()
-    }
-  }, [cameraId, isActive, token, wsUrlOverride, retryKey])
-
-  const showImg = streamState === 'live' && Boolean(frameSrc)
-  const titleByState = {
-    connecting: 'Camera starting',
-    starting: 'Camera starting',
-    waiting_agent: 'Waiting for camera agent',
-    no_frame: 'No frame received',
-    interrupted: 'Stream interrupted',
-    offline: 'Camera disconnected',
-    denied: 'Authentication failed',
-  }
+  const state = entry?.lifecycleState || (isOnline ? STREAM_STATES.IDLE : STREAM_STATES.CAMERA_OFFLINE)
+  const frameSrc = entry?.lastFrameUrl || ''
+  const showImg = Boolean(frameSrc) && state !== STREAM_STATES.STOPPED && state !== STREAM_STATES.PERMISSION_REVOKED
+  const isBusy = [
+    STREAM_STATES.STARTING,
+    STREAM_STATES.CONNECTING,
+    STREAM_STATES.RECEIVING_FRAMES,
+    STREAM_STATES.RECONNECTING,
+    STREAM_STATES.STOPPING,
+  ].includes(state)
+  const canRetry = ![
+    STREAM_STATES.PERMISSION_REVOKED,
+    STREAM_STATES.AUTHENTICATION_FAILED,
+  ].includes(state)
 
   return (
-    <div className="ui-video-frame" data-testid={`auth-stream-${cameraId}`}>
+    <div className="ui-video-frame" data-testid={`auth-stream-${cameraId}`} data-stream-state={state}>
       {showImg && (
         <img
           src={frameSrc}
@@ -193,31 +117,31 @@ export function AuthenticatedStreamView({
         />
       )}
 
-      {!showImg && (streamState === 'connecting' || streamState === 'starting' || streamState === 'waiting_agent') && (
+      {!showImg && isBusy && (
         <div className="ui-video-fallback">
           <Loader2 size={22} aria-hidden="true" />
           <div className="ui-video-fallback-title">
-            {titleByState[streamState] || (isOnline ? 'Camera starting' : 'Waiting for camera agent')}
+            {STATE_LABELS[state] || 'Connecting'}
           </div>
-          {errorText && <div className="ui-video-fallback-sub">{errorText}</div>}
+          {entry?.error && <div className="ui-video-fallback-sub">{entry.error}</div>}
         </div>
       )}
 
-      {!showImg && (streamState === 'no_frame' || streamState === 'interrupted' || streamState === 'offline' || streamState === 'denied') && (
+      {!showImg && !isBusy && (
         <div className="ui-video-fallback">
-          <VideoOff size={24} aria-hidden="true" style={{ color: 'var(--status-error)' }} />
+          <VideoOff size={24} aria-hidden="true" style={{ color: state === STREAM_STATES.IDLE || state === STREAM_STATES.STOPPED ? 'var(--text-muted)' : 'var(--status-error)' }} />
           <div className="ui-video-fallback-title">
-            {titleByState[streamState] || 'Camera disconnected'}
+            {STATE_LABELS[state] || 'Camera disconnected'}
           </div>
           <div className="ui-video-fallback-sub">
-            {errorText || 'Camera stream is currently unavailable.'}
+            {entry?.error || (state === STREAM_STATES.STOPPED ? 'Stream stopped.' : 'No live frame received yet.')}
           </div>
-          {streamState !== 'denied' && (
+          {canRetry && (
             <Button
               variant="secondary"
               size="sm"
               style={{ marginTop: 6 }}
-              onClick={() => setRetryKey((k) => k + 1)}
+              onClick={() => void manager.retryStream(cameraId, { cameraName })}
             >
               <RefreshCw size={12} aria-hidden="true" />
               <span>Retry Stream</span>

@@ -21,12 +21,10 @@ import {
   Select,
   StatusIndicator,
 } from '../../components/ui'
+import { useCameraStream, useCameraStreamManager } from '../../context/CameraStreamContext'
+import { STREAM_STATES } from '../../services/cameraStreamManager'
 import { AuthenticatedStreamView } from '../../components/camera/AuthenticatedStreamView'
 import { VerifyPreviewModal } from '../../components/camera/VerifyPreviewModal'
-import {
-  controlCameraStream,
-  generateCameraStreamUrl,
-} from '../../services/apiService'
 import { usePreferences } from '../../context/PreferencesContext'
 
 const STREAM_AUTO_REFRESH_MS = 10000
@@ -79,22 +77,22 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
   const adminStarted = Boolean(camera.stream_started_by_admin || sh.stream_started_by_admin)
   const shouldAttemptStream = !isRelay && backendStreaming && isHttpStreamUrl(streamUrl)
 
+  const manager = useCameraStreamManager()
+  const streamEntry = useCameraStream(isRelay ? camera.id : null)
   const [relayBusy, setRelayBusy] = useState(false)
   const [relayError, setRelayError] = useState('')
-  const [relayLiveStatus, setRelayLiveStatus] = useState(null)
-  const [streamSession, setStreamSession] = useState(null) // { ws_url, mode, expires_at, cloudflare_blockers }
-  const [activePreview, setActivePreview] = useState(adminStarted)
   const [previewModalOpen, setPreviewModalOpen] = useState(false)
 
-  // Immediately mirror shared Super Admin stream start/stop events without refresh
-  useEffect(() => {
-    if (!isRelay) return
-    if (adminStarted) {
-      setActivePreview(true)
-    } else if (!streamSession) {
-      setActivePreview(false)
-    }
-  }, [isRelay, adminStarted, streamSession])
+  const activePreview = isRelay && Boolean(
+    adminStarted ||
+    (streamEntry && [
+      STREAM_STATES.STARTING,
+      STREAM_STATES.CONNECTING,
+      STREAM_STATES.RECEIVING_FRAMES,
+      STREAM_STATES.STREAMING,
+      STREAM_STATES.RECONNECTING,
+    ].includes(streamEntry.lifecycleState))
+  )
 
   useEffect(() => {
     if (isRelay) return undefined
@@ -130,10 +128,7 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
     setRelayBusy(true)
     setRelayError('')
     try {
-      const issued = await generateCameraStreamUrl(camera.id)
-      setStreamSession(issued)
-      setActivePreview(true)
-      await controlCameraStream(camera.id, 'start')
+      await manager.startStream(camera.id, { cameraName: camera.camera_name })
       if (typeof onRetryHealth === 'function') onRetryHealth()
     } catch (err) {
       setRelayError(err?.message || 'Unable to start camera stream.')
@@ -146,9 +141,7 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
     setRelayBusy(true)
     setRelayError('')
     try {
-      setActivePreview(false)
-      setStreamSession(null)
-      await controlCameraStream(camera.id, 'stop')
+      await manager.stopStream(camera.id, { stopSource: true })
       if (typeof onRetryHealth === 'function') onRetryHealth()
     } catch (err) {
       setRelayError(err?.message || 'Unable to stop camera stream.')
@@ -157,13 +150,34 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
     }
   }
 
-  const effectiveSh = relayLiveStatus ? { ...sh, ...relayLiveStatus } : sh
+  const effectiveSh = streamEntry ? {
+    ...sh,
+    agent_connected: streamEntry.agentConnected || sh.agent_connected,
+    is_online: streamEntry.cameraOnline || sh.is_online,
+    capture_running: streamEntry.captureRunning,
+    source_streaming: streamEntry.sourceStreaming,
+    capture_fps: streamEntry.actualFps ?? sh.capture_fps,
+    target_fps: streamEntry.targetFps ?? sh.target_fps,
+    resolution: streamEntry.resolution || sh.resolution,
+    last_heartbeat_at: streamEntry.lastHeartbeatAt || sh.last_heartbeat_at,
+    last_frame_at: streamEntry.lastFrameAt || sh.last_frame_at,
+    active_viewers: streamEntry.activeViewers ?? sh.active_viewers,
+    error: streamEntry.error || sh.error,
+  } : sh
+  const isActuallyStreaming = isRelay
+    ? (streamEntry?.lifecycleState === STREAM_STATES.STREAMING && (effectiveSh.capture_fps == null || effectiveSh.capture_fps > 0))
+    : (backendStreaming && imgState !== 'error')
   const effectiveStreaming = isRelay
-    ? Boolean(adminStarted || effectiveSh.is_online || backendStreaming)
+    ? Boolean(streamEntry?.cameraOnline ?? effectiveSh.is_online ?? backendStreaming)
     : (backendStreaming && imgState !== 'error')
   const streamLabel = isRelay
-    ? (adminStarted ? 'Stream Live' : (effectiveStreaming ? 'Stream' : 'Non-Stream'))
+    ? (isActuallyStreaming
+        ? 'Streaming'
+        : activePreview
+          ? (streamEntry?.lifecycleState === STREAM_STATES.RECEIVING_FRAMES ? 'Awaiting Frames' : (streamEntry?.lifecycleState || 'Starting'))
+          : 'Non-Stream')
     : (effectiveStreaming ? 'Stream' : 'Non-Stream')
+  const streamSession = streamEntry?.mode ? { mode: streamEntry.mode, expires_at: streamEntry.expiresAt } : null
   const lifecycle = String(camera.lifecycle_status || 'ACTIVE').toUpperCase()
   const typeLabel = SOURCE_TYPE_LABELS[camera.source_type] || camera.source_type || 'USB'
 
@@ -193,8 +207,6 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
             cameraName={camera.camera_name}
             isActive={camera.is_active !== false}
             isOnline={effectiveStreaming}
-            wsUrlOverride={streamSession?.ws_url || ''}
-            onStatusUpdate={setRelayLiveStatus}
           />
         ) : (
           <div className="ui-video-frame">
@@ -259,13 +271,13 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
 
       {isRelay && (
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-          <Button variant="primary" size="sm" disabled={relayBusy} onClick={handleStartStream}>
+          <Button variant="primary" size="sm" disabled={relayBusy || streamEntry?.isPending} onClick={handleStartStream}>
             <Play size={12} aria-hidden="true" />
-            <span>Stream</span>
+            <span>{streamEntry?.isPending && streamEntry?.pendingAction === 'start' ? 'Starting...' : 'Stream'}</span>
           </Button>
-          <Button variant="secondary" size="sm" disabled={relayBusy} onClick={handleStopStream}>
+          <Button variant="secondary" size="sm" disabled={relayBusy || streamEntry?.isPending} onClick={handleStopStream}>
             <Square size={12} aria-hidden="true" />
-            <span>Stop</span>
+            <span>{streamEntry?.isPending && streamEntry?.pendingAction === 'stop' ? 'Stopping...' : 'Stop'}</span>
           </Button>
           <Button variant="secondary" size="sm" disabled={relayBusy} onClick={() => setPreviewModalOpen(true)}>
             <CheckCircle2 size={12} aria-hidden="true" />
@@ -321,6 +333,12 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
         </summary>
         <div className="ui-disclosure-body" style={{ paddingTop: 10 }}>
           <dl className="ui-kv-list">
+            <div className="ui-kv-row"><dt>Agent Connected</dt><dd>{effectiveSh.agent_connected ? 'Yes' : 'No'}</dd></div>
+            <div className="ui-kv-row"><dt>Camera Online</dt><dd>{effectiveSh.is_online ? 'Yes' : 'No'}</dd></div>
+            <div className="ui-kv-row"><dt>Capture Running</dt><dd>{effectiveSh.capture_running ? 'Yes' : 'No'}</dd></div>
+            <div className="ui-kv-row"><dt>Source Streaming</dt><dd>{effectiveSh.source_streaming ? 'Yes' : 'No'}</dd></div>
+            <div className="ui-kv-row"><dt>Viewer Connected</dt><dd>{streamEntry?.viewerConnected ? 'Yes' : 'No'}</dd></div>
+            <div className="ui-kv-row"><dt>Frames Received</dt><dd className="mono">{streamEntry?.framesReceived ?? 0}</dd></div>
             <div className="ui-kv-row"><dt>Lifecycle</dt><dd>{lifecycle}</dd></div>
             <div className="ui-kv-row"><dt>Active Viewers</dt><dd className="mono">{effectiveSh.active_viewers ?? camera.active_viewers ?? 0}</dd></div>
             <div className="ui-kv-row"><dt>Last Frame Age</dt><dd className="mono">{effectiveSh.last_frame_age_seconds != null ? `${effectiveSh.last_frame_age_seconds}s` : '-'}</dd></div>

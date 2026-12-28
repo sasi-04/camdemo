@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { MoreHorizontal, Play, Square, Video } from 'lucide-react'
 import {
-  controlCameraStream,
   deleteCamera,
   generateCameraStreamUrl,
   getCameraActiveViewers,
   updateCameraLifecycle,
 } from '../../services/apiService'
 import { Badge, Button, StatusIndicator } from '../ui'
+import { useAllCameraStreams, useCameraStreamManager } from '../../context/CameraStreamContext'
+import { STREAM_STATES } from '../../services/cameraStreamManager'
 import { AuthenticatedStreamView } from './AuthenticatedStreamView'
 import { VerifyPreviewModal } from './VerifyPreviewModal'
 
@@ -67,22 +68,20 @@ export function RegisteredCameraCardGrid({
   setSuccess,
   setError,
 }) {
-  const [activeStreams, setActiveStreams] = useState({}) // { [camId]: { ws_url, mode, expires_at, cloudflare_blockers } }
+  const manager = useCameraStreamManager()
+  const streamMap = useAllCameraStreams()
   const [cardBusy, setCardBusy] = useState({})
-  const [liveStats, setLiveStats] = useState({})
   const [verifyTarget, setVerifyTarget] = useState(null)
 
   async function handleStartCardStream(camera) {
     setCardBusy((p) => ({ ...p, [camera.id]: true }))
     setError('')
     try {
-      const issued = await generateCameraStreamUrl(camera.id)
-      setActiveStreams((p) => ({ ...p, [camera.id]: issued }))
-      await controlCameraStream(camera.id, 'start')
-      if (issued.cloudflare_configured) {
-        setSuccess(`Cloudflare stream URL issued for "${camera.camera_name}".`)
+      const entry = await manager.startStream(camera.id, { cameraName: camera.camera_name })
+      if (entry?.mode === 'cloudflare_managed') {
+        setSuccess(`Cloudflare stream session started for "${camera.camera_name}".`)
       } else {
-        setSuccess(`Streaming "${camera.camera_name}" over short-lived authenticated relay (CF Tunnel pending ${issued.cloudflare_blockers?.length || 0} prerequisite(s)).`)
+        setSuccess(`Streaming "${camera.camera_name}" over persistent authenticated relay.`)
       }
       if (onRefresh) await onRefresh()
     } catch (err) {
@@ -96,12 +95,7 @@ export function RegisteredCameraCardGrid({
     setCardBusy((p) => ({ ...p, [camera.id]: true }))
     setError('')
     try {
-      setActiveStreams((p) => {
-        const next = { ...p }
-        delete next[camera.id]
-        return next
-      })
-      await controlCameraStream(camera.id, 'stop')
+      await manager.stopStream(camera.id, { stopSource: true })
       if (onRefresh) await onRefresh()
     } catch (err) {
       setError(err?.message || `Unable to stop stream for "${camera.camera_name}".`)
@@ -143,15 +137,26 @@ export function RegisteredCameraCardGrid({
     >
       {cameras.map((camera) => {
         const isActive = camera.is_active !== false
-        const stats = liveStats[camera.id] || camera.stream_health || {}
-        const lastHb = stats.last_heartbeat_at || camera.last_heartbeat_at
+        const streamEntry = streamMap[Number(camera.id)] || null
+        const stats = camera.stream_health || {}
+        const lastHb = streamEntry?.lastHeartbeatAt || stats.last_heartbeat_at || camera.last_heartbeat_at
         // Never show Online when Heartbeat is Never!
-        const isOnline = Boolean(isActive && lastHb && (stats.is_online ?? camera.is_online))
+        const isOnline = Boolean(isActive && lastHb && (streamEntry?.cameraOnline ?? stats.is_online ?? camera.is_online))
         const lifecycle = String(camera.lifecycle_status || 'ACTIVE').toUpperCase()
-        const sessionInfo = activeStreams[camera.id]
-        const previewing = Boolean(sessionInfo)
-        const busy = working || Boolean(cardBusy[camera.id])
+        const isSessionActive = Boolean(
+          streamEntry && [
+            STREAM_STATES.STARTING,
+            STREAM_STATES.CONNECTING,
+            STREAM_STATES.RECEIVING_FRAMES,
+            STREAM_STATES.STREAMING,
+            STREAM_STATES.RECONNECTING,
+          ].includes(streamEntry.lifecycleState),
+        )
+        const previewing = isSessionActive || Boolean(camera.stream_started_by_admin || stats.stream_started_by_admin)
+        const busy = working || Boolean(cardBusy[camera.id]) || Boolean(streamEntry?.isPending)
         const typeLabel = SOURCE_LABELS[camera.source_type] || camera.source_type || 'USB'
+        const displayFps = streamEntry?.actualFps ?? stats.capture_fps
+        const displayRes = streamEntry?.resolution || stats.resolution || '-'
 
         return (
           <article
@@ -174,8 +179,6 @@ export function RegisteredCameraCardGrid({
                   cameraName={camera.camera_name}
                   isActive={isActive}
                   isOnline={isOnline}
-                  wsUrlOverride={sessionInfo.ws_url || ''}
-                  onStatusUpdate={(st) => setLiveStats((p) => ({ ...p, [camera.id]: st }))}
                 />
               ) : (
                 <div className="ui-video-frame" style={{ minHeight: 170 }}>
@@ -210,6 +213,12 @@ export function RegisteredCameraCardGrid({
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <Badge tone={isActive ? 'success' : 'neutral'}>{isActive ? 'Active' : 'Inactive'}</Badge>
                 <Badge tone={lifecycleTone(lifecycle)}>{lifecycle.replace(/_/g, ' ')}</Badge>
+                {streamEntry?.lifecycleState === STREAM_STATES.STREAMING && (
+                  <Badge tone="success">Streaming</Badge>
+                )}
+                {previewing && streamEntry?.lifecycleState !== STREAM_STATES.STREAMING && (
+                  <Badge tone="warning">{streamEntry?.lifecycleState || 'Starting'}</Badge>
+                )}
                 {camera.has_credentials && <Badge tone="neutral">Encrypted</Badge>}
               </div>
 
@@ -226,12 +235,12 @@ export function RegisteredCameraCardGrid({
                 <div>
                   <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: 11 }}>FPS / Res</span>
                   <strong className="mono" style={{ fontSize: 12 }}>
-                    {stats.capture_fps != null ? `${stats.capture_fps}` : '-'} / {stats.resolution || '-'}
+                    {displayFps != null ? `${displayFps}` : '-'} / {displayRes}
                   </strong>
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: 11 }}>Viewers</span>
-                  <strong className="mono">{stats.active_viewers ?? camera.active_viewers ?? 0}</strong>
+                  <strong className="mono">{streamEntry?.activeViewers ?? stats.active_viewers ?? camera.active_viewers ?? 0}</strong>
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: 11 }}>Heartbeat</span>

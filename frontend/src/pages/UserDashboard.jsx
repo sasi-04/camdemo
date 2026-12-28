@@ -3,6 +3,8 @@ import { Camera, LayoutDashboard, Settings, Sliders, Video } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { AuthenticatedStreamView } from '../components/camera/AuthenticatedStreamView'
 import { CameraParameterControls } from '../components/camera/CameraParameterControls'
+import { useAllCameraStreams } from '../context/CameraStreamContext'
+import { STREAM_STATES } from '../services/cameraStreamManager'
 import { DisconnectedBanner, PageHeader, StatusIndicator } from '../components/ui'
 import { SettingsSection } from './sections/SettingsSection'
 import { wsService } from '../services/wsService'
@@ -55,6 +57,7 @@ function isCameraTrulyOnline(camera, liveStatus = null) {
 }
 
 function UserDashboard({ session, onLogout }) {
+  const streamMap = useAllCameraStreams()
   const [section, setSection] = useState(readUserSectionFromUrl)
   const [cameras, setCameras] = useState([])
   const [selectedCamera, setSelectedCamera] = useState(null)
@@ -652,17 +655,22 @@ function UserDashboard({ session, onLogout }) {
       <StatusIndicator tone="error" label="WS Disconnected" />
     )
 
-  const isAdminStreaming = (camera) =>
-    Boolean(camera?.stream_started_by_admin || camera?.stream_health?.stream_started_by_admin)
+  const isAdminStreaming = (camera) => {
+    const entry = streamMap[Number(camera?.camera_id)]
+    if (entry?.streamStartedByAdmin) return true
+    return Boolean(camera?.stream_started_by_admin || camera?.stream_health?.stream_started_by_admin)
+  }
 
   const renderCameraCard = (camera) => {
     const camId = Number(camera.camera_id)
     const isSelected = Number(selectedCamera?.camera_id) === camId
-    const online = isCameraTrulyOnline(camera)
+    const entry = streamMap[camId] || null
+    const online = Boolean(entry?.cameraOnline ?? isCameraTrulyOnline(camera))
     const adminStreamActive = isAdminStreaming(camera)
-    const fps = camera.stream_health?.capture_fps
-    const resText = camera.stream_health?.resolution ?? '-'
-    const hbRaw = camera.last_heartbeat_at
+    const isActuallyLive = entry?.lifecycleState === STREAM_STATES.STREAMING
+    const fps = entry?.actualFps ?? camera.stream_health?.capture_fps
+    const resText = entry?.resolution || camera.stream_health?.resolution || '-'
+    const hbRaw = entry?.lastHeartbeatAt || camera.last_heartbeat_at
     const editCount = camera.permission_summary?.edit_count || 0
     const viewCount = camera.permission_summary?.view_count || 0
 
@@ -702,8 +710,8 @@ function UserDashboard({ session, onLogout }) {
             <span className={`up-chip ${online ? 'online' : 'offline'}`}>
               {online ? 'Online' : 'Offline'}
             </span>
-            <span className={`up-chip ${adminStreamActive ? 'stream' : ''}`}>
-              {adminStreamActive ? 'Stream Live' : 'Non-Stream'}
+            <span className={`up-chip ${isActuallyLive ? 'stream' : (adminStreamActive ? 'pending' : '')}`}>
+              {isActuallyLive ? 'Streaming' : (adminStreamActive ? (entry?.lifecycleState || 'Starting') : 'Non-Stream')}
             </span>
             <span className="up-chip">
               {editCount > 0 ? `${editCount} Edit · ${viewCount} View` : `${viewCount} View`}

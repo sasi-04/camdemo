@@ -100,6 +100,24 @@ class CameraRelayHub:
         state = self._cameras.get(int(camera_id))
         return bool(state is not None and state.manual_stream_override is True)
 
+    async def disconnect_all_viewers(self, camera_id: int, reason: str = "Stream stopped by administrator") -> int:
+        """Immediately disconnect ALL live viewer sockets for a camera (used on explicit source stop)."""
+        cid = int(camera_id)
+        targets: list[tuple[str, WebSocket]] = []
+        async with self._lock:
+            bucket = self._viewers.get(cid) or {}
+            for conn_id, info in bucket.items():
+                targets.append((conn_id, info["ws"]))
+        closed = 0
+        for conn_id, ws in targets:
+            await self.remove_viewer(cid, conn_id)
+            try:
+                await ws.close(code=4403, reason=reason)
+            except Exception:
+                pass
+            closed += 1
+        return closed
+
     async def disconnect_role_viewers(self, camera_id: int, role: str = "user") -> int:
         """Immediately disconnect live viewer sockets matching a role (e.g. when Admin stops stream)."""
         cid = int(camera_id)
@@ -680,7 +698,10 @@ class CameraRelayHub:
                 "stream_url_status": "agent_offline" if not self.agent_connected else "awaiting_heartbeat",
                 "health_status": "OFFLINE",
                 "is_online": False,
+                "camera_online": False,
                 "camera_connected": False,
+                "capture_running": False,
+                "source_streaming": False,
                 "capture_fps": None,
                 "target_fps": None,
                 "resolution": None,
@@ -697,18 +718,24 @@ class CameraRelayHub:
         hb_age = round(now_mono - state.last_heartbeat_mono, 2)
         frame_age = round(now_mono - state.last_frame_mono, 2) if state.last_frame_mono > 0 else None
         alive = self.agent_connected and state.camera_connected and hb_age <= settings.CAMERA_HEARTBEAT_TIMEOUT_SECONDS
-        streaming = alive and (frame_age is not None and frame_age <= settings.CAMERA_FRAME_TTL_SECONDS)
+        source_streaming = alive and (frame_age is not None and frame_age <= settings.CAMERA_FRAME_TTL_SECONDS)
+        capture_running = alive and bool(state.streaming_requested or source_streaming)
+        admin_started = bool(state.manual_stream_override is True)
         if not alive:
             status = "OFFLINE"
             url_status = "offline"
             err = state.last_error or ("Camera heartbeat timed out" if hb_age > settings.CAMERA_HEARTBEAT_TIMEOUT_SECONDS else "Physical camera disconnected")
-        elif streaming and (state.capture_fps or 0) < 1.0:
+        elif source_streaming and (state.capture_fps is None or state.capture_fps < 1.0):
             status = "WARNING"
             url_status = "degraded"
-            err = state.last_error or "Low frame rate"
+            err = state.last_error or "Low or zero frame rate"
+        elif admin_started and not source_streaming:
+            status = "WARNING"
+            url_status = "awaiting_frames"
+            err = state.last_error or "Stream started — awaiting live frames"
         else:
             status = "HEALTHY"
-            url_status = "reachable" if streaming else "standby_ready"
+            url_status = "reachable" if source_streaming else "standby_ready"
             err = state.last_error
 
         return {
@@ -719,16 +746,19 @@ class CameraRelayHub:
             "stream_url_status": url_status,
             "health_status": status,
             "is_online": bool(alive),
+            "camera_online": bool(alive),
             "camera_connected": bool(alive),
-            "capture_fps": state.capture_fps,
+            "capture_running": bool(capture_running),
+            "source_streaming": bool(source_streaming),
+            "capture_fps": state.capture_fps if source_streaming else (0.0 if alive else None),
             "target_fps": state.target_fps,
             "resolution": state.resolution,
             "last_frame_at": state.last_frame_at,
             "last_frame_age_seconds": frame_age,
             "last_heartbeat_at": state.last_heartbeat_at,
             "active_viewers": viewer_count,
-            "streaming": bool(streaming),
-            "stream_started_by_admin": bool(state.manual_stream_override is True),
+            "streaming": bool(source_streaming),
+            "stream_started_by_admin": admin_started,
             "checked_at": _utc_now_iso(),
             "error": err,
         }

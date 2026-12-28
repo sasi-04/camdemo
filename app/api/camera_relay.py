@@ -603,12 +603,19 @@ async def control_camera_stream(
             raise HTTPException(status_code=500, detail=str(exc))
     res = await camera_relay_hub.set_manual_stream_control(camera_id, payload.action, rtsp_config=rtsp_cfg)
     stream_started = payload.action == "start"
-    if not stream_started:
+    if payload.action == "stop":
+        # Explicit source stop terminates ALL active viewers cleanly (never leaves orphans).
+        await camera_relay_hub.disconnect_all_viewers(camera_id, reason="Stream stopped by administrator")
+    elif not stream_started:
         await camera_relay_hub.disconnect_role_viewers(camera_id, role="user")
+    snap = camera_relay_hub.get_camera_health_snapshot(camera_id)
     event_payload = {
         "camera_id": camera_id,
         "camera_name": cam.camera_name if cam else None,
-        "is_online": bool(camera_relay_hub.get_camera_health_snapshot(camera_id).get("is_online")),
+        "is_online": bool(snap.get("is_online")),
+        "camera_online": bool(snap.get("camera_online")),
+        "capture_running": bool(snap.get("capture_running")),
+        "source_streaming": bool(snap.get("source_streaming")),
         "stream_started_by_admin": stream_started,
         "streaming": bool(res.get("streaming")),
     }

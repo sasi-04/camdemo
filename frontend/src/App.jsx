@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { ThemeProvider } from './context/ThemeContext'
 import { PreferencesProvider } from './context/PreferencesContext'
+import { CameraStreamProvider } from './context/CameraStreamContext'
 import { AUTH_API_BASE_URL } from './config/apiConfig'
 import { wsService } from './services/wsService'
+import { cameraStreamManager } from './services/cameraStreamManager'
 import AuthPage from './pages/AuthPage'
 import AdminDashboard from './pages/AdminDashboard'
 import SuperAdminDashboard from './pages/SuperAdminDashboard'
@@ -31,6 +33,7 @@ function App() {
 
   useEffect(() => {
     const handleExpired = (event) => {
+      cameraStreamManager.destroyAll()
       wsService.disconnect()
       sessionStorage.clear()
       window.history.replaceState({}, '', '/')
@@ -59,6 +62,7 @@ function App() {
   }
 
   async function handleLogout() {
+    cameraStreamManager.destroyAll()
     wsService.disconnect()
     const token = sessionStorage.getItem('access_token')
     try {
@@ -81,15 +85,17 @@ function App() {
   return (
     <ThemeProvider>
       <PreferencesProvider>
-        {!session ? (
-          <AuthPage onLogin={handleLogin} initialNotice={authNotice} />
-        ) : session.role === 'super_admin' ? (
-          <SuperAdminDashboard session={session} onLogout={handleLogout} />
-        ) : session.role === 'admin' ? (
-          <AdminDashboard session={session} onLogout={handleLogout} />
-        ) : (
-          <UserDashboard session={session} onLogout={handleLogout} />
-        )}
+        <CameraStreamProvider session={session}>
+          {!session ? (
+            <AuthPage onLogin={handleLogin} initialNotice={authNotice} />
+          ) : session.role === 'super_admin' ? (
+            <SuperAdminDashboard session={session} onLogout={handleLogout} />
+          ) : session.role === 'admin' ? (
+            <AdminDashboard session={session} onLogout={handleLogout} />
+          ) : (
+            <UserDashboard session={session} onLogout={handleLogout} />
+          )}
+        </CameraStreamProvider>
       </PreferencesProvider>
     </ThemeProvider>
   )

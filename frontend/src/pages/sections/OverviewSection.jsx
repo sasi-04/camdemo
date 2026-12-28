@@ -20,6 +20,8 @@ import {
   SectionHeading,
   StatusIndicator,
 } from '../../components/ui'
+import { useCameraStream, useCameraStreamManager } from '../../context/CameraStreamContext'
+import { STREAM_STATES } from '../../services/cameraStreamManager'
 import { AuthenticatedStreamView } from '../../components/camera/AuthenticatedStreamView'
 import { usePreferences } from '../../context/PreferencesContext'
 import {
@@ -34,10 +36,23 @@ function isHttpStreamUrl(url) {
 }
 
 function OverviewCameraPreview({ camera, formatTimestamp, onOpenCamera }) {
+  const manager = useCameraStreamManager()
+  const streamEntry = useCameraStream(camera?.id)
   const [imgState, setImgState] = useState('loading') // loading | live | error
   const streamUrl = String(camera?.stream_url || '').trim()
   const isRelay = camera?.transport_mode === 'relay' || (!streamUrl && Boolean(camera?.device_identifier))
   const sh = camera?.stream_health || {}
+  const adminStarted = Boolean(camera?.stream_started_by_admin || sh.stream_started_by_admin)
+  const isRelaySessionActive = isRelay && Boolean(
+    adminStarted ||
+    (streamEntry && [
+      STREAM_STATES.STARTING,
+      STREAM_STATES.CONNECTING,
+      STREAM_STATES.RECEIVING_FRAMES,
+      STREAM_STATES.STREAMING,
+      STREAM_STATES.RECONNECTING,
+    ].includes(streamEntry.lifecycleState))
+  )
   const isStreamEnabled = camera?.is_active !== false && camera?.is_online !== false && String(sh.health_status || '').toUpperCase() !== 'OFFLINE'
   const canStream = !isRelay && isStreamEnabled && isHttpStreamUrl(streamUrl)
 
@@ -46,9 +61,13 @@ function OverviewCameraPreview({ camera, formatTimestamp, onOpenCamera }) {
     setImgState(canStream ? 'loading' : 'error')
   }, [isRelay, canStream, streamUrl])
 
-  const effectiveStream = isRelay ? isStreamEnabled : (isStreamEnabled && imgState !== 'error')
-  const streamLabel = effectiveStream ? 'Stream' : 'Non-Stream'
-  const streamTone = effectiveStream ? 'success' : 'neutral'
+  const effectiveStream = isRelay
+    ? (streamEntry?.lifecycleState === STREAM_STATES.STREAMING)
+    : (isStreamEnabled && imgState !== 'error')
+  const streamLabel = isRelay
+    ? (effectiveStream ? 'Streaming' : (isRelaySessionActive ? (streamEntry?.lifecycleState || 'Starting') : 'Non-Stream'))
+    : (effectiveStream ? 'Stream' : 'Non-Stream')
+  const streamTone = effectiveStream ? 'success' : (isRelaySessionActive ? 'warning' : 'neutral')
 
   return (
     <div className="ui-service-panel" data-testid={`overview-camera-${camera.id}`}>
@@ -64,12 +83,32 @@ function OverviewCameraPreview({ camera, formatTimestamp, onOpenCamera }) {
       </div>
 
       {isRelay ? (
-        <AuthenticatedStreamView
-          cameraId={camera.id}
-          cameraName={camera.camera_name}
-          isActive={camera.is_active !== false}
-          isOnline={effectiveStream}
-        />
+        isRelaySessionActive ? (
+          <AuthenticatedStreamView
+            cameraId={camera.id}
+            cameraName={camera.camera_name}
+            isActive={camera.is_active !== false}
+            isOnline={Boolean(streamEntry?.cameraOnline ?? isStreamEnabled)}
+          />
+        ) : (
+          <div className="ui-video-frame">
+            <div className="ui-video-fallback">
+              <Video size={22} aria-hidden="true" style={{ color: isStreamEnabled ? 'var(--status-success)' : 'var(--text-muted)' }} />
+              <div className="ui-video-fallback-title">
+                {isStreamEnabled ? 'Ready — click Stream to start' : 'Non-Stream'}
+              </div>
+              <Button
+                variant="primary"
+                size="sm"
+                style={{ marginTop: 6 }}
+                disabled={Boolean(streamEntry?.isPending)}
+                onClick={() => void manager.startStream(camera.id, { cameraName: camera.camera_name })}
+              >
+                <span>{streamEntry?.isPending ? 'Starting...' : 'Stream'}</span>
+              </Button>
+            </div>
+          </div>
+        )
       ) : (
         <div className="ui-video-frame">
           {canStream && (
@@ -121,7 +160,17 @@ function OverviewCameraPreview({ camera, formatTimestamp, onOpenCamera }) {
         </div>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 2 }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 2 }}>
+        {isRelay && isRelaySessionActive && (
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={Boolean(streamEntry?.isPending)}
+            onClick={() => void manager.stopStream(camera.id, { stopSource: true })}
+          >
+            <span>Stop</span>
+          </Button>
+        )}
         <Button variant="primary" size="sm" onClick={onOpenCamera}>
           <span>Open Camera</span>
           <ArrowRight size={13} aria-hidden="true" />
