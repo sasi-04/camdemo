@@ -46,22 +46,114 @@ class WebSocketConnectionManager:
     def active_count(self) -> int:
         return len(self._connections)
 
+    def _filter_camera_authorized_targets(
+        self,
+        targets: list[tuple[str, dict[str, Any]]],
+        *,
+        camera_id: Optional[int],
+        target_user_id: Optional[int],
+    ) -> list[tuple[str, WebSocket]]:
+        if target_user_id is not None:
+            targets = [
+                (cid, info)
+                for cid, info in targets
+                if int(info.get("user_id") or 0) == int(target_user_id)
+                or info.get("role") in ("super_admin", "admin")
+            ]
+        if camera_id is None or not targets:
+            return [(cid, info["ws"]) for cid, info in targets]
+
+        needs_user_check = {
+            int(info["user_id"])
+            for _cid, info in targets
+            if info.get("role") == "user"
+        }
+        needs_admin_check = {
+            int(info["user_id"])
+            for _cid, info in targets
+            if info.get("role") == "admin"
+        }
+        allowed_users: set[int] = set()
+        allowed_admins: set[int] = set()
+        if needs_user_check or needs_admin_check:
+            from app.db.database import SessionLocal
+            from app.models.admin_camera_assignment import AdminCameraAssignment
+            from app.models.camera_assignment import CameraAssignment
+
+            db = SessionLocal()
+            try:
+                if needs_user_check:
+                    rows = (
+                        db.query(CameraAssignment.user_id)
+                        .filter(
+                            CameraAssignment.camera_id == int(camera_id),
+                            CameraAssignment.status == "allocated",
+                            CameraAssignment.user_id.in_(list(needs_user_check)),
+                        )
+                        .all()
+                    )
+                    allowed_users = {int(r.user_id) for r in rows}
+                if needs_admin_check:
+                    rows = (
+                        db.query(AdminCameraAssignment.admin_id)
+                        .filter(
+                            AdminCameraAssignment.camera_id == int(camera_id),
+                            AdminCameraAssignment.admin_id.in_(list(needs_admin_check)),
+                        )
+                        .all()
+                    )
+                    allowed_admins = {int(r.admin_id) for r in rows}
+            except Exception:
+                # Fail closed on authorization lookup errors
+                logger.debug("WS camera authorization check failed", exc_info=True)
+            finally:
+                db.close()
+
+        authorized: list[tuple[str, WebSocket]] = []
+        for cid, info in targets:
+            role = info.get("role")
+            uid = int(info.get("user_id") or 0)
+            if role == "super_admin":
+                authorized.append((cid, info["ws"]))
+            elif role == "admin" and uid in allowed_admins:
+                authorized.append((cid, info["ws"]))
+            elif role == "user" and uid in allowed_users:
+                authorized.append((cid, info["ws"]))
+        return authorized
+
     async def broadcast_envelope(self, envelope: dict[str, Any]) -> int:
-        """Send an event envelope to all connected clients authorized by _roles."""
+        """Send an event envelope to connected clients authorized by _roles and camera assignment."""
         allowed_roles = set(envelope.get("_roles") or ["admin", "super_admin"])
+        data = envelope.get("data") or {}
         client_payload = {
             "event": envelope.get("event", "unknown"),
             "event_id": envelope.get("event_id") or str(uuid.uuid4()),
             "timestamp": envelope.get("timestamp") or datetime.now(timezone.utc).isoformat(),
-            "data": envelope.get("data") or {},
+            "data": data,
         }
+        event_name = str(envelope.get("event") or "")
+        raw_cam_id = data.get("camera_id") if isinstance(data, dict) else None
+        scope_cam_id: Optional[int] = None
+        if raw_cam_id is not None and event_name.startswith(("camera.", "parameter.")):
+            try:
+                scope_cam_id = int(raw_cam_id)
+            except (TypeError, ValueError):
+                scope_cam_id = None
+        raw_target_uid = envelope.get("_target_user_id")
+        target_uid: Optional[int] = int(raw_target_uid) if raw_target_uid is not None else None
 
         async with self._lock:
-            targets = [
-                (cid, info["ws"])
+            role_targets = [
+                (cid, info)
                 for cid, info in self._connections.items()
                 if info.get("role") in allowed_roles
             ]
+
+        targets = self._filter_camera_authorized_targets(
+            role_targets,
+            camera_id=scope_cam_id,
+            target_user_id=target_uid,
+        )
 
         sent = 0
         dead_ids: list[str] = []

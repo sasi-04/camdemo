@@ -265,11 +265,24 @@ def get_camera_stream_health(
     force: bool = False,
 ) -> dict[str, Any]:
     """
-    Return cached real stream health for a camera, refreshing when TTL expires or force=True.
-    Never modifies inactive cameras' online state erroneously and never raises into API handlers.
+    Return real stream health for a camera.
+    - For `transport_mode == 'relay'` (or cameras with a `device_identifier` and no HTTP URL),
+      read real heartbeat/FPS/frame status straight from `camera_relay_hub`.
+    - For legacy `http(s)` stream URLs, preserve the existing HTTP `/health` probe.
     """
+    transport_mode = (getattr(camera, "transport_mode", None) or "").strip().lower()
     stream_url = getattr(camera, "stream_url", None)
+    if transport_mode == "relay" and not (stream_url and derive_health_url(stream_url) is not None):
+        from app.services.camera_relay import camera_relay_hub
+        snap = camera_relay_hub.get_camera_health_snapshot(camera.id)
+        if db is not None and getattr(camera, "is_active", True) is not False and snap.get("last_heartbeat_at") is not None:
+            _sync_camera_db_state(db, camera, snap)
+        return snap
+
     if not stream_url or derive_health_url(stream_url) is None:
+        if getattr(camera, "device_identifier", None):
+            from app.services.camera_relay import camera_relay_hub
+            return camera_relay_hub.get_camera_health_snapshot(camera.id)
         return probe_camera_stream_health(stream_url)
 
     now_mono = time.monotonic()

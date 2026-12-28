@@ -17,21 +17,26 @@ def build_event(
     event: str,
     data: dict[str, Any],
     roles: Optional[list[str]] = None,
+    target_user_id: Optional[int] = None,
 ) -> dict[str, Any]:
     """Build a structured WebSocket event envelope."""
-    return {
+    envelope: dict[str, Any] = {
         "event": event,
         "event_id": str(uuid.uuid4()),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "data": data,
         "_roles": roles or ["admin", "super_admin"],
     }
+    if target_user_id is not None:
+        envelope["_target_user_id"] = int(target_user_id)
+    return envelope
 
 
 def publish_event(
     event: str,
     data: dict[str, Any],
     roles: Optional[list[str]] = None,
+    target_user_id: Optional[int] = None,
     client=None,
 ) -> bool:
     """
@@ -43,7 +48,7 @@ def publish_event(
     if client is None and time.time() < _publish_backoff_until:
         return False
 
-    envelope = build_event(event=event, data=data, roles=roles)
+    envelope = build_event(event=event, data=data, roles=roles, target_user_id=target_user_id)
     try:
         r = client or redis_queue.get_redis_client()
         r.publish(EVENT_CHANNEL, json.dumps(envelope, default=str))

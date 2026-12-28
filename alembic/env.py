@@ -21,6 +21,7 @@ from app.models.camera_parameter_value import CameraParameterValue  # noqa: F401
 from app.models.parameter_access_policy import ParameterAccessPolicy  # noqa: F401
 from app.models.camera_parameter_permission import CameraParameterPermission  # noqa: F401
 from app.models.configuration_log import ConfigurationLog  # noqa: F401
+from app.models.assignment_audit_log import AssignmentAuditLog  # noqa: F401
 from app.models.test_camera import TestCameraSessionRecord, TestCameraFrameRecord  # noqa: F401
 
 config = context.config

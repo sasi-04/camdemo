@@ -282,7 +282,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
 
     // Open camera while Non-Stream -> displays Non-Stream banner & hides parameters
     fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
-    await waitFor(() => expect(screen.getByText(/Camera is in Non-Stream state\. Parameters are unavailable/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Camera is currently in Non-Stream state/i)).toBeInTheDocument())
     expect(screen.queryByText('Auto Exposure')).not.toBeInTheDocument()
 
     // Bring camera back to Stream -> live sync automatically restores parameter display
@@ -291,7 +291,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       await vi.advanceTimersByTimeAsync(3100)
     })
     await waitFor(() => expect(screen.getByText('Auto Exposure')).toBeInTheDocument())
-    expect(screen.queryByText(/Camera is in Non-Stream state/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Camera is currently in Non-Stream state/i)).not.toBeInTheDocument()
   })
 })
 
@@ -358,22 +358,31 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     expect(screen.queryByLabelText('Minimum')).not.toBeInTheDocument()
   })
 
-  it('allows Super Admin to add a new camera and refreshes cameras list', async () => {
+  it('allows Super Admin to add a new dynamic IP camera in DRAFT and refreshes cameras list', async () => {
     mockBaseManagementApis()
     const createCamSpy = vi.spyOn(apiService, 'createCamera').mockResolvedValue({
-      message: "Camera 'CAM 6' created successfully",
-      camera: { id: 6, camera_name: 'CAM 6', is_active: true },
+      message: "Camera 'Gate North IP Cam' created successfully",
+      camera: { id: 6, camera_name: 'Gate North IP Cam', source_type: 'ip_rtsp', lifecycle_status: 'DRAFT', is_active: true },
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Camera Management' }))
-    fireEvent.change(screen.getByPlaceholderText('e.g. CAM 5'), { target: { value: 'CAM 6' } })
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Camera' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manual IP / RTSP' }))
+    fireEvent.change(screen.getByPlaceholderText('e.g. Gate North IP Cam'), { target: { value: 'Gate North IP Cam' } })
+    fireEvent.change(screen.getByPlaceholderText('192.168.1.100'), { target: { value: '192.168.1.50' } })
+    fireEvent.click(screen.getByRole('button', { name: '+ Register IP Camera' }))
 
-    await waitFor(() => expect(createCamSpy).toHaveBeenCalledWith({ camera_name: 'CAM 6', is_active: true }))
-    expect(screen.getByText(/CAM 6.*created successfully/i)).toBeInTheDocument()
+    await waitFor(() => expect(createCamSpy).toHaveBeenCalledWith(expect.objectContaining({
+      camera_name: 'Gate North IP Cam',
+      source_type: 'ip_rtsp',
+      connection_method: 'rtsp',
+      transport_mode: 'relay',
+      ip_address: '192.168.1.50',
+      initial_lifecycle_status: 'DRAFT',
+    })))
+    expect(screen.getByText(/Gate North IP Cam.*DRAFT/i)).toBeInTheDocument()
   })
 
   it('pre-ticks editable Admin policies and syncs added/removed ticks', async () => {

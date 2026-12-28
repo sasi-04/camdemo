@@ -14,6 +14,28 @@ class Settings(BaseSettings):
     # API documentation exposure (keep disabled in production)
     ENABLE_API_DOCS: bool = False
 
+    # Authenticated Windows dual-camera relay agent settings (empty token disables agent WS fail-closed)
+    CAMERA_AGENT_TOKEN: str = ""
+    CAMERA_FRAME_TTL_SECONDS: float = 10.0
+    CAMERA_HEARTBEAT_TIMEOUT_SECONDS: float = 15.0
+    CAMERA_MAX_FRAME_BYTES: int = 512000
+    CAMERA_PARAMETER_ACK_TIMEOUT_SECONDS: float = 5.0
+
+    # Dynamic IP/ONVIF/RTSP credential encryption key (Fernet base64 key; falls back to derived JWT_SECRET in dev)
+    CAMERA_CREDENTIAL_KEY: str = ""
+
+    # Short-lived revocable camera-scoped stream authorization token TTL (seconds)
+    STREAM_TOKEN_TTL_SECONDS: int = 300
+
+    # Managed Cloudflare Tunnel & Access settings (backend-only; NEVER expose in frontend VITE_* vars)
+    CLOUDFLARE_API_TOKEN: str = ""
+    CLOUDFLARE_ACCOUNT_ID: str = ""
+    CLOUDFLARE_ZONE_ID: str = ""
+    CLOUDFLARE_TUNNEL_ID: str = ""
+    CLOUDFLARE_STREAM_DOMAIN: str = ""
+    CLOUDFLARE_ACCESS_AUD: str = ""
+    CLOUDFLARE_STREAM_ORIGIN_SERVICE: str = "http://127.0.0.1:8000"
+
     # Distributed rate limiting (Redis-backed with dedicated prefix + bounded in-memory fallback)
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_KEY_PREFIX: str = "rl:"

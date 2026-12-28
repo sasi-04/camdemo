@@ -227,7 +227,17 @@ def test_role_policy_admin_always_views_and_bulk_edit_toggle(client):
         json={"parameter_ids": [1, 2, 3]},
     ).status_code == 200
 
-    # Admin can view all 3 parameters even before any policy rows exist, with can_edit=False
+    # Fail-closed: Admin with zero explicit camera scope gets 403
+    assert client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(ad["access_token"])).status_code == 403
+
+    # Super Admin explicitly scopes CAM 1 to admin_test (id 2)
+    assert client.post(
+        "/api/v1/super-admin/admins/2/cameras",
+        headers=_headers(sa["access_token"]),
+        json={"camera_ids": [1]},
+    ).status_code == 200
+
+    # Scoped Admin can view all 3 parameters even before any policy rows exist, with can_edit=False
     view_resp = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(ad["access_token"]))
     assert view_resp.status_code == 200
     params = view_resp.json()["parameters"]
@@ -314,12 +324,29 @@ def test_user_five_parameter_permissions_and_readonly_dashboard(client):
     # User cannot access unallocated CAM 2
     assert client.get("/api/v1/configuration/cameras/2/assigned-parameters", headers=_headers(us["access_token"])).status_code == 403
 
-    # Reject 'edit' permission for normal user (422)
+    # Explicit 'edit' permission is supported for normal user and grants edit on that parameter only
     assert client.put(
         "/api/v1/super-admin/camera-permissions",
         headers=_headers(sa["access_token"]),
         json={"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "edit"},
-    ).status_code == 422
+    ).status_code == 200
+    assert client.put(
+        "/api/v1/configuration/cameras/1/assigned-parameters/1",
+        headers=_headers(us["access_token"]),
+        json={"value": False},
+    ).status_code == 200
+    # Other unassigned/view-only parameter remains forbidden
+    assert client.put(
+        "/api/v1/configuration/cameras/1/assigned-parameters/2",
+        headers=_headers(us["access_token"]),
+        json={"value": 50},
+    ).status_code == 403
+    # Scope CAM 1 to admin_test (id 2) for admin permission updates below
+    assert client.post(
+        "/api/v1/super-admin/admins/2/cameras",
+        headers=_headers(sa["access_token"]),
+        json={"camera_ids": [1]},
+    ).status_code == 200
 
     # Reject permission for unallocated camera (403)
     assert client.put(
@@ -508,9 +535,14 @@ def test_dynamic_cross_panel_updates_and_deactivation(client):
     ad = _login(client, "admin_test", "Admin@123")
     us = _login(client, "sasi_test", "User@123")
 
-    # 1. Super Admin allocates CAM 1 to sasi_test (id 3)
+    # 1. Super Admin allocates CAM 1 to sasi_test (id 3) and scopes CAM 1 to admin_test (id 2)
     assert client.post(
         "/api/v1/admin/users/3/cameras",
+        headers=_headers(sa["access_token"]),
+        json={"camera_ids": [1]},
+    ).status_code == 200
+    assert client.post(
+        "/api/v1/super-admin/admins/2/cameras",
         headers=_headers(sa["access_token"]),
         json={"camera_ids": [1]},
     ).status_code == 200
@@ -654,7 +686,14 @@ def test_camera_offline_status_exposed_to_user(client):
     ).status_code == 200
 
     my_cams = client.get("/api/v1/camera/my-cameras", headers=_headers(us["access_token"])).json()["cameras"]
-    assert my_cams == [{"assignment_id": my_cams[0]["assignment_id"], "camera_id": 1, "camera_name": "CAM 1", "status": "allocated", "is_online": False}]
+    assert len(my_cams) == 1
+    assert my_cams[0]["camera_id"] == 1
+    assert my_cams[0]["camera_name"] == "CAM 1"
+    assert my_cams[0]["status"] == "allocated"
+    assert my_cams[0]["is_online"] is False
+    assert my_cams[0]["transport_mode"] == "relay"
+    assert my_cams[0]["stream_url"] is None
+    assert my_cams[0]["stream_health"]["health_status"] == "OFFLINE"
 
     user_params = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(us["access_token"])).json()
     assert user_params["is_online"] is False

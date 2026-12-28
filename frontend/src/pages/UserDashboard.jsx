@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Camera, LayoutDashboard, Settings, Sliders } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
+import { AuthenticatedStreamView } from '../components/camera/AuthenticatedStreamView'
 import { DisconnectedBanner, PageHeader, StatusIndicator } from '../components/ui'
 import { SettingsSection } from './sections/SettingsSection'
 import { wsService } from '../services/wsService'
 import {
   getMyCameras,
   getAssignedCameraParameters,
+  updateAssignedCameraParameter,
+  getCameraConfigurationHistory,
 } from '../services/apiService'
 import '../styles/parameter-management.css'
 
@@ -25,10 +28,15 @@ function UserDashboard({ session, onLogout }) {
   const [cameras, setCameras] = useState([])
   const [selectedCamera, setSelectedCamera] = useState(null)
   const [parameters, setParameters] = useState([])
+  const [historyRows, setHistoryRows] = useState([])
+  const [savingParameterId, setSavingParameterId] = useState(null)
+  const [savedNotice, setSavedNotice] = useState('')
+  const [streamLiveStatus, setStreamLiveStatus] = useState(null)
   const [loading, setLoading] = useState(true)
   const [parameterLoading, setParameterLoading] = useState(false)
   const [error, setError] = useState('')
   const [wsStatus, setWsStatus] = useState(() => wsService.getStatus())
+  const dirtyParamIdsRef = useRef(new Set())
 
   const sectionRef = useRef(section)
   const selectedCameraRef = useRef(selectedCamera)
@@ -89,18 +97,23 @@ function UserDashboard({ session, onLogout }) {
           const viewVersion = cameraViewVersionRef.current
           const targetCameraId = activeSelected.camera_id
           try {
-            const paramResult = await getAssignedCameraParameters(targetCameraId)
+            const paramResult = await getAssignedCameraParameters(targetCameraId, { includeOffline: true })
             if (
               cameraViewVersionRef.current === viewVersion &&
               sectionRef.current === 'configuration' &&
               Number(selectedCameraRef.current?.camera_id) === Number(targetCameraId)
             ) {
-              if (paramResult.is_online === false) {
-                setSelectedCamera((prev) => (prev ? { ...prev, is_online: false } : prev))
-                setParameters([])
-              } else {
-                setParameters(paramResult.parameters || [])
-              }
+              setSelectedCamera((prev) => (prev ? { ...prev, is_online: Boolean(paramResult.is_online) } : prev))
+              setParameters((prev) => {
+                const nextList = paramResult.parameters || []
+                if (!silent || dirtyParamIdsRef.current.size === 0) return nextList
+                const prevById = new Map(prev.map((p) => [p.parameter_id, p]))
+                return nextList.map((p) => (
+                  dirtyParamIdsRef.current.has(Number(p.parameter_id)) && prevById.has(p.parameter_id)
+                    ? { ...p, value: prevById.get(p.parameter_id).value }
+                    : p
+                ))
+              })
               if (silent) setError('')
             }
           } catch (paramErr) {
@@ -153,7 +166,13 @@ function UserDashboard({ session, onLogout }) {
     const token = session?.access_token || sessionStorage.getItem('access_token')
     const unsubStatus = wsService.onStatusChange(setWsStatus)
     const unsubEvents = wsService.subscribe((envelope) => {
-      if (envelope.event === 'ws.reconnected' || envelope.event === 'camera.status') {
+      if (
+        envelope.event === 'ws.reconnected' ||
+        envelope.event === 'camera.status' ||
+        envelope.event === 'camera.assignment_changed' ||
+        envelope.event === 'camera.permissions_updated' ||
+        envelope.event === 'parameter.updated'
+      ) {
         void syncUserState({ silent: true })
       }
     })
@@ -179,22 +198,25 @@ function UserDashboard({ session, onLogout }) {
   async function openCamera(camera) {
     cameraViewVersionRef.current += 1
     const viewVersion = cameraViewVersionRef.current
+    dirtyParamIdsRef.current.clear()
     setSelectedCamera(camera)
     setParameters([])
+    setHistoryRows([])
+    setSavedNotice('')
+    setStreamLiveStatus(null)
     setSection('configuration')
     setError('')
     setParameterLoading(true)
 
     try {
-      const result = await getAssignedCameraParameters(camera.camera_id)
+      const [result, hist] = await Promise.all([
+        getAssignedCameraParameters(camera.camera_id, { includeOffline: true }),
+        getCameraConfigurationHistory(camera.camera_id, 25).catch(() => ({ history: [] })),
+      ])
       if (cameraViewVersionRef.current !== viewVersion) return
-      if (result.is_online === false) {
-        setSelectedCamera((prev) => (prev ? { ...prev, is_online: false } : prev))
-        setParameters([])
-      } else {
-        setSelectedCamera((prev) => (prev ? { ...prev, is_online: true } : prev))
-        setParameters(result.parameters || [])
-      }
+      setSelectedCamera((prev) => (prev ? { ...prev, is_online: Boolean(result.is_online) } : prev))
+      setParameters(result.parameters || [])
+      setHistoryRows(hist.history || [])
     } catch (err) {
       if (cameraViewVersionRef.current !== viewVersion) return
       setParameters([])
@@ -215,18 +237,19 @@ function UserDashboard({ session, onLogout }) {
     if (!selectedCamera) return
     cameraViewVersionRef.current += 1
     const viewVersion = cameraViewVersionRef.current
+    dirtyParamIdsRef.current.clear()
     setError('')
+    setSavedNotice('')
     setParameterLoading(true)
     try {
-      const result = await getAssignedCameraParameters(selectedCamera.camera_id)
+      const [result, hist] = await Promise.all([
+        getAssignedCameraParameters(selectedCamera.camera_id, { includeOffline: true }),
+        getCameraConfigurationHistory(selectedCamera.camera_id, 25).catch(() => ({ history: [] })),
+      ])
       if (cameraViewVersionRef.current !== viewVersion) return
-      if (result.is_online === false) {
-        setSelectedCamera((prev) => (prev ? { ...prev, is_online: false } : prev))
-        setParameters([])
-      } else {
-        setSelectedCamera((prev) => (prev ? { ...prev, is_online: true } : prev))
-        setParameters(result.parameters || [])
-      }
+      setSelectedCamera((prev) => (prev ? { ...prev, is_online: Boolean(result.is_online) } : prev))
+      setParameters(result.parameters || [])
+      setHistoryRows(hist.history || [])
     } catch (err) {
       if (cameraViewVersionRef.current !== viewVersion) return
       setParameters([])
@@ -240,6 +263,62 @@ function UserDashboard({ session, onLogout }) {
       if (cameraViewVersionRef.current === viewVersion) {
         setParameterLoading(false)
       }
+    }
+  }
+
+  function handleUserParamChange(parameterId, value) {
+    dirtyParamIdsRef.current.add(Number(parameterId))
+    setSavedNotice('')
+    setParameters((prev) => prev.map((item) => (
+      item.parameter_id === parameterId ? { ...item, value } : item
+    )))
+  }
+
+  async function saveUserParameter(parameter) {
+    if (!selectedCamera) return
+    const dataType = parameter.data_type || parameter.configuration_schema?.data_type
+    let payloadValue = parameter.value
+    if (dataType === 'boolean') {
+      payloadValue = payloadValue === true || payloadValue === 'true' || payloadValue === 1
+    } else if (dataType === 'integer') {
+      const num = Number(payloadValue)
+      if (!Number.isInteger(num)) {
+        setError(`${parameter.name} requires a whole integer value.`)
+        return
+      }
+      payloadValue = num
+    } else if (dataType === 'number') {
+      const num = Number(payloadValue)
+      if (!Number.isFinite(num)) {
+        setError(`${parameter.name} requires a valid numeric value.`)
+        return
+      }
+      payloadValue = num
+    }
+
+    setSavingParameterId(parameter.parameter_id)
+    setError('')
+    setSavedNotice('')
+    try {
+      const res = await updateAssignedCameraParameter(selectedCamera.camera_id, parameter.parameter_id, payloadValue)
+      dirtyParamIdsRef.current.delete(Number(parameter.parameter_id))
+      setParameters((prev) => prev.map((item) => (
+        item.parameter_id === parameter.parameter_id ? { ...item, value: res.new_value } : item
+      )))
+      const hwNote = res.hardware_applied
+        ? ' (applied to physical camera)'
+        : res.hardware_status === 'pending_agent_offline'
+          ? ' (saved in DB; camera agent offline)'
+          : res.hardware_error
+            ? ` (saved in DB; hardware note: ${res.hardware_error})`
+            : ''
+      setSavedNotice(`${parameter.name} saved${hwNote}.`)
+      const hist = await getCameraConfigurationHistory(selectedCamera.camera_id, 25).catch(() => null)
+      if (hist) setHistoryRows(hist.history || [])
+    } catch (err) {
+      setError(err.message || `Unable to update ${parameter.name}.`)
+    } finally {
+      setSavingParameterId(null)
     }
   }
 
@@ -419,7 +498,9 @@ function UserDashboard({ session, onLogout }) {
                     <article className="overview-card">
                       <span>Account access</span>
                       <strong className="status-value">
-                        View only
+                        {availableCameras.some((c) => (c.permission_summary?.edit_count || 0) > 0)
+                          ? 'View & Edit'
+                          : 'View only'}
                       </strong>
                     </article>
                   </div>
@@ -530,8 +611,7 @@ function UserDashboard({ session, onLogout }) {
                         {selectedCamera?.camera_name || 'Camera Parameters'}
                       </h2>
                       <p>
-                        You have view-only access. Editing and saving
-                        camera parameters are not available.
+                        View authorized stream health, telemetry, and parameters assigned to your account. Editable controls appear only when Super Admin grants Edit permission.
                       </p>
                     </div>
 
@@ -552,6 +632,43 @@ function UserDashboard({ session, onLogout }) {
                     </div>
                   </div>
 
+                  {savedNotice && (
+                    <div className="cc-permission-saved" role="status" aria-live="polite" style={{ marginBottom: 12 }}>
+                      <strong>✓ Saved</strong> {savedNotice}
+                    </div>
+                  )}
+
+                  {selectedCamera && (
+                    <div style={{ marginBottom: 20 }}>
+                      <AuthenticatedStreamView
+                        cameraId={selectedCamera.camera_id}
+                        cameraName={selectedCamera.camera_name}
+                        isActive
+                        isOnline={selectedCamera.is_online !== false}
+                        token={session?.access_token || ''}
+                        onStatusUpdate={setStreamLiveStatus}
+                      />
+                      <div className="ui-camera-meta-bar" style={{ marginTop: 10 }}>
+                        <div className="ui-camera-meta-item">
+                          <span>Stream Status</span>
+                          <strong>{(streamLiveStatus?.is_online ?? selectedCamera.is_online) ? 'Stream' : 'Non-Stream'}</strong>
+                        </div>
+                        <div className="ui-camera-meta-item">
+                          <span>Capture FPS</span>
+                          <strong className="mono">{streamLiveStatus?.capture_fps ?? selectedCamera.stream_health?.capture_fps ?? '-'}</strong>
+                        </div>
+                        <div className="ui-camera-meta-item">
+                          <span>Resolution</span>
+                          <strong className="mono">{streamLiveStatus?.resolution ?? selectedCamera.stream_health?.resolution ?? '-'}</strong>
+                        </div>
+                        <div className="ui-camera-meta-item">
+                          <span>Last Heartbeat</span>
+                          <strong>{streamLiveStatus?.last_heartbeat_at || selectedCamera.last_heartbeat_at || '-'}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {!selectedCamera ? (
                     <p className="empty-message">
                       Select a camera from My Cameras.
@@ -560,39 +677,108 @@ function UserDashboard({ session, onLogout }) {
                     <div className="admin-loading">
                       Loading permitted parameters...
                     </div>
-                  ) : selectedCamera.is_online === false ? (
-                    <div className="admin-alert error" role="status">
-                      Camera is in Non-Stream state. Parameters are unavailable while {selectedCamera.camera_name} is Non-Stream.
-                    </div>
-                  ) : parameters.length === 0 ? (
-                    <p className="empty-message">
-                      No parameters are assigned to this camera,
-                      or you do not have permission to view them.
-                    </p>
                   ) : (
-                    <div className="cc-configuration-list">
-                      {parameters.map((parameter) => (
-                        <article
-                          className="cc-config-row cc-readonly-row"
-                          key={parameter.parameter_id}
-                        >
-                          <div className="cc-config-title">
-                            <strong>{parameter.name}</strong>
-                            <small>
-                              {parameter.description || parameter.key}
-                            </small>
-                          </div>
+                    <>
+                      {selectedCamera.is_online === false && (
+                        <div className="admin-alert error" role="status" style={{ marginBottom: 12 }}>
+                          Camera is currently in Non-Stream state. Saved parameter values remain viewable; hardware updates apply once the camera reconnects.
+                        </div>
+                      )}
+                      {parameters.length === 0 ? (
+                        <p className="empty-message">
+                          No parameters are assigned to this camera,
+                          or you do not have permission to view them.
+                        </p>
+                      ) : (
+                        <div className="cc-configuration-list">
+                          {parameters.map((parameter) => {
+                            const dataType = parameter.data_type || parameter.configuration_schema?.data_type
+                            const hw = parameter.hardware_support || {}
+                            const unsupported = hw.reported && hw.supported === false
+                            const canEdit = parameter.can_edit === true && !unsupported
+                            const minVal = hw.min ?? parameter.validation_rules?.min
+                            const maxVal = hw.max ?? parameter.validation_rules?.max
+                            const stepVal = hw.step ?? parameter.validation_rules?.step ?? 1
+                            return (
+                              <article
+                                className={`cc-config-row ${canEdit ? '' : 'cc-readonly-row'}`}
+                                key={parameter.parameter_id}
+                              >
+                                <div className="cc-config-title">
+                                  <strong>{parameter.name}</strong>
+                                  <small>
+                                    {parameter.description || parameter.key}
+                                    {minVal != null && maxVal != null ? ` · Range: ${minVal} to ${maxVal}` : ''}
+                                    {hw.discrete_values ? ` · Modes: ${hw.discrete_values.join(', ')}` : ''}
+                                  </small>
+                                  {unsupported && (
+                                    <small style={{ color: 'var(--status-warning)' }}>Unsupported on this camera hardware</small>
+                                  )}
+                                </div>
 
-                          <div className="cc-config-control">
-                            {renderValue(parameter)}
-                          </div>
+                                <div className="cc-config-control">
+                                  {!canEdit ? (
+                                    renderValue(parameter)
+                                  ) : dataType === 'boolean' ? (
+                                    <select
+                                      className="cc-input cc-select"
+                                      value={String(parameter.value === true || parameter.value === 'true')}
+                                      onChange={(e) => handleUserParamChange(parameter.parameter_id, e.target.value === 'true')}
+                                    >
+                                      <option value="true">Enabled</option>
+                                      <option value="false">Disabled</option>
+                                    </select>
+                                  ) : (
+                                    <input
+                                      className="cc-input"
+                                      type="number"
+                                      min={minVal ?? undefined}
+                                      max={maxVal ?? undefined}
+                                      step={dataType === 'integer' ? (stepVal || 1) : 'any'}
+                                      value={parameter.value ?? ''}
+                                      onChange={(e) => handleUserParamChange(parameter.parameter_id, e.target.value)}
+                                    />
+                                  )}
+                                </div>
 
-                          <span className="cc-view-only-label">
-                            View only
-                          </span>
-                        </article>
-                      ))}
-                    </div>
+                                {canEdit ? (
+                                  <button
+                                    type="button"
+                                    className="primary-action"
+                                    disabled={savingParameterId === parameter.parameter_id}
+                                    onClick={() => saveUserParameter(parameter)}
+                                  >
+                                    {savingParameterId === parameter.parameter_id ? 'Saving...' : 'Save'}
+                                  </button>
+                                ) : (
+                                  <span className="cc-view-only-label">
+                                    {unsupported ? 'Unsupported' : 'View only'}
+                                  </span>
+                                )}
+                              </article>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {historyRows.length > 0 && (
+                        <div style={{ marginTop: 22 }}>
+                          <h3>Parameter Change History</h3>
+                          <div className="cc-list">
+                            {historyRows.map((h) => (
+                              <div className="cc-list-row" key={h.id}>
+                                <div>
+                                  <strong>{h.parameter_name || h.parameter_key || `Parameter ${h.parameter_id}`}</strong>
+                                  <small>
+                                    {JSON.stringify(h.old_value)} → {JSON.stringify(h.new_value)} · by {h.changed_by_username || `User ${h.changed_by}`} · {h.changed_at}
+                                  </small>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               )}

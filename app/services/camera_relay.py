@@ -1,0 +1,581 @@
+"""
+Authenticated in-memory relay hub connecting the Windows dual-camera agent (outbound WSS)
+to authorized browser viewers (authenticated WSS binary JPEG frames + snapshot endpoint).
+
+Design guarantees:
+- Zero public stream URLs or unauthenticated camera endpoints.
+- Bounded memory: stores only the single latest JPEG frame per camera (<= 512 KB, 10s TTL).
+- On-demand streaming: asks the agent to emit JPEG frames only while >= 1 authorized viewer
+  is connected (or explicit start requested), reducing CPU and bandwidth.
+- Independent per-camera lifecycle: start/stop/disconnect on one camera never affects the other.
+- Immediate revocation: disconnecting a user's or admin's access closes their live stream WS.
+- Honest telemetry: stale/disconnected cameras always report OFFLINE (never fabricated online).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from fastapi import WebSocket
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class RelayCameraState:
+    camera_id: int
+    device_identifier: str = ""
+    streaming_requested: bool = False
+    manual_stream_override: Optional[bool] = None  # None = auto on-demand, True = forced on, False = forced off
+    camera_connected: bool = False
+    capture_fps: Optional[float] = None
+    target_fps: Optional[int] = None
+    resolution: Optional[str] = None
+    last_heartbeat_mono: float = 0.0
+    last_heartbeat_at: Optional[str] = None
+    last_frame_mono: float = 0.0
+    last_frame_at: Optional[str] = None
+    last_error: Optional[str] = None
+    latest_jpeg: Optional[bytes] = None
+    frame_seq: int = 0
+    capabilities: dict[str, Any] = field(default_factory=dict)
+
+
+class CameraRelayHub:
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._agent_ws: Optional[WebSocket] = None
+        self._agent_id: Optional[str] = None
+        self._agent_version: Optional[str] = None
+        self._agent_connected_at: Optional[str] = None
+        self._agent_last_heartbeat_at: Optional[str] = None
+        self._agent_last_error: Optional[str] = None
+        self._last_discovery_at: Optional[str] = None
+        self._cameras: dict[int, RelayCameraState] = {}
+        self._device_to_camera_id: dict[str, int] = {}
+        self._viewers: dict[int, dict[str, dict[str, Any]]] = {}
+        self._pending_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._discovered_devices: dict[str, dict[str, Any]] = {}
+        self._rtsp_configs: dict[int, dict[str, Any]] = {}
+
+    def _get_or_create_state(self, camera_id: int) -> RelayCameraState:
+        state = self._cameras.get(camera_id)
+        if state is None:
+            state = RelayCameraState(camera_id=camera_id)
+            self._cameras[camera_id] = state
+        return state
+
+    def _should_stream(self, state: RelayCameraState) -> bool:
+        if state.manual_stream_override is False:
+            return False
+        if state.manual_stream_override is True:
+            return True
+        return len(self._viewers.get(state.camera_id) or {}) > 0
+
+    @property
+    def agent_connected(self) -> bool:
+        return self._agent_ws is not None
+
+    async def register_agent(self, ws: WebSocket, agent_id: str) -> None:
+        old_ws: Optional[WebSocket] = None
+        async with self._lock:
+            old_ws = self._agent_ws
+            self._agent_ws = ws
+            self._agent_id = agent_id
+            self._agent_connected_at = _utc_now_iso()
+        if old_ws is not None and old_ws is not ws:
+            try:
+                await old_ws.close(code=4000, reason="Replaced by newer agent session")
+            except Exception:
+                pass
+        logger.info("Camera agent connected | agent_id=%s", agent_id)
+
+    async def unregister_agent(self, ws: WebSocket) -> list[int]:
+        """Clear agent reference only if `ws` is the active agent socket; return affected camera IDs."""
+        affected: list[int] = []
+        async with self._lock:
+            if self._agent_ws is not ws:
+                return []
+            self._agent_ws = None
+            for cid, state in self._cameras.items():
+                if state.camera_connected or state.latest_jpeg is not None:
+                    affected.append(cid)
+                state.camera_connected = False
+                state.latest_jpeg = None
+                state.capture_fps = 0.0
+                state.last_error = "Camera agent disconnected"
+                state.streaming_requested = False
+            for fut in self._pending_acks.values():
+                if not fut.done():
+                    fut.set_result({"ok": False, "status": "agent_disconnected", "error": "Camera agent disconnected"})
+            self._pending_acks.clear()
+            self._discovered_devices.clear()
+        logger.warning("Camera agent disconnected; marked %d relay camera(s) offline", len(affected))
+        return affected
+
+    def record_agent_heartbeat(self, *, agent_version: Optional[str] = None) -> None:
+        self._agent_last_heartbeat_at = _utc_now_iso()
+        if agent_version:
+            self._agent_version = str(agent_version)[:40]
+
+    def set_agent_error(self, message: Optional[str]) -> None:
+        self._agent_last_error = str(message)[:255] if message else None
+
+    def set_discovered_devices(self, devices: list[dict[str, Any]], *, agent_version: Optional[str] = None) -> None:
+        if agent_version:
+            self._agent_version = str(agent_version)[:40]
+        self._last_discovery_at = _utc_now_iso()
+        self._agent_last_heartbeat_at = _utc_now_iso()
+        fresh: dict[str, dict[str, Any]] = {}
+        for dev in devices or []:
+            dev_id = str(dev.get("device_identifier") or "").strip().lower()
+            if not dev_id:
+                continue
+            fresh[dev_id] = {
+                "device_identifier": dev_id,
+                "friendly_name": str(dev.get("friendly_name") or dev_id),
+                "source_type": str(dev.get("source_type") or "usb"),
+                "device_type": str(dev.get("device_type") or ""),
+                "vid": dev.get("vid"),
+                "pid": dev.get("pid"),
+                "camera_connected": bool(dev.get("camera_connected", True)),
+                "capabilities": dev.get("capabilities") if isinstance(dev.get("capabilities"), dict) else {},
+                "discovered_at": _utc_now_iso(),
+            }
+        self._discovered_devices = fresh
+
+    def get_discovered_devices(self) -> list[dict[str, Any]]:
+        result = []
+        for dev_id, info in sorted(self._discovered_devices.items()):
+            result.append({
+                **info,
+                "registered_camera_id": self._device_to_camera_id.get(dev_id),
+            })
+        return result
+
+    def set_rtsp_stream_config(self, camera_id: int, rtsp_config: Optional[dict[str, Any]]) -> None:
+        if rtsp_config is None:
+            self._rtsp_configs.pop(int(camera_id), None)
+        else:
+            self._rtsp_configs[int(camera_id)] = rtsp_config
+
+    def get_camera_viewers(self, camera_id: int) -> list[dict[str, Any]]:
+        bucket = self._viewers.get(int(camera_id)) or {}
+        return [
+            {
+                "viewer_id": conn_id[:12],
+                "user_id": info["user_id"],
+                "username": info["username"],
+                "role": info["role"],
+                "connected_at": info.get("connected_at"),
+            }
+            for conn_id, info in bucket.items()
+        ]
+
+    def _compute_adaptive_fps(self) -> int:
+        active_cams = sum(1 for cid, b in self._viewers.items() if b)
+        if active_cams >= 6:
+            return 6
+        if active_cams >= 4:
+            return 10
+        if active_cams >= 2:
+            return 12
+        return 15
+
+    async def map_device(self, device_identifier: str, camera_id: int) -> None:
+        key = (device_identifier or "").strip().lower()
+        if not key:
+            return
+        async with self._lock:
+            self._device_to_camera_id[key] = int(camera_id)
+            state = self._get_or_create_state(int(camera_id))
+            state.device_identifier = key
+
+    async def update_camera_telemetry(
+        self,
+        camera_id: int,
+        *,
+        device_identifier: str = "",
+        camera_connected: bool,
+        capture_fps: Optional[float] = None,
+        target_fps: Optional[int] = None,
+        resolution: Optional[str] = None,
+        last_frame_at: Optional[str] = None,
+        error: Optional[str] = None,
+        capabilities: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        now_iso = _utc_now_iso()
+        async with self._lock:
+            state = self._get_or_create_state(int(camera_id))
+            if device_identifier:
+                norm = device_identifier.strip().lower()
+                state.device_identifier = norm
+                self._device_to_camera_id[norm] = int(camera_id)
+            state.camera_connected = bool(camera_connected)
+            state.last_heartbeat_mono = now_mono
+            state.last_heartbeat_at = now_iso
+            if capture_fps is not None:
+                state.capture_fps = float(capture_fps)
+            if target_fps is not None:
+                state.target_fps = int(target_fps)
+            if resolution is not None:
+                state.resolution = str(resolution)
+            if last_frame_at:
+                state.last_frame_at = str(last_frame_at)
+            state.last_error = str(error)[:255] if error else None
+            if not camera_connected:
+                state.latest_jpeg = None
+            if isinstance(capabilities, dict) and capabilities:
+                state.capabilities = capabilities
+            need_stream = self._should_stream(state)
+            should_notify = need_stream != state.streaming_requested
+            state.streaming_requested = need_stream
+            agent_ws = self._agent_ws
+        if should_notify and agent_ws is not None:
+            await self._send_agent_json(agent_ws, {
+                "type": "stream_control",
+                "camera_id": int(camera_id),
+                "streaming": need_stream,
+            })
+        return self.get_camera_health_snapshot(camera_id)
+
+    async def ingest_frame(self, camera_id: int, jpeg_bytes: bytes) -> int:
+        if not jpeg_bytes or len(jpeg_bytes) > settings.CAMERA_MAX_FRAME_BYTES:
+            return 0
+        # Sanity-check JPEG magic bytes (FF D8)
+        if len(jpeg_bytes) < 4 or jpeg_bytes[0] != 0xFF or jpeg_bytes[1] != 0xD8:
+            return 0
+        now_mono = time.monotonic()
+        now_iso = _utc_now_iso()
+        async with self._lock:
+            state = self._get_or_create_state(int(camera_id))
+            if state.manual_stream_override is False:
+                return 0
+            state.latest_jpeg = jpeg_bytes
+            state.frame_seq += 1
+            state.last_frame_mono = now_mono
+            state.last_frame_at = now_iso
+            state.last_heartbeat_mono = now_mono
+            state.last_heartbeat_at = now_iso
+            state.camera_connected = True
+            state.last_error = None
+            viewers = list((self._viewers.get(int(camera_id)) or {}).items())
+
+        dead: list[str] = []
+        sent = 0
+        for conn_id, info in viewers:
+            try:
+                await info["ws"].send_bytes(jpeg_bytes)
+                sent += 1
+            except Exception:
+                dead.append(conn_id)
+        for conn_id in dead:
+            await self.remove_viewer(camera_id, conn_id)
+        return sent
+
+    async def add_viewer(self, camera_id: int, ws: WebSocket, *, user_id: int, username: str, role: str) -> str:
+        conn_id = str(uuid.uuid4())
+        async with self._lock:
+            bucket = self._viewers.setdefault(int(camera_id), {})
+            bucket[conn_id] = {
+                "ws": ws,
+                "user_id": int(user_id),
+                "username": username,
+                "role": role,
+                "connected_at": _utc_now_iso(),
+            }
+            state = self._get_or_create_state(int(camera_id))
+            need_stream = self._should_stream(state)
+            should_notify = need_stream != state.streaming_requested
+            state.streaming_requested = need_stream
+            agent_ws = self._agent_ws
+            rtsp_cfg = self._rtsp_configs.get(int(camera_id)) if need_stream else None
+            adaptive_fps = self._compute_adaptive_fps()
+            latest = (
+                state.latest_jpeg
+                if (
+                    need_stream
+                    and state.last_frame_mono > 0
+                    and (time.monotonic() - state.last_frame_mono) <= settings.CAMERA_FRAME_TTL_SECONDS
+                )
+                else None
+            )
+        if should_notify and agent_ws is not None:
+            payload: dict[str, Any] = {
+                "type": "stream_control",
+                "camera_id": int(camera_id),
+                "streaming": need_stream,
+                "adaptive_fps": adaptive_fps,
+            }
+            if rtsp_cfg:
+                payload["rtsp_config"] = rtsp_cfg
+            await self._send_agent_json(agent_ws, payload)
+        if latest is not None:
+            try:
+                await ws.send_bytes(latest)
+            except Exception:
+                pass
+        return conn_id
+
+    async def remove_viewer(self, camera_id: int, conn_id: str) -> None:
+        async with self._lock:
+            bucket = self._viewers.get(int(camera_id))
+            if bucket is not None:
+                bucket.pop(conn_id, None)
+                if not bucket:
+                    self._viewers.pop(int(camera_id), None)
+            state = self._cameras.get(int(camera_id))
+            if state is None:
+                return
+            need_stream = self._should_stream(state)
+            should_notify = need_stream != state.streaming_requested
+            state.streaming_requested = need_stream
+            agent_ws = self._agent_ws
+        if should_notify and agent_ws is not None:
+            await self._send_agent_json(agent_ws, {
+                "type": "stream_control",
+                "camera_id": int(camera_id),
+                "streaming": need_stream,
+            })
+
+    async def disconnect_user_camera_viewers(self, user_id: int, camera_id: Optional[int] = None) -> int:
+        """Immediately disconnect live viewer sockets when authorization is revoked or blocked."""
+        targets: list[tuple[int, str, WebSocket]] = []
+        async with self._lock:
+            cam_ids = [int(camera_id)] if camera_id is not None else list(self._viewers.keys())
+            for cid in cam_ids:
+                bucket = self._viewers.get(cid) or {}
+                for conn_id, info in bucket.items():
+                    if int(info["user_id"]) == int(user_id):
+                        targets.append((cid, conn_id, info["ws"]))
+        closed = 0
+        for cid, conn_id, ws in targets:
+            await self.remove_viewer(cid, conn_id)
+            try:
+                await ws.close(code=4403, reason="Camera access revoked")
+            except Exception:
+                pass
+            closed += 1
+        return closed
+
+    async def set_manual_stream_control(
+        self,
+        camera_id: int,
+        action: str,
+        rtsp_config: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        if action not in ("start", "stop", "auto"):
+            raise ValueError("action must be 'start', 'stop', or 'auto'")
+        async with self._lock:
+            state = self._get_or_create_state(int(camera_id))
+            state.manual_stream_override = True if action == "start" else (False if action == "stop" else None)
+            if action == "stop":
+                state.latest_jpeg = None
+                state.last_frame_mono = 0.0
+                state.capture_fps = 0.0
+            if rtsp_config is not None:
+                self._rtsp_configs[int(camera_id)] = rtsp_config
+            need_stream = self._should_stream(state)
+            state.streaming_requested = need_stream
+            agent_ws = self._agent_ws
+        if agent_ws is None:
+            return {
+                "camera_id": int(camera_id),
+                "action": action,
+                "agent_connected": False,
+                "streaming": False,
+                "message": "Camera agent is currently offline; command will apply once connected.",
+            }
+        if sent_cfg := (rtsp_config if need_stream else None):
+            cmd_payload = {"type": "stream_control", "camera_id": int(camera_id), "streaming": need_stream, "rtsp_config": sent_cfg}
+        else:
+            cmd_payload = {"type": "stream_control", "camera_id": int(camera_id), "streaming": need_stream}
+        sent = await self._send_agent_json(agent_ws, cmd_payload)
+        return {
+            "camera_id": int(camera_id),
+            "action": action,
+            "agent_connected": True,
+            "streaming": need_stream if sent else False,
+            "message": f"Stream {action} command delivered to camera agent." if sent else "Failed to deliver command to agent.",
+        }
+
+    async def send_agent_rpc(
+        self,
+        msg_type: str,
+        payload: dict[str, Any],
+        timeout: float = 8.0,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            agent_ws = self._agent_ws
+            if agent_ws is None:
+                return {"ok": False, "status": "agent_offline", "error": "No camera agent is connected"}
+            req_id = str(uuid.uuid4())
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+            self._pending_acks[req_id] = fut
+
+        ok = await self._send_agent_json(agent_ws, {"type": msg_type, "request_id": req_id, **payload})
+        if not ok:
+            async with self._lock:
+                self._pending_acks.pop(req_id, None)
+            return {"ok": False, "status": "send_failed", "error": "Unable to send request to camera agent"}
+        try:
+            return await asyncio.wait_for(fut, timeout=float(timeout))
+        except asyncio.TimeoutError:
+            async with self._lock:
+                self._pending_acks.pop(req_id, None)
+            return {"ok": False, "status": "timeout", "error": "Timed out waiting for camera agent response"}
+
+    async def send_parameter_command(
+        self,
+        camera_id: int,
+        key: str,
+        value: Any,
+        timeout: Optional[float] = None,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            agent_ws = self._agent_ws
+            state = self._cameras.get(int(camera_id))
+            if agent_ws is None:
+                return {"ok": False, "status": "pending_agent_offline", "error": "Camera agent is offline"}
+            if state is None or not state.camera_connected:
+                return {"ok": False, "status": "camera_offline", "error": "Physical camera is disconnected"}
+            req_id = str(uuid.uuid4())
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+            self._pending_acks[req_id] = fut
+
+        ok = await self._send_agent_json(agent_ws, {
+            "type": "set_parameter",
+            "request_id": req_id,
+            "camera_id": int(camera_id),
+            "key": key,
+            "value": value,
+        })
+        if not ok:
+            async with self._lock:
+                self._pending_acks.pop(req_id, None)
+            return {"ok": False, "status": "send_failed", "error": "Unable to send command to camera agent"}
+
+        eff_timeout = float(timeout if timeout is not None else settings.CAMERA_PARAMETER_ACK_TIMEOUT_SECONDS)
+        try:
+            return await asyncio.wait_for(fut, timeout=eff_timeout)
+        except asyncio.TimeoutError:
+            async with self._lock:
+                self._pending_acks.pop(req_id, None)
+            return {"ok": False, "status": "timeout", "error": "Timed out waiting for camera hardware ACK"}
+
+    def resolve_ack(self, request_id: str, payload: dict[str, Any]) -> None:
+        fut = self._pending_acks.pop(request_id, None)
+        if fut is not None and not fut.done():
+            fut.set_result(payload)
+
+    def get_latest_snapshot(self, camera_id: int) -> Optional[bytes]:
+        state = self._cameras.get(int(camera_id))
+        if state is None or state.latest_jpeg is None or state.last_frame_mono <= 0:
+            return None
+        if (time.monotonic() - state.last_frame_mono) > settings.CAMERA_FRAME_TTL_SECONDS:
+            return None
+        return state.latest_jpeg
+
+    def get_camera_health_snapshot(self, camera_id: int) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        state = self._cameras.get(int(camera_id))
+        viewer_count = len(self._viewers.get(int(camera_id)) or {})
+        if state is None or state.last_heartbeat_mono <= 0:
+            return {
+                "transport_mode": "relay",
+                "agent_connected": self.agent_connected,
+                "stream_url": None,
+                "health_url": None,
+                "stream_url_status": "agent_offline" if not self.agent_connected else "awaiting_heartbeat",
+                "health_status": "OFFLINE",
+                "is_online": False,
+                "camera_connected": False,
+                "capture_fps": None,
+                "target_fps": None,
+                "resolution": None,
+                "last_frame_at": None,
+                "last_frame_age_seconds": None,
+                "last_heartbeat_at": None,
+                "active_viewers": viewer_count,
+                "streaming": False,
+                "checked_at": _utc_now_iso(),
+                "error": "Camera agent is offline" if not self.agent_connected else "Awaiting camera heartbeat",
+            }
+
+        hb_age = round(now_mono - state.last_heartbeat_mono, 2)
+        frame_age = round(now_mono - state.last_frame_mono, 2) if state.last_frame_mono > 0 else None
+        alive = self.agent_connected and state.camera_connected and hb_age <= settings.CAMERA_HEARTBEAT_TIMEOUT_SECONDS
+        streaming = alive and (frame_age is not None and frame_age <= settings.CAMERA_FRAME_TTL_SECONDS)
+        if not alive:
+            status = "OFFLINE"
+            url_status = "offline"
+            err = state.last_error or ("Camera heartbeat timed out" if hb_age > settings.CAMERA_HEARTBEAT_TIMEOUT_SECONDS else "Physical camera disconnected")
+        elif streaming and (state.capture_fps or 0) < 1.0:
+            status = "WARNING"
+            url_status = "degraded"
+            err = state.last_error or "Low frame rate"
+        else:
+            status = "HEALTHY"
+            url_status = "reachable" if streaming else "standby_ready"
+            err = state.last_error
+
+        return {
+            "transport_mode": "relay",
+            "agent_connected": self.agent_connected,
+            "stream_url": None,
+            "health_url": None,
+            "stream_url_status": url_status,
+            "health_status": status,
+            "is_online": bool(alive),
+            "camera_connected": bool(alive),
+            "capture_fps": state.capture_fps,
+            "target_fps": state.target_fps,
+            "resolution": state.resolution,
+            "last_frame_at": state.last_frame_at,
+            "last_frame_age_seconds": frame_age,
+            "last_heartbeat_at": state.last_heartbeat_at,
+            "active_viewers": viewer_count,
+            "streaming": bool(streaming),
+            "checked_at": _utc_now_iso(),
+            "error": err,
+        }
+
+    def get_agent_status(self) -> dict[str, Any]:
+        return {
+            "connected": self.agent_connected,
+            "agent_id": self._agent_id,
+            "agent_version": self._agent_version,
+            "connected_at": self._agent_connected_at,
+            "last_heartbeat_at": self._agent_last_heartbeat_at,
+            "last_discovery_at": self._last_discovery_at,
+            "last_error": self._agent_last_error,
+            "mapped_cameras": dict(self._device_to_camera_id),
+            "discovered_count": len(self._discovered_devices),
+            "adaptive_fps_hint": self._compute_adaptive_fps(),
+        }
+
+    async def _send_agent_json(self, ws: WebSocket, payload: dict[str, Any]) -> bool:
+        try:
+            await ws.send_json(payload)
+            return True
+        except Exception:
+            logger.debug("Failed sending message to camera agent", exc_info=True)
+            return False
+
+
+camera_relay_hub = CameraRelayHub()

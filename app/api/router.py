@@ -14,6 +14,7 @@ from app.api import (
     camera_permissions,
     parameter_allocation,
     test_camera,
+    camera_relay,
 )
 
 api_router = APIRouter()
@@ -30,5 +31,6 @@ api_router.include_router(parameter_management.router, prefix="/super-admin", ta
 api_router.include_router(access_policy.router, prefix="/super-admin", tags=["Access Policies"])
 api_router.include_router(camera_permissions.router, prefix="/super-admin", tags=["Camera Permissions"])
 api_router.include_router(test_camera.router, prefix="/super-admin", tags=["Test Camera"])
+api_router.include_router(camera_relay.router, tags=["Authenticated Camera Relay"])
 # This router owns the assignment-aware configuration GET/PUT paths.
 api_router.include_router(parameter_allocation.router)

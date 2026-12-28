@@ -65,3 +65,7 @@ export function buildWsUrl(path, token = '', env = import.meta.env, locationObj 
   const query = token ? `?token=${encodeURIComponent(token)}` : ''
   return `${wsOrigin}${normalizedPath}${query}`
 }
+
+export function buildCameraStreamWsUrl(cameraId, token = '', env = import.meta.env, locationObj = typeof window !== 'undefined' ? window.location : null) {
+  return buildWsUrl(`/api/v1/camera/${encodeURIComponent(String(cameraId))}/stream-ws`, token, env, locationObj)
+}

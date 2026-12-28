@@ -17,6 +17,10 @@ from app.schemas.super_admin import (
     BulkCameraParameterPermissionUpdate,
     CameraParameterPermissionItem,
 )
+from app.services import event_bus
+from app.services.audit_service import record_assignment_audit
+from app.services.camera_defaults import get_hardware_support_info, validate_value_for_camera
+from app.services.camera_relay import camera_relay_hub
 
 router = APIRouter(tags=["Camera Parameter Allocation"])
 
@@ -39,19 +43,29 @@ def _row_dict(row: Any) -> dict[str, Any]:
 
 
 def _check_admin_camera_scope(db: Session, current_user: Any, camera_id: int) -> None:
+    """Fail-closed: an Admin with zero explicit assignments has zero camera access."""
     if getattr(current_user, "role", "") != "admin":
         return
     scoped = db.execute(
         text("SELECT camera_id FROM admin_camera_assignments WHERE admin_id = :admin_id"),
         {"admin_id": getattr(current_user, "id", None)},
     ).scalars().all()
-    if scoped and int(camera_id) not in {int(cid) for cid in scoped}:
+    if not scoped or int(camera_id) not in {int(cid) for cid in scoped}:
         raise HTTPException(status_code=403, detail="Camera is outside your assigned Admin scope")
 
 
 def _check_camera(db: Session, camera_id: int) -> dict[str, Any]:
     camera = db.execute(
-        text("SELECT id, camera_name, is_active, COALESCE(is_online, TRUE) AS is_online FROM cameras WHERE id = :camera_id"),
+        text(
+            """
+            SELECT id, camera_name, is_active, COALESCE(is_online, FALSE) AS is_online,
+                   COALESCE(lifecycle_status, 'ACTIVE') AS lifecycle_status,
+                   device_identifier, device_type, COALESCE(transport_mode, 'relay') AS transport_mode,
+                   COALESCE(hardware_capabilities, '{}'::jsonb) AS hardware_capabilities
+            FROM cameras
+            WHERE id = :camera_id
+            """
+        ),
         {"camera_id": camera_id},
     ).mappings().first()
     if not camera:
@@ -91,6 +105,12 @@ def _check_configuration_access(
     # Normal users are governed by their camera allocation and their own
     # per-camera/per-parameter permission. They do not use role-level policies.
     if role == "user":
+        cam_status = db.execute(
+            text("SELECT COALESCE(lifecycle_status, 'ACTIVE') FROM cameras WHERE id = :camera_id"),
+            {"camera_id": camera_id},
+        ).scalar()
+        if cam_status not in ("ACTIVE", "ASSIGNED"):
+            raise HTTPException(status_code=403, detail="Camera has not been verified and activated yet")
         assignment = db.execute(
             text(
                 """
@@ -123,10 +143,8 @@ def _check_configuration_access(
         ).mappings().first()
         if not permission or permission["access_level"] not in ("view", "edit"):
             raise HTTPException(status_code=403, detail="No individual permission for this parameter")
-        # Individual permissions for normal users are view-only. Editing is
-        # reserved for Admin users when the Admin role policy permits it.
-        if editing:
-            raise HTTPException(status_code=403, detail="Normal users have view-only access to camera parameters")
+        if editing and permission["access_level"] != "edit":
+            raise HTTPException(status_code=403, detail="You have view-only access to this parameter")
         return
 
     # Admin can always view assigned parameters; editing is governed by Admin role policies.
@@ -303,10 +321,25 @@ def update_camera_parameter_assignments(
                 {"camera_id": camera_id},
             )
 
+        record_assignment_audit(
+            db,
+            actor_user_id=getattr(current_user, "id", None),
+            camera_id=camera_id,
+            action="parameter_assigned_to_camera",
+            parameter_ids=parameter_ids,
+            details={"total": len(parameter_ids)},
+        )
+
         db.commit()
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Unable to save camera parameter assignments")
+
+    event_bus.publish_event(
+        "parameter.assignment_changed",
+        {"camera_id": camera_id, "parameter_ids": parameter_ids},
+        roles=["super_admin", "admin", "user"],
+    )
 
     return {
         "message": "Camera parameter assignments saved successfully",
@@ -320,17 +353,21 @@ def update_camera_parameter_assignments(
 @router.get("/configuration/cameras/{camera_id}/assigned-parameters")
 def get_assigned_camera_parameters(
     camera_id: int,
+    include_offline: bool = False,
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
     ensure_assignment_table(db)
     camera_info = _check_camera(db, camera_id)
-    is_online = bool(camera_info.get("is_online", True))
+    is_online = bool(camera_info.get("is_online", False))
+    capabilities = camera_info.get("hardware_capabilities") or {}
 
     role = getattr(current_user, "role", "")
     user_id = getattr(current_user, "id", None)
 
     if role == "user":
+        if camera_info.get("lifecycle_status", "ACTIVE") not in ("ACTIVE", "ASSIGNED"):
+            raise HTTPException(status_code=403, detail="Camera has not been verified and activated yet")
         allocation = db.execute(
             text(
                 """
@@ -350,7 +387,7 @@ def get_assigned_camera_parameters(
     elif role not in ("super_admin", "admin"):
         raise HTTPException(status_code=403, detail="Your account role cannot access camera parameters")
 
-    if role == "user" and not is_online:
+    if role == "user" and not is_online and not include_offline:
         return {"camera_id": camera_id, "is_online": False, "total": 0, "parameters": []}
 
     rows = db.execute(
@@ -405,13 +442,17 @@ def get_assigned_camera_parameters(
     for row in rows:
         parameter = dict(row)
         param_id = int(parameter["parameter_id"])
+        access_level = "edit"
 
         if role == "user":
-            if user_perm_map.get(param_id) not in ("view", "edit"):
+            perm_level = user_perm_map.get(param_id)
+            if perm_level not in ("view", "edit"):
                 continue
-            can_edit = False
+            access_level = perm_level
+            can_edit = (perm_level == "edit")
         elif role == "admin":
             can_edit = admin_edit_map.get(param_id, False)
+            access_level = "edit" if can_edit else "view"
         else:
             can_edit = True
 
@@ -420,15 +461,24 @@ def get_assigned_camera_parameters(
             value = parameter.get("default_value")
         parameter["value"] = value
         parameter["data_type"] = (parameter.get("configuration_schema") or {}).get("data_type")
+        parameter["access_level"] = access_level
         parameter["can_edit"] = can_edit
+        parameter["hardware_support"] = get_hardware_support_info(parameter.get("key") or "", capabilities)
         result.append(parameter)
 
-    return {"camera_id": camera_id, "is_online": is_online, "total": len(result), "parameters": result}
+    return {
+        "camera_id": camera_id,
+        "camera_name": camera_info.get("camera_name"),
+        "is_online": is_online,
+        "transport_mode": camera_info.get("transport_mode", "relay"),
+        "total": len(result),
+        "parameters": result,
+    }
 
 
 @router.put("/configuration/cameras/{camera_id}/parameters/{parameter_id}")
 @router.put("/configuration/cameras/{camera_id}/assigned-parameters/{parameter_id}")
-def update_assigned_camera_parameter(
+async def update_assigned_camera_parameter(
     camera_id: int,
     parameter_id: int,
     payload: AssignedParameterValueUpdate,
@@ -437,12 +487,13 @@ def update_assigned_camera_parameter(
 ):
     ensure_assignment_table(db)
     camera_info = _check_camera(db, camera_id)
-    is_online = bool(camera_info.get("is_online", True))
+    capabilities = camera_info.get("hardware_capabilities") or {}
+    transport_mode = camera_info.get("transport_mode") or "relay"
 
     parameter_row = db.execute(
         text(
             """
-            SELECT p.id, p.name, p.default_value, p.validation_rules, p.options,
+            SELECT p.id, p.name, p.key, p.default_value, p.validation_rules, p.options,
                    t.configuration_schema
             FROM camera_parameter_assignments a
             JOIN camera_parameters p ON p.id = a.parameter_id
@@ -459,6 +510,31 @@ def update_assigned_camera_parameter(
     _check_configuration_access(db, current_user, camera_id, parameter_id, editing=True)
     parameter = dict(parameter_row)
     _validate_parameter_value(payload.value, parameter)
+    data_type = (parameter.get("configuration_schema") or {}).get("data_type")
+    paired_values: dict[str, Any] = {}
+    if parameter.get("key") in ("resolution_width", "resolution_height"):
+        pair_rows = db.execute(
+            text(
+                """
+                SELECT p.key, COALESCE(v.value, p.default_value) AS eff_val
+                FROM camera_parameters p
+                LEFT JOIN camera_parameter_values v
+                  ON v.camera_id = :camera_id AND v.parameter_id = p.id
+                WHERE p.key IN ('resolution_width', 'resolution_height')
+                """
+            ),
+            {"camera_id": camera_id},
+        ).mappings().all()
+        paired_values = {r["key"]: r["eff_val"] for r in pair_rows}
+    validate_value_for_camera(
+        payload.value,
+        param_key=parameter.get("key") or "",
+        param_name=parameter.get("name") or "Parameter",
+        data_type=data_type,
+        global_rules=parameter.get("validation_rules"),
+        capabilities=capabilities,
+        paired_values=paired_values,
+    )
 
     old_row = db.execute(
         text(
@@ -519,12 +595,131 @@ def update_assigned_camera_parameter(
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Unable to save camera parameter value")
+
+    hw_applied = False
+    hw_status = "not_relay"
+    hw_error = None
+    applied_value = None
+    if transport_mode == "relay" and camera_info.get("device_identifier"):
+        ack = await camera_relay_hub.send_parameter_command(
+            camera_id,
+            key=parameter.get("key") or "",
+            value=payload.value,
+        )
+        hw_applied = bool(ack.get("ok", False))
+        hw_status = str(ack.get("status") or ("applied" if hw_applied else "failed"))
+        hw_error = ack.get("error")
+        applied_value = ack.get("applied_value")
+
+    event_bus.publish_event(
+        "parameter.updated",
+        {
+            "camera_id": camera_id,
+            "parameter_id": parameter_id,
+            "parameter_key": parameter.get("key"),
+            "new_value": payload.value,
+            "hardware_applied": hw_applied,
+        },
+        roles=["super_admin", "admin", "user"],
+    )
+
     return {
         "message": "Camera parameter value updated successfully",
         "camera_id": camera_id,
         "parameter_id": parameter_id,
         "old_value": old_value,
         "new_value": payload.value,
+        "hardware_applied": hw_applied,
+        "hardware_status": hw_status,
+        "applied_value": applied_value,
+        "hardware_error": hw_error,
+    }
+
+
+@router.get("/configuration/cameras/{camera_id}/history")
+def get_camera_configuration_history(
+    camera_id: int,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Return parameter change history scoped strictly to the caller's authorized camera/parameters."""
+    _check_camera(db, camera_id)
+    role = getattr(current_user, "role", "")
+    user_id = getattr(current_user, "id", None)
+    eff_limit = max(1, min(200, int(limit)))
+
+    allowed_param_ids: list[int] | None = None
+    if role == "user":
+        alloc = db.execute(
+            text(
+                """
+                SELECT 1 FROM camera_assignments
+                WHERE user_id = :user_id AND camera_id = :camera_id AND status = 'allocated'
+                LIMIT 1
+                """
+            ),
+            {"user_id": user_id, "camera_id": camera_id},
+        ).first()
+        if not alloc:
+            raise HTTPException(status_code=403, detail="Camera is not allocated to this user")
+        perm_rows = db.execute(
+            text(
+                """
+                SELECT parameter_id FROM camera_parameter_permissions
+                WHERE user_id = :user_id AND camera_id = :camera_id
+                  AND access_level IN ('view', 'edit')
+                """
+            ),
+            {"user_id": user_id, "camera_id": camera_id},
+        ).scalars().all()
+        allowed_param_ids = [int(pid) for pid in perm_rows]
+        if not allowed_param_ids:
+            return {"camera_id": camera_id, "total": 0, "history": []}
+    elif role == "admin":
+        _check_admin_camera_scope(db, current_user, camera_id)
+    elif role != "super_admin":
+        raise HTTPException(status_code=403, detail="Your account role cannot view camera history")
+
+    if allowed_param_ids is not None:
+        rows = db.execute(
+            text(
+                """
+                SELECT l.id, l.camera_id, l.parameter_id, p.name AS parameter_name, p.key AS parameter_key,
+                       l.changed_by, u.username AS changed_by_username,
+                       l.old_value, l.new_value, l.changed_at
+                FROM configuration_logs l
+                LEFT JOIN camera_parameters p ON p.id = l.parameter_id
+                LEFT JOIN users u ON u.id = l.changed_by
+                WHERE l.camera_id = :camera_id AND l.parameter_id = ANY(:param_ids)
+                ORDER BY l.changed_at DESC, l.id DESC
+                LIMIT :limit
+                """
+            ),
+            {"camera_id": camera_id, "param_ids": allowed_param_ids, "limit": eff_limit},
+        ).mappings().all()
+    else:
+        rows = db.execute(
+            text(
+                """
+                SELECT l.id, l.camera_id, l.parameter_id, p.name AS parameter_name, p.key AS parameter_key,
+                       l.changed_by, u.username AS changed_by_username,
+                       l.old_value, l.new_value, l.changed_at
+                FROM configuration_logs l
+                LEFT JOIN camera_parameters p ON p.id = l.parameter_id
+                LEFT JOIN users u ON u.id = l.changed_by
+                WHERE l.camera_id = :camera_id
+                ORDER BY l.changed_at DESC, l.id DESC
+                LIMIT :limit
+                """
+            ),
+            {"camera_id": camera_id, "limit": eff_limit},
+        ).mappings().all()
+
+    return {
+        "camera_id": camera_id,
+        "total": len(rows),
+        "history": [dict(r) for r in rows],
     }
 
 
@@ -810,8 +1005,8 @@ def update_admin_camera_permission(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
-    if payload.access_level not in {"view", "none"}:
-        raise HTTPException(status_code=422, detail="Normal user access must be view or none")
+    if payload.access_level not in {"edit", "view", "none"}:
+        raise HTTPException(status_code=422, detail="Normal user access must be edit, view, or none")
 
     upsert_user_camera_permissions(
         db=db,

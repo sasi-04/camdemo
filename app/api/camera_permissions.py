@@ -14,6 +14,8 @@ from app.schemas.super_admin import (
     CameraParameterPermissionItem,
     CameraParameterPermissionUpdate,
 )
+from app.services import event_bus
+from app.services.audit_service import record_assignment_audit
 
 router = APIRouter()
 
@@ -29,9 +31,9 @@ def upsert_user_camera_permissions(
     """Validate and upsert per-user, per-camera, per-parameter permissions.
 
     Individual user permissions are independent of role-level policies and
-    support only 'view' and 'none'. When replace_all is True, any omitted
+    support 'edit', 'view', and 'none'. When replace_all is True, any omitted
     parameter permissions for this user and camera are removed (resetting them
-    to default No access).
+    to default No access). Every change is recorded in assignment_audit_logs.
     """
     user = db.query(User).filter(User.id == user_id).first()
     if not user or user.role != "user":
@@ -58,8 +60,8 @@ def upsert_user_camera_permissions(
     # Deduplicate parameter entries, keeping the last supplied access_level.
     deduped: dict[int, str] = {}
     for item in items:
-        if item.access_level not in ("view", "none"):
-            raise HTTPException(422, "Normal user access must be view or none")
+        if item.access_level not in ("edit", "view", "none"):
+            raise HTTPException(422, "Normal user access must be edit, view, or none")
         deduped[item.parameter_id] = item.access_level
 
     param_ids = list(deduped.keys())
@@ -133,6 +135,19 @@ def upsert_user_camera_permissions(
             )
         delete_query.delete(synchronize_session=False)
 
+    record_assignment_audit(
+        db,
+        actor_user_id=granted_by,
+        target_user_id=user_id,
+        camera_id=camera_id,
+        action="permission_cleared" if (replace_all and not param_ids) else "permission_updated",
+        parameter_ids=param_ids,
+        details={
+            "permissions": {str(pid): lvl for pid, lvl in deduped.items()},
+            "replace_all": bool(replace_all),
+        },
+    )
+
     try:
         db.commit()
         for record in saved_records:
@@ -140,6 +155,17 @@ def upsert_user_camera_permissions(
     except Exception:
         db.rollback()
         raise HTTPException(500, "Unable to save camera permission")
+
+    event_bus.publish_event(
+        "camera.permissions_updated",
+        {
+            "user_id": user_id,
+            "camera_id": camera_id,
+            "parameter_ids": param_ids,
+        },
+        roles=["super_admin", "admin", "user"],
+        target_user_id=user_id,
+    )
 
     return saved_records
 

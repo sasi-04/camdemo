@@ -20,6 +20,7 @@ import {
   SectionHeading,
   StatusIndicator,
 } from '../../components/ui'
+import { AuthenticatedStreamView } from '../../components/camera/AuthenticatedStreamView'
 import { usePreferences } from '../../context/PreferencesContext'
 import {
   deriveOverallHealth,
@@ -35,15 +36,17 @@ function isHttpStreamUrl(url) {
 function OverviewCameraPreview({ camera, formatTimestamp, onOpenCamera }) {
   const [imgState, setImgState] = useState('loading') // loading | live | error
   const streamUrl = String(camera?.stream_url || '').trim()
+  const isRelay = camera?.transport_mode === 'relay' || (!streamUrl && Boolean(camera?.device_identifier))
   const sh = camera?.stream_health || {}
   const isStreamEnabled = camera?.is_active !== false && camera?.is_online !== false && String(sh.health_status || '').toUpperCase() !== 'OFFLINE'
-  const canStream = isStreamEnabled && isHttpStreamUrl(streamUrl)
+  const canStream = !isRelay && isStreamEnabled && isHttpStreamUrl(streamUrl)
 
   useEffect(() => {
+    if (isRelay) return
     setImgState(canStream ? 'loading' : 'error')
-  }, [canStream, streamUrl])
+  }, [isRelay, canStream, streamUrl])
 
-  const effectiveStream = isStreamEnabled && imgState !== 'error'
+  const effectiveStream = isRelay ? isStreamEnabled : (isStreamEnabled && imgState !== 'error')
   const streamLabel = effectiveStream ? 'Stream' : 'Non-Stream'
   const streamTone = effectiveStream ? 'success' : 'neutral'
 
@@ -60,33 +63,42 @@ function OverviewCameraPreview({ camera, formatTimestamp, onOpenCamera }) {
         <StatusIndicator tone={streamTone} label={streamLabel} />
       </div>
 
-      <div className="ui-video-frame">
-        {canStream && (
-          <img
-            src={streamUrl}
-            alt={`Live video feed from ${camera.camera_name} (Camera ID ${camera.id})`}
-            style={{ display: imgState === 'live' ? 'block' : 'none' }}
-            onLoad={() => setImgState('live')}
-            onError={() => setImgState('error')}
-          />
-        )}
-        {canStream && imgState === 'loading' && (
-          <div className="ui-video-fallback">
-            <Video size={22} aria-hidden="true" />
-            <div className="ui-video-fallback-title">Connecting to camera stream...</div>
-            <div className="ui-video-fallback-sub">Waiting for live frame from {camera.camera_name}.</div>
-          </div>
-        )}
-        {(!canStream || imgState === 'error') && (
-          <div className="ui-video-fallback">
-            <VideoOff size={22} aria-hidden="true" style={{ color: 'var(--status-error)' }} />
-            <div className="ui-video-fallback-title">Non-Stream</div>
-            <div className="ui-video-fallback-sub">
-              {sh.error || 'No live video stream currently reachable.'}
+      {isRelay ? (
+        <AuthenticatedStreamView
+          cameraId={camera.id}
+          cameraName={camera.camera_name}
+          isActive={camera.is_active !== false}
+          isOnline={effectiveStream}
+        />
+      ) : (
+        <div className="ui-video-frame">
+          {canStream && (
+            <img
+              src={streamUrl}
+              alt={`Live video feed from ${camera.camera_name} (Camera ID ${camera.id})`}
+              style={{ display: imgState === 'live' ? 'block' : 'none' }}
+              onLoad={() => setImgState('live')}
+              onError={() => setImgState('error')}
+            />
+          )}
+          {canStream && imgState === 'loading' && (
+            <div className="ui-video-fallback">
+              <Video size={22} aria-hidden="true" />
+              <div className="ui-video-fallback-title">Connecting to camera stream...</div>
+              <div className="ui-video-fallback-sub">Waiting for live frame from {camera.camera_name}.</div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+          {(!canStream || imgState === 'error') && (
+            <div className="ui-video-fallback">
+              <VideoOff size={22} aria-hidden="true" style={{ color: 'var(--status-error)' }} />
+              <div className="ui-video-fallback-title">Non-Stream</div>
+              <div className="ui-video-fallback-sub">
+                {sh.error || 'No live video stream currently reachable.'}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="ui-camera-meta-bar">
         <div className="ui-camera-meta-item">

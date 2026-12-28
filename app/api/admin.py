@@ -11,10 +11,32 @@ from app.models.admin_camera_assignment import AdminCameraAssignment
 from app.models.user import User
 from app.models.camera import Camera
 from app.models.camera_assignment import CameraAssignment
-from app.services import camera_health_service, mqtt_client
+from app.models.camera_parameter_permission import CameraParameterPermission
+from app.services import camera_health_service, event_bus, mqtt_client
+from app.services.audit_service import record_assignment_audit
+from app.services.camera_relay import camera_relay_hub
+from app.services.cloudflare_stream import stream_token_store
 
 
 router = APIRouter()
+
+
+def _get_admin_scoped_camera_ids(db: Session, admin: User) -> set[int] | None:
+    """Return None for super_admin (unrestricted), or explicit set for admin (fail-closed!)."""
+    if admin.role == "super_admin":
+        return None
+    rows = (
+        db.query(AdminCameraAssignment.camera_id)
+        .filter(AdminCameraAssignment.admin_id == admin.id)
+        .all()
+    )
+    return {int(r.camera_id) for r in rows}
+
+
+def _require_admin_camera_access(db: Session, admin: User, camera_id: int) -> None:
+    scoped = _get_admin_scoped_camera_ids(db, admin)
+    if scoped is not None and int(camera_id) not in scoped:
+        raise HTTPException(status_code=403, detail="Camera is outside your assigned Admin scope")
 
 
 # ==========================================
@@ -88,15 +110,11 @@ def get_all_cameras(
     admin: User = Depends(get_current_admin)
 ):
     query = db.query(Camera)
-    if admin.role == "admin":
-        scoped_ids = [
-            row.camera_id
-            for row in db.query(AdminCameraAssignment.camera_id)
-            .filter(AdminCameraAssignment.admin_id == admin.id)
-            .all()
-        ]
-        if scoped_ids:
-            query = query.filter(Camera.id.in_(scoped_ids))
+    scoped_ids = _get_admin_scoped_camera_ids(db, admin)
+    if scoped_ids is not None:
+        if not scoped_ids:
+            return {"total_cameras": 0, "page": page or 1, "limit": limit or 0, "cameras": []}
+        query = query.filter(Camera.id.in_(list(scoped_ids)))
 
     if search:
         term = f"%{search.strip().lower()}%"
@@ -112,15 +130,31 @@ def get_all_cameras(
     cameras = query.all()
     camera_rows = []
     for camera in cameras:
+        transport_mode = getattr(camera, "transport_mode", "relay") or "relay"
         stream_health = camera_health_service.get_camera_stream_health(camera, db=db)
         camera_rows.append(
             {
                 "id": camera.id,
                 "camera_name": camera.camera_name,
                 "ip_address": getattr(camera, "ip_address", None),
-                "stream_url": getattr(camera, "stream_url", None),
+                "stream_url": None if transport_mode == "relay" else getattr(camera, "stream_url", None),
+                "device_identifier": getattr(camera, "device_identifier", None),
+                "device_type": getattr(camera, "device_type", None),
+                "source_type": getattr(camera, "source_type", "usb"),
+                "connection_method": getattr(camera, "connection_method", "agent_relay"),
+                "lifecycle_status": getattr(camera, "lifecycle_status", "ACTIVE"),
+                "network_port": getattr(camera, "network_port", None),
+                "rtsp_path": getattr(camera, "rtsp_path", None),
+                "onvif_port": getattr(camera, "onvif_port", None),
+                "has_credentials": bool(getattr(camera, "encrypted_credentials", None)),
+                "cf_hostname": getattr(camera, "cf_hostname", None),
+                "verified_at": getattr(camera, "verified_at", None),
+                "verified_by": getattr(camera, "verified_by", None),
+                "active_viewers": len(camera_relay_hub.get_camera_viewers(camera.id)),
+                "transport_mode": transport_mode,
+                "hardware_capabilities": getattr(camera, "hardware_capabilities", None) or {},
                 "is_active": camera.is_active,
-                "is_online": getattr(camera, "is_online", True),
+                "is_online": getattr(camera, "is_online", False),
                 "last_heartbeat_at": getattr(camera, "last_heartbeat_at", None),
                 "last_message_at": getattr(camera, "last_message_at", None),
                 "last_error": getattr(camera, "last_error", None),
@@ -147,22 +181,16 @@ def get_camera_stream_health_endpoint(
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
-    if admin.role == "admin":
-        scoped_ids = [
-            row.camera_id
-            for row in db.query(AdminCameraAssignment.camera_id)
-            .filter(AdminCameraAssignment.admin_id == admin.id)
-            .all()
-        ]
-        if scoped_ids and camera.id not in scoped_ids:
-            raise HTTPException(status_code=403, detail="Camera not in admin scope")
+    _require_admin_camera_access(db, admin, camera.id)
     health = camera_health_service.get_camera_stream_health(camera, db=db, force=force)
+    transport_mode = getattr(camera, "transport_mode", "relay") or "relay"
     return {
         "camera_id": camera.id,
         "camera_name": camera.camera_name,
         "is_active": camera.is_active,
         "is_online": camera.is_online,
-        "stream_url": camera.stream_url,
+        "transport_mode": transport_mode,
+        "stream_url": None if transport_mode == "relay" else camera.stream_url,
         "stream_health": health,
     }
 
@@ -187,9 +215,15 @@ def get_user_cameras(
             detail="User not found"
         )
 
-    assignments = db.query(CameraAssignment).filter(
+    assignments_q = db.query(CameraAssignment).filter(
         CameraAssignment.user_id == user_id
-    ).all()
+    )
+    scoped_ids = _get_admin_scoped_camera_ids(db, admin)
+    if scoped_ids is not None:
+        if not scoped_ids:
+            return {"user_id": user.id, "username": user.username, "assignments": []}
+        assignments_q = assignments_q.filter(CameraAssignment.camera_id.in_(list(scoped_ids)))
+    assignments = assignments_q.order_by(CameraAssignment.camera_id).all()
 
     return {
         "user_id": user.id,
@@ -237,6 +271,9 @@ def allocate_cameras(
         )
 
     camera_ids = list(dict.fromkeys(data.camera_ids))
+    scoped_ids = _get_admin_scoped_camera_ids(db, admin)
+    if scoped_ids is not None and not set(camera_ids).issubset(scoped_ids):
+        raise HTTPException(status_code=403, detail="One or more cameras are outside your assigned Admin scope")
 
     cameras = db.query(Camera).filter(
         Camera.id.in_(camera_ids)
@@ -261,6 +298,9 @@ def allocate_cameras(
         )
 
     try:
+        for camera in cameras:
+            if (getattr(camera, "lifecycle_status", "ACTIVE") or "ACTIVE") == "ACTIVE":
+                camera.lifecycle_status = "ASSIGNED"
         for camera_id in camera_ids:
             existing_rows = db.query(CameraAssignment).filter(
                 CameraAssignment.user_id == user_id,
@@ -279,11 +319,28 @@ def allocate_cameras(
                 )
                 db.add(assignment)
 
+            record_assignment_audit(
+                db,
+                actor_user_id=admin.id,
+                target_user_id=user_id,
+                camera_id=camera_id,
+                action="camera_assigned",
+                details={"status": "allocated"},
+            )
+
         db.commit()
 
     except Exception:
         db.rollback()
         raise
+
+    for cid in camera_ids:
+        event_bus.publish_event(
+            "camera.assignment_changed",
+            {"camera_id": cid, "user_id": user_id, "status": "allocated"},
+            roles=["super_admin", "admin", "user"],
+            target_user_id=user_id,
+        )
 
     return {
         "message": "Camera allocation completed successfully",
@@ -297,12 +354,13 @@ def allocate_cameras(
 # ==========================================
 
 @router.patch("/users/{user_id}/cameras/{camera_id}/block")
-def block_user_camera(
+async def block_user_camera(
     user_id: int,
     camera_id: int,
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
+    _require_admin_camera_access(db, admin, camera_id)
     assignments = db.query(CameraAssignment).filter(
         CameraAssignment.user_id == user_id,
         CameraAssignment.camera_id == camera_id
@@ -317,11 +375,29 @@ def block_user_camera(
     for assignment in assignments:
         assignment.status = "blocked"
 
+    record_assignment_audit(
+        db,
+        actor_user_id=admin.id,
+        target_user_id=user_id,
+        camera_id=camera_id,
+        action="camera_blocked",
+        details={"status": "blocked"},
+    )
+
     try:
         db.commit()
     except Exception:
         db.rollback()
         raise
+
+    await camera_relay_hub.disconnect_user_camera_viewers(user_id, camera_id)
+    stream_token_store.revoke(camera_id=camera_id, user_id=user_id)
+    event_bus.publish_event(
+        "camera.assignment_changed",
+        {"camera_id": camera_id, "user_id": user_id, "status": "blocked"},
+        roles=["super_admin", "admin", "user"],
+        target_user_id=user_id,
+    )
 
     return {
         "message": "Camera blocked successfully for this user",
@@ -342,6 +418,7 @@ def unblock_user_camera(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
+    _require_admin_camera_access(db, admin, camera_id)
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
@@ -362,17 +439,95 @@ def unblock_user_camera(
     for assignment in assignments:
         assignment.status = "allocated"
 
+    record_assignment_audit(
+        db,
+        actor_user_id=admin.id,
+        target_user_id=user_id,
+        camera_id=camera_id,
+        action="camera_unblocked",
+        details={"status": "allocated"},
+    )
+
     try:
         db.commit()
     except Exception:
         db.rollback()
         raise
 
+    event_bus.publish_event(
+        "camera.assignment_changed",
+        {"camera_id": camera_id, "user_id": user_id, "status": "allocated"},
+        roles=["super_admin", "admin", "user"],
+        target_user_id=user_id,
+    )
+
     return {
         "message": "Camera unblocked successfully for this user",
         "user_id": user_id,
         "camera_id": camera_id,
         "status": "allocated"
+    }
+
+
+# ==========================================
+# 6b. REVOKE A CAMERA ASSIGNMENT FOR ONE USER
+# ==========================================
+
+@router.delete("/users/{user_id}/cameras/{camera_id}")
+async def revoke_user_camera(
+    user_id: int,
+    camera_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin)
+):
+    _require_admin_camera_access(db, admin, camera_id)
+    deleted_assignments = (
+        db.query(CameraAssignment)
+        .filter(
+            CameraAssignment.user_id == user_id,
+            CameraAssignment.camera_id == camera_id,
+        )
+        .delete(synchronize_session=False)
+    )
+    if deleted_assignments == 0:
+        raise HTTPException(status_code=404, detail="Camera assignment not found for this user")
+
+    cleared_perms = (
+        db.query(CameraParameterPermission)
+        .filter(
+            CameraParameterPermission.user_id == user_id,
+            CameraParameterPermission.camera_id == camera_id,
+        )
+        .delete(synchronize_session=False)
+    )
+    record_assignment_audit(
+        db,
+        actor_user_id=admin.id,
+        target_user_id=user_id,
+        camera_id=camera_id,
+        action="camera_revoked",
+        details={"cleared_permissions": int(cleared_perms)},
+    )
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    await camera_relay_hub.disconnect_user_camera_viewers(user_id, camera_id)
+    stream_token_store.revoke(camera_id=camera_id, user_id=user_id)
+    event_bus.publish_event(
+        "camera.assignment_changed",
+        {"camera_id": camera_id, "user_id": user_id, "status": "revoked"},
+        roles=["super_admin", "admin", "user"],
+        target_user_id=user_id,
+    )
+
+    return {
+        "message": "Camera assignment revoked and associated parameter permissions cleared",
+        "user_id": user_id,
+        "camera_id": camera_id,
+        "cleared_permissions": int(cleared_perms),
     }
 
 

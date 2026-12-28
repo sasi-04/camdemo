@@ -31,6 +31,7 @@ from app.models.camera_parameter_value import CameraParameterValue
 from app.models.parameter_access_policy import ParameterAccessPolicy
 from app.models.camera_parameter_permission import CameraParameterPermission
 from app.models.configuration_log import ConfigurationLog
+from app.models.assignment_audit_log import AssignmentAuditLog
 
 from app.core.config import settings
 from app.core.logging_config import setup_logging
@@ -57,6 +58,25 @@ def ensure_schema_columns() -> None:
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMPTZ",
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_message_at TIMESTAMPTZ",
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_error VARCHAR(255)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS device_identifier VARCHAR(255)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS device_type VARCHAR(40)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS transport_mode VARCHAR(32) NOT NULL DEFAULT 'relay'",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS hardware_capabilities JSONB NOT NULL DEFAULT '{}'::jsonb",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_cameras_device_identifier ON cameras (device_identifier)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS source_type VARCHAR(32) NOT NULL DEFAULT 'usb'",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS connection_method VARCHAR(32) NOT NULL DEFAULT 'agent_relay'",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS lifecycle_status VARCHAR(40) NOT NULL DEFAULT 'ACTIVE'",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS network_port INTEGER",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS rtsp_path VARCHAR(255)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS onvif_port INTEGER",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS encrypted_credentials TEXT",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS cf_hostname VARCHAR(255)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS cf_route_id VARCHAR(255)",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS verified_by INTEGER",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+        "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+        "CREATE INDEX IF NOT EXISTS ix_cameras_lifecycle_status ON cameras (lifecycle_status)",
         "ALTER TABLE passenger_validations ADD COLUMN IF NOT EXISTS message_id VARCHAR(64)",
         "CREATE UNIQUE INDEX IF NOT EXISTS ix_passenger_validations_message_id ON passenger_validations (message_id)",
     ]
@@ -168,6 +188,11 @@ def health(db: Session = Depends(get_db)):
             "database": "connected",
             "redis": redis_health.get("status", "disconnected"),
             "mqtt": "connected" if mqtt_status.get("connected") else "disconnected",
+            "mqtt_subscribed": bool(mqtt_status.get("subscribed")),
+            "tls_enabled": bool(mqtt_status.get("tls_enabled")),
+            "tls_verified": bool(mqtt_status.get("tls_verified")),
+            "reconnect_count": int(mqtt_status.get("reconnect_count", 0)),
+            "enqueue_failures": int(mqtt_status.get("enqueue_failures", 0)),
             "websocket_connections": ws_manager.active_count(),
         }
 

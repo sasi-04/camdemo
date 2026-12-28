@@ -1,5 +1,5 @@
 
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -8,6 +8,9 @@ from app.db.database import Base
 
 class CameraAssignment(Base):
     __tablename__ = "camera_assignments"
+    __table_args__ = (
+        UniqueConstraint("user_id", "camera_id", name="uq_camera_assignments_user_camera"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
 

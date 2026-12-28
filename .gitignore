@@ -39,3 +39,4 @@ frontend/dist-ssr/
 .vscode/
 camera-streamer/bin/
 camera-streamer/logs/
+camera-streamer/.env.agent

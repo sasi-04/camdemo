@@ -295,8 +295,11 @@ def refresh(
 # 4. LOGOUT
 # ==========================================
 
+from app.services.camera_relay import camera_relay_hub
+from app.services.cloudflare_stream import stream_token_store
+
 @router.post("/logout")
-def logout(
+async def logout(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -311,6 +314,8 @@ def logout(
         token.revoked_at = now
 
     db.commit()
+    stream_token_store.revoke(user_id=current_user.id)
+    await camera_relay_hub.disconnect_user_camera_viewers(current_user.id)
 
     return {
         "message": "Logout successful",

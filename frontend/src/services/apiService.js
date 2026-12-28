@@ -144,6 +144,63 @@ export const allocateCamerasToUser = (userId, cameraIds) =>
 export const changeCameraAssignmentStatus = (userId, cameraId, action) =>
   apiRequest(`/admin/users/${userId}/cameras/${cameraId}/${action}`, { method: 'PATCH' })
 
+export const revokeCameraFromUser = (userId, cameraId) =>
+  apiRequest(`/admin/users/${userId}/cameras/${cameraId}`, { method: 'DELETE' })
+
+export const controlCameraStream = (cameraId, action) =>
+  apiRequest(`/camera/${cameraId}/stream-control`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  })
+
+export const getCameraAgentStatus = () => apiRequest('/camera-agent/status')
+
+export const getCameraConfigurationHistory = (cameraId, limit = 50) =>
+  apiRequest(`/configuration/cameras/${cameraId}/history?limit=${encodeURIComponent(String(limit))}`)
+
+export const getAssignmentAuditLogs = (limit = 100) =>
+  apiRequest(`/super-admin/audit/assignments?limit=${encodeURIComponent(String(limit))}`)
+
+export const generateCameraStreamUrl = (cameraId) =>
+  apiRequest(`/camera/${encodeURIComponent(String(cameraId))}/stream-url`, { method: 'POST' })
+
+export const getDiscoveredAgentDevices = ({ refresh = false } = {}) =>
+  apiRequest(refresh ? '/camera-agent/discovered-devices?refresh=true' : '/camera-agent/discovered-devices')
+
+export const discoverOnvifCameras = () =>
+  apiRequest('/camera-agent/discover-onvif', { method: 'POST' })
+
+export const registerDiscoveredCamera = (body) =>
+  apiRequest('/super-admin/cameras/register-discovered', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const testRtspCamera = (body) =>
+  apiRequest('/super-admin/cameras/test-rtsp', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const updateCameraLifecycle = (cameraId, lifecycle_status, note = '') =>
+  apiRequest(`/super-admin/cameras/${encodeURIComponent(String(cameraId))}/lifecycle`, {
+    method: 'PATCH',
+    body: JSON.stringify({ lifecycle_status, note: note || undefined }),
+  })
+
+export const verifyCameraFeed = (cameraId, activate = true) =>
+  apiRequest(`/super-admin/cameras/${encodeURIComponent(String(cameraId))}/verify?activate=${activate ? 'true' : 'false'}`, {
+    method: 'POST',
+  })
+
+export const deleteCamera = (cameraId) =>
+  apiRequest(`/super-admin/cameras/${encodeURIComponent(String(cameraId))}`, {
+    method: 'DELETE',
+  })
+
+export const getCameraActiveViewers = (cameraId) =>
+  apiRequest(`/camera/${encodeURIComponent(String(cameraId))}/viewers`)
+
 export const getAdminParameterCatalog = () => apiRequest('/admin/parameter-catalog')
 
 export const getCameraParameterAssignments = (cameraId) =>
@@ -155,8 +212,12 @@ export const saveCameraParameterAssignments = (cameraId, parameterIds) =>
     body: JSON.stringify({ parameter_ids: parameterIds }),
   })
 
-export const getAssignedCameraParameters = (cameraId) =>
-  apiRequest(`/configuration/cameras/${cameraId}/assigned-parameters`)
+export const getAssignedCameraParameters = (cameraId, { includeOffline = false } = {}) =>
+  apiRequest(
+    includeOffline
+      ? `/configuration/cameras/${cameraId}/assigned-parameters?include_offline=true`
+      : `/configuration/cameras/${cameraId}/assigned-parameters`,
+  )
 
 export const updateAssignedCameraParameter = (cameraId, parameterId, value) =>
   apiRequest(`/configuration/cameras/${cameraId}/assigned-parameters/${parameterId}`, {

@@ -3,8 +3,10 @@ from sqlalchemy.orm import Session
 
 from app.dependencies import get_db, get_current_user
 from app.models.user import User
-from app.models.camera import Camera
+from app.models.camera import Camera, USER_VISIBLE_LIFECYCLE_STATUSES
 from app.models.camera_assignment import CameraAssignment
+from app.models.camera_parameter_permission import CameraParameterPermission
+from app.services import camera_health_service
 
 
 router = APIRouter()
@@ -21,11 +23,30 @@ def get_my_cameras(
         .filter(
             CameraAssignment.user_id == current_user.id,
             CameraAssignment.status == "allocated",
-            Camera.is_active.is_(True)
+            Camera.is_active.is_(True),
+            Camera.lifecycle_status.in_(USER_VISIBLE_LIFECYCLE_STATUSES),
         )
         .order_by(Camera.id)
         .all()
     )
+
+    perm_rows = (
+        db.query(
+            CameraParameterPermission.camera_id,
+            CameraParameterPermission.access_level,
+        )
+        .filter(CameraParameterPermission.user_id == current_user.id)
+        .all()
+    )
+    view_counts: dict[int, int] = {}
+    edit_counts: dict[int, int] = {}
+    for row in perm_rows:
+        cid = int(row.camera_id)
+        if row.access_level == "edit":
+            edit_counts[cid] = edit_counts.get(cid, 0) + 1
+            view_counts[cid] = view_counts.get(cid, 0) + 1
+        elif row.access_level == "view":
+            view_counts[cid] = view_counts.get(cid, 0) + 1
 
     seen_camera_ids: set[int] = set()
     cameras = []
@@ -33,14 +54,35 @@ def get_my_cameras(
         if camera.id in seen_camera_ids:
             continue
         seen_camera_ids.add(camera.id)
+        transport_mode = getattr(camera, "transport_mode", "relay") or "relay"
+        stream_health = camera_health_service.get_camera_stream_health(camera, db=None)
+        if transport_mode == "relay" and stream_health.get("last_heartbeat_at") is not None:
+            is_online = bool(stream_health.get("is_online"))
+        else:
+            is_online = getattr(camera, "is_online", False) is not False
+
         cameras.append(
             {
                 "assignment_id": assignment.id,
                 "camera_id": camera.id,
                 "camera_name": camera.camera_name,
-                "stream_url": getattr(camera, "stream_url", None),
+                "device_type": getattr(camera, "device_type", None),
+                "source_type": getattr(camera, "source_type", "usb"),
+                "connection_method": getattr(camera, "connection_method", "agent_relay"),
+                "lifecycle_status": getattr(camera, "lifecycle_status", "ACTIVE"),
+                "transport_mode": transport_mode,
+                # Never expose raw/public RTSP/camera URLs or IP addresses to normal users.
+                "stream_url": None,
                 "status": assignment.status,
-                "is_online": getattr(camera, "is_online", True) is not False,
+                "is_online": is_online,
+                "last_heartbeat_at": getattr(camera, "last_heartbeat_at", None),
+                "last_error": getattr(camera, "last_error", None),
+                "stream_health": stream_health,
+                "hardware_capabilities": getattr(camera, "hardware_capabilities", None) or {},
+                "permission_summary": {
+                    "view_count": view_counts.get(int(camera.id), 0),
+                    "edit_count": edit_counts.get(int(camera.id), 0),
+                },
             }
         )
 
