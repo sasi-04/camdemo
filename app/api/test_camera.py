@@ -6,6 +6,7 @@ Completely isolated from production cameras and passenger ticket validation.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from typing import Literal, Optional
 
@@ -13,11 +14,13 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from pydantic import BaseModel, Field
 
 from app.api.ws import _authenticate_ws_user, _extract_ws_token
+from app.core.origins import is_ws_origin_allowed
 from app.dependencies import get_current_super_admin
 from app.models.user import User
 from app.services import redis_queue, test_camera_queue
 from app.services.test_camera_service import test_camera_manager, utc_now_iso
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -99,6 +102,11 @@ def _envelope(event: str, data: dict) -> dict:
 
 @router.websocket("/test-camera/ws/{session_id}")
 async def test_camera_websocket(websocket: WebSocket, session_id: str):
+    origin = websocket.headers.get("origin")
+    if not is_ws_origin_allowed(origin):
+        logger.warning("Rejected test-camera WebSocket connection from disallowed origin: %r", origin)
+        await websocket.close(code=4403)
+        return
     token = _extract_ws_token(websocket)
     user, error_code = _authenticate_ws_user(token)
     if user is None:

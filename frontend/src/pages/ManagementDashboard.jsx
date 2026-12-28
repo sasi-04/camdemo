@@ -17,11 +17,9 @@ import {
   UserCheck,
   UserCog,
   Users,
-  Video,
-  WifiOff,
 } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
-import { Badge, DisconnectedBanner } from '../components/ui'
+import { Dialog, DisconnectedBanner, StatusIndicator } from '../components/ui'
 import { wsService } from '../services/wsService'
 import { OverviewSection } from './sections/OverviewSection'
 import { LiveCameraStatusSection } from './sections/LiveCameraStatusSection'
@@ -32,7 +30,6 @@ import { SystemMonitoringSection } from './sections/SystemMonitoringSection'
 import { AlertsSection } from './sections/AlertsSection'
 import { ReportsHistorySection } from './sections/ReportsHistorySection'
 import { SettingsSection } from './sections/SettingsSection'
-import { TestCameraSection } from './sections/TestCameraSection'
 import {
   allocateCamerasToUser,
   changeCameraAssignmentStatus,
@@ -78,6 +75,7 @@ import {
   reconnectMqtt,
   getQueueAudit,
   getPassengerValidations,
+  getPassengerValidationsPaged,
   getSystemMonitoring,
   getMonitoringAlerts,
   acknowledgeMonitoringAlert,
@@ -87,54 +85,53 @@ import '../styles/parameter-management.css'
 
 const LIVE_SYNC_INTERVAL_MS = 3000
 
-const SUPER_ADMIN_ONLY_SECTIONS = new Set(['access-policies', 'cameras', 'users', 'test-camera'])
+const SUPER_ADMIN_ONLY_SECTIONS = new Set(['access-policies', 'cameras', 'users'])
 
 const NAV_GROUPS = [
   {
-    id: 'monitoring',
-    label: 'MONITORING & OPERATIONS',
+    id: 'dashboard',
+    label: 'DASHBOARD',
     items: [
       ['overview', 'Overview', LayoutDashboard],
+    ],
+  },
+  {
+    id: 'operations',
+    label: 'OPERATIONS',
+    items: [
       ['live-cameras', 'Live Camera Status', Radio],
       ['passenger-validation', 'Passenger Validation', UserCheck],
       ['alerts', 'Alerts & Notifications', Bell],
     ],
   },
   {
-    id: 'pipeline',
-    label: 'MQTT & REDIS PIPELINE',
+    id: 'monitoring',
+    label: 'DATA & MONITORING',
     items: [
       ['message-explorer', 'Message Explorer', MessageSquareText],
       ['queue-monitor', 'Queue Management', Activity],
-      ['system-monitoring', 'System Monitoring', Server],
+      ['system-monitoring', 'System Health', Server],
       ['reports', 'Reports & History', FileBarChart2],
     ],
   },
   {
     id: 'configuration',
-    label: 'CAMERA & PARAMETERS',
+    label: 'CONFIGURATION',
     items: [
       ['cameras', 'Camera Management', Camera],
-      ['test-camera', 'Test Camera', Video],
       ['parameter-library', 'Parameter Library', Database],
       ['parameter-allocation', 'Camera Parameter Allocation', ListChecks],
       ['configuration', 'Camera Configuration', Sliders],
     ],
   },
   {
-    id: 'access',
-    label: 'ACCESS & GOVERNANCE',
+    id: 'administration',
+    label: 'ADMINISTRATION',
     items: [
       ['users', 'User Management', Users],
       ['users-cameras', 'User & Camera Allocation', UserCog],
       ['user-permissions', 'User Parameter Permissions', KeyRound],
       ['access-policies', 'Role Access Policies', ShieldCheck],
-    ],
-  },
-  {
-    id: 'account',
-    label: 'PREFERENCES',
-    items: [
       ['settings', 'Settings', Settings],
     ],
   },
@@ -191,6 +188,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   const [queueStatus, setQueueStatus] = useState(null)
   const [dlqMessages, setDlqMessages] = useState([])
   const [passengerValidations, setPassengerValidations] = useState([])
+  const [todayValidationSummary, setTodayValidationSummary] = useState(null)
+  const [lastRefreshedAt, setLastRefreshedAt] = useState(null)
   const [auditEntries, setAuditEntries] = useState([])
   const [systemMonitoring, setSystemMonitoring] = useState(null)
   const [alertsPayload, setAlertsPayload] = useState(null)
@@ -219,6 +218,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   const [editingParameterId, setEditingParameterId] = useState(null)
   const [confirmDeleteParameterId, setConfirmDeleteParameterId] = useState(null)
+  const [confirmDeactivateTarget, setConfirmDeactivateTarget] = useState(null)
   const [parameterForm, setParameterForm] = useState({
     name: '', key: '', description: '', parameter_type_id: '1',
     default_value: 'true', minimum: '', maximum: '', options: '',
@@ -349,6 +349,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       setError('')
     }
     try {
+      const startOfToday = new Date()
+      startOfToday.setHours(0, 0, 0, 0)
       const [
         userResult,
         cameraResult,
@@ -360,6 +362,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         queueResult,
         dlqResult,
         validationsResult,
+        todaySummaryResult,
         auditResult,
         monitoringResult,
         alertsResult,
@@ -374,6 +377,9 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
         getQueueStatus().catch(() => null),
         getQueueDlq(20).catch(() => null),
         getPassengerValidations(25).catch(() => null),
+        typeof getPassengerValidationsPaged === 'function'
+          ? getPassengerValidationsPaged({ page: 1, limit: 1, date_from: startOfToday.toISOString() }).catch(() => null)
+          : Promise.resolve(null),
         getQueueAudit(30).catch(() => null),
         getSystemMonitoring().catch(() => null),
         getMonitoringAlerts().catch(() => null),
@@ -387,6 +393,10 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       if (Array.isArray(validationsResult)) {
         setPassengerValidations(validationsResult)
       }
+      if (todaySummaryResult?.summary && typeof todaySummaryResult.summary === 'object') {
+        setTodayValidationSummary(todaySummaryResult.summary)
+      }
+      setLastRefreshedAt(new Date().toISOString())
       if (auditResult && Array.isArray(auditResult.entries)) {
         setAuditEntries(auditResult.entries)
       }
@@ -544,6 +554,10 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
       if (!silent) setLoading(false)
     }
   }, [superAdmin])
+
+  const handleSilentRefresh = useCallback(() => {
+    void loadDashboard({ silent: true })
+  }, [loadDashboard])
 
   useEffect(() => {
     void loadDashboard({ silent: false })
@@ -720,15 +734,23 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
     }
   }
 
-  async function toggleCameraOnline(camera) {
+  async function toggleCameraStream(camera) {
     if (!superAdmin) return
     setWorking(true)
     clearNotice()
     try {
-      const nextOnline = camera.is_online === false
-      const result = await setCameraOnlineStatus(camera.id, nextOnline)
+      const currentlyStreaming = camera.is_active !== false && camera.is_online !== false
+      if (currentlyStreaming) {
+        await setCameraOnlineStatus(camera.id, false)
+        setMessage(`${camera.camera_name} set to Non-Stream.`)
+      } else {
+        if (camera.is_active === false) {
+          await setCameraActive(camera.id, true)
+        }
+        await setCameraOnlineStatus(camera.id, true)
+        setMessage(`${camera.camera_name} set to Stream.`)
+      }
       await loadDashboard({ silent: true })
-      setMessage(result.message || `${camera.camera_name} marked ${nextOnline ? 'online' : 'offline'}.`)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -1623,21 +1645,21 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   const wsBadge =
     wsStatus === 'connected' ? (
-      <Badge tone="success" icon={Radio}>WS Connected</Badge>
+      <StatusIndicator tone="success" label="WS Connected" />
     ) : wsStatus === 'reconnecting' || wsStatus === 'connecting' ? (
-      <Badge tone="warning" icon={Radio}>Reconnecting</Badge>
+      <StatusIndicator tone="warning" label="Reconnecting" />
     ) : wsStatus === 'unsupported' ? (
-      <Badge tone="info" icon={Radio}>Live Sync</Badge>
+      <StatusIndicator tone="info" label="Live Sync" />
     ) : (
-      <Badge tone="error" icon={WifiOff}>WS Disconnected</Badge>
+      <StatusIndicator tone="error" label="WS Disconnected" />
     )
 
   return (
     <AppShell
       brandTitle="Camera Control"
-      brandSubtitle={superAdmin ? 'Super Admin Console' : 'Admin Portal'}
-      breadcrumb={superAdmin ? 'Super Administration /' : 'Management /'}
-      pageTitle={navItems.find(([id]) => id === section)?.[1] || 'Dashboard'}
+      brandSubtitle="Operations Console"
+      breadcrumb={superAdmin ? 'Operations Console /' : 'Management /'}
+      pageTitle={navItems.find(([id]) => id === section)?.[1] || 'Operations Overview'}
       navItems={navItems}
       navGroups={navGroups}
       activeSection={section}
@@ -1672,8 +1694,11 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                   systemMonitoring={systemMonitoring}
                   dlqMessages={dlqMessages}
                   passengerValidations={passengerValidations}
+                  todayValidationSummary={todayValidationSummary}
+                  alertsPayload={alertsPayload}
                   wsStatus={wsStatus}
-                  onRefresh={() => loadDashboard()}
+                  lastRefreshedAt={lastRefreshedAt}
+                  onRefresh={handleSilentRefresh}
                   onNavigate={handleNavigate}
                 />
               )}
@@ -1730,7 +1755,14 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                                 {editingUserId === u.id ? 'Close' : 'Edit'}
                               </button>
                               {u.role !== 'super_admin' && (
-                                <button type="button" className={u.is_active !== false ? 'cc-danger-button' : 'cc-secondary-button'} disabled={working} onClick={() => toggleUserActive(u)}>
+                                <button
+                                  type="button"
+                                  className={u.is_active !== false ? 'cc-danger-button' : 'cc-secondary-button'}
+                                  disabled={working}
+                                  onClick={() => (u.is_active !== false
+                                    ? setConfirmDeactivateTarget({ type: 'user', item: u })
+                                    : toggleUserActive(u))}
+                                >
                                   {u.is_active !== false ? 'Deactivate' : 'Activate'}
                                 </button>
                               )}
@@ -1838,7 +1870,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                           checked={newCameraActive}
                           onChange={(event) => setNewCameraActive(event.target.checked)}
                         />
-                        Active immediately (available for allocation and configuration)
+                        Start in Stream state immediately
                       </label>
                       <div className="cc-form-actions">
                         <button className="primary-action" disabled={working}>
@@ -1852,14 +1884,16 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                     <div className="cc-card-heading">
                       <div>
                         <h2>Registered Cameras</h2>
-                        <p>{cameras.length} total · {activeCameras.length} active</p>
+                        <p>{cameras.length} total · {cameras.filter((c) => c.is_active !== false && c.is_online !== false).length} Stream</p>
                       </div>
                       <button type="button" className="refresh-button" onClick={() => loadDashboard({ silent: true })}>
                         Refresh
                       </button>
                     </div>
                     <div className="cc-list">
-                      {cameras.map((camera) => (
+                      {cameras.map((camera) => {
+                        const isStreaming = camera.is_active !== false && camera.is_online !== false
+                        return (
                         <div className="cc-library-entry" key={camera.id}>
                           <div className="cc-list-row">
                             <div>
@@ -1869,24 +1903,24 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                                 {camera.ip_address ? ` · IP: ${camera.ip_address}` : ''}
                                 {camera.stream_url ? ` · ${camera.stream_url}` : ''}
                               </small>
-                              <span className={camera.is_active ? 'cc-status-active' : 'cc-status-inactive'}>
-                                {camera.is_active ? 'Active' : 'Inactive'} · {camera.is_online !== false ? 'Online' : 'Offline'}
-                              </span>
+                              <StatusIndicator
+                                tone={isStreaming ? 'success' : 'neutral'}
+                                label={isStreaming ? 'Stream' : 'Non-Stream'}
+                              />
                             </div>
                             <div className="cc-row-actions">
                               <button type="button" className="cc-secondary-button" disabled={working} onClick={() => editingCameraId === camera.id ? setEditingCameraId(null) : beginEditCamera(camera)}>
                                 {editingCameraId === camera.id ? 'Close' : 'Edit'}
                               </button>
-                              <button type="button" className="cc-secondary-button" disabled={working} onClick={() => toggleCameraOnline(camera)}>
-                                {camera.is_online !== false ? 'Set Offline' : 'Set Online'}
-                              </button>
                               <button
                                 type="button"
-                                className={camera.is_active ? 'cc-danger-button' : 'cc-secondary-button'}
+                                className={isStreaming ? 'cc-danger-button' : 'cc-stream-button'}
                                 disabled={working}
-                                onClick={() => toggleCameraActive(camera)}
+                                onClick={() => (isStreaming
+                                  ? setConfirmDeactivateTarget({ type: 'camera', item: camera })
+                                  : toggleCameraStream(camera))}
                               >
-                                {camera.is_active ? 'Deactivate' : 'Activate'}
+                                {isStreaming ? 'Non-Stream' : 'Stream'}
                               </button>
                             </div>
                           </div>
@@ -1904,7 +1938,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                             </div>
                           )}
                         </div>
-                      ))}
+                        )
+                      })}
                     </div>
                   </div>
                 </>
@@ -1951,7 +1986,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                             checked={newCameraActive}
                             onChange={(event) => setNewCameraActive(event.target.checked)}
                           />
-                          Active immediately
+                          Start in Stream state immediately
                         </label>
                         <div className="cc-form-actions">
                           <button className="primary-action" disabled={working}>
@@ -2358,14 +2393,14 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
               {section === 'live-cameras' && (
                 <LiveCameraStatusSection
                   cameras={cameras}
-                  onRefresh={() => loadDashboard()}
+                  onRefresh={handleSilentRefresh}
                 />
               )}
 
               {section === 'passenger-validation' && (
                 <PassengerValidationSection
                   validations={passengerValidations}
-                  onRefresh={() => loadDashboard()}
+                  onRefresh={handleSilentRefresh}
                 />
               )}
 
@@ -2373,7 +2408,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                 <MessageExplorerSection
                   validations={passengerValidations}
                   dlqMessages={dlqMessages}
-                  onRefresh={() => loadDashboard()}
+                  onRefresh={handleSilentRefresh}
                 />
               )}
 
@@ -2386,7 +2421,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                   auditEntries={auditEntries}
                   reprocessingDlqId={reprocessingDlqId}
                   workerControlBusy={workerControlBusy}
-                  onRefresh={() => loadDashboard()}
+                  onRefresh={handleSilentRefresh}
                   onToggleWorkerPause={async (shouldPause) => {
                     setWorkerControlBusy(true)
                     clearNotice()
@@ -2497,7 +2532,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                       setError(err.message || 'Unable to update thresholds.')
                     }
                   }}
-                  onRefresh={() => loadDashboard()}
+                  onRefresh={handleSilentRefresh}
                 />
               )}
 
@@ -2505,12 +2540,8 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                 <ReportsHistorySection
                   validations={passengerValidations}
                   queueStatus={queueStatus}
-                  onRefresh={() => loadDashboard()}
+                  onRefresh={handleSilentRefresh}
                 />
-              )}
-
-              {section === 'test-camera' && superAdmin && (
-                <TestCameraSection />
               )}
 
               {section === 'settings' && (
@@ -2521,6 +2552,31 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
               )}
             </>
           )}
+
+          <Dialog
+            open={Boolean(confirmDeactivateTarget)}
+            title={
+              confirmDeactivateTarget?.type === 'camera'
+                ? `Set ${confirmDeactivateTarget.item.camera_name} to Non-Stream?`
+                : `Deactivate ${confirmDeactivateTarget?.item?.username || 'user'}?`
+            }
+            description={
+              confirmDeactivateTarget?.type === 'camera'
+                ? 'This switches the camera to Non-Stream state until you switch it back to Stream.'
+                : 'Deactivating this user signs them out and blocks access until reactivated.'
+            }
+            confirmLabel={confirmDeactivateTarget?.type === 'camera' ? 'Set Non-Stream' : 'Confirm Deactivate'}
+            confirmVariant="danger"
+            busy={working}
+            onClose={() => setConfirmDeactivateTarget(null)}
+            onConfirm={async () => {
+              const target = confirmDeactivateTarget
+              setConfirmDeactivateTarget(null)
+              if (!target) return
+              if (target.type === 'camera') await toggleCameraStream(target.item)
+              else await toggleUserActive(target.item)
+            }}
+          />
     </AppShell>
   )
 }

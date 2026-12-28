@@ -1,4 +1,4 @@
-import { Select, ThemeSwitcher } from '../../components/ui'
+import { PageHeader, Select, ThemeSwitcher } from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
 
 export function SettingsSection({ session, roleLabel }) {
@@ -6,9 +6,14 @@ export function SettingsSection({ session, roleLabel }) {
 
   return (
     <div className="ui-section-stack">
+      <PageHeader
+        title="Settings"
+        subtitle="Manage interface appearance, display density and operator profile preferences."
+      />
+
       <div className="cc-card">
         <h2>Appearance &amp; Theme</h2>
-        <p>Select your preferred color scheme. Your preference is saved across browser sessions.</p>
+        <p>Select your preferred color scheme. Corporate Dark is recommended for operations consoles and persists across sessions.</p>
         <ThemeSwitcher />
       </div>
 

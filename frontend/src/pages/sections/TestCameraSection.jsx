@@ -6,6 +6,7 @@ import {
   getTestCameraPipelineStatus,
   unstreamTestCameraSession,
 } from '../../services/apiService'
+import { buildWsUrl } from '../../config/apiConfig'
 import { wsService } from '../../services/wsService'
 
 const RESOLUTIONS = {
@@ -22,8 +23,7 @@ function formatDuration(totalSeconds) {
 }
 
 function buildTestCameraWsUrl(sessionId, token) {
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}/api/v1/super-admin/test-camera/ws/${encodeURIComponent(sessionId)}?token=${encodeURIComponent(token)}`
+  return buildWsUrl(`/api/v1/super-admin/test-camera/ws/${encodeURIComponent(sessionId)}`, token)
 }
 
 export function TestCameraSection() {
@@ -490,7 +490,7 @@ export function TestCameraSection() {
       </div>
 
       {errorMessage && (
-        <div className="cc-card" role="alert" style={{ borderColor: 'var(--color-error, #ef4444)' }}>
+        <div className="cc-card" role="alert" style={{ borderColor: 'var(--status-error-border)' }}>
           <div className="cc-row-actions" style={{ gap: 8 }}>
             <ShieldAlert size={16} aria-hidden="true" />
             <span>{errorMessage}</span>
@@ -607,8 +607,8 @@ export function TestCameraSection() {
             minHeight: 260,
             borderRadius: 10,
             overflow: 'hidden',
-            background: 'var(--bg-elevated, #111827)',
-            border: '1px solid var(--border-subtle, rgba(148,163,184,0.2))',
+            background: 'var(--bg-media)',
+            border: '1px solid var(--border-subtle)',
           }}
         >
           {isGranted || isStreaming ? (
@@ -620,7 +620,7 @@ export function TestCameraSection() {
               style={{ width: '100%', maxHeight: 420, objectFit: 'contain' }}
             />
           ) : (
-            <div style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted, #94a3b8)' }}>
+            <div style={{ textAlign: 'center', padding: 32, color: 'var(--text-on-media-muted)' }}>
               <Video size={36} aria-hidden="true" style={{ marginBottom: 8 }} />
               <div style={{ fontWeight: 600 }}>{permissionStatus}</div>
               <div style={{ fontSize: 13, marginTop: 4 }}>

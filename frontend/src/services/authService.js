@@ -1,9 +1,9 @@
 
-const API_BASE_URL = '/api/v1/auth'
+import { AUTH_API_BASE_URL } from '../config/apiConfig'
 
 async function sendAuthRequest(endpoint, userData) {
   try {
-    const response = await fetch(`${API_BASE_URL}/${endpoint}`, {
+    const response = await fetch(`${AUTH_API_BASE_URL}/${endpoint}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -11,9 +11,25 @@ async function sendAuthRequest(endpoint, userData) {
       body: JSON.stringify(userData),
     })
 
-    const data = await response.json()
+    let data = {}
+    const contentType = response.headers?.get?.('content-type') || ''
+    if (contentType.includes('application/json') || (!contentType && typeof response.json === 'function')) {
+      data = await response.json().catch(() => ({}))
+    } else if (typeof response.text === 'function') {
+      const text = await response.text().catch(() => '')
+      try {
+        data = text ? JSON.parse(text) : {}
+      } catch {
+        data = {}
+      }
+    }
 
     if (!response.ok) {
+      if (response.status >= 502 && !data.detail) {
+        throw new Error(
+          'Unable to connect to the server. Please check whether the backend is running.'
+        )
+      }
       const errorMessage =
         typeof data.detail === 'string'
           ? data.detail

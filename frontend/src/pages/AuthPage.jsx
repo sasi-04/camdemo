@@ -1,8 +1,7 @@
-
 import { useEffect, useState } from 'react'
 import FormInput from '../components/FormInput'
 import AuthMessage from '../components/AuthMessage'
-import { ThemeSwitcher } from '../components/ui'
+import { BrandLogo, ThemeSwitcher } from '../components/ui'
 import { loginUser, registerUser } from '../services/authService'
 
 function AuthPage({ onLogin, initialNotice = '' }) {
@@ -108,19 +107,18 @@ function AuthPage({ onLogin, initialNotice = '' }) {
       </div>
       <section className="auth-card">
         <div className="auth-brand">
-          <img
-            src="/logo.png"
-            alt="Fare Evasion Detection System"
-            className="auth-logo-img"
-          />
+          <div className="auth-logo-plate">
+            <BrandLogo className="auth-logo-img" />
+          </div>
+          <span className="auth-product-label">Camera Control &middot; Operations Console</span>
         </div>
         <div className="auth-header">
           <h1>{isRegister ? 'Create Account' : 'Welcome Back'}</h1>
 
           <p>
             {isRegister
-              ? 'Enter your details to create an account.'
-              : 'Sign in to continue to your account.'}
+              ? 'Enter your details to request an operator account.'
+              : 'Sign in to access the Camera Control operations console.'}
           </p>
         </div>
 

@@ -1,19 +1,19 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
   LogOut,
   Menu,
-  Radio,
   X,
 } from 'lucide-react'
 import { ThemeSwitcher } from '../ui/ThemeSwitcher'
-import { Badge } from '../ui/Badge'
+import { StatusIndicator } from '../ui/StatusIndicator'
+import { BrandLogo } from '../ui/BrandLogo'
 
 export function AppShell({
   brandTitle = 'Camera Control',
   brandSubtitle = 'Operations Console',
-  breadcrumb = 'Workspace /',
+  breadcrumb = 'Operations /',
   pageTitle = 'Overview',
   navItems = [],
   navGroups = null,
@@ -34,6 +34,17 @@ export function AppShell({
     }
   })
   const [mobileOpen, setMobileOpen] = useState(false)
+
+  useEffect(() => {
+    if (!mobileOpen) return undefined
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setMobileOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [mobileOpen])
 
   function toggleCollapsed() {
     setCollapsed((prev) => {
@@ -68,13 +79,21 @@ export function AppShell({
       >
         <div className="admin-brand">
           <div className="brand-identity">
-            <div className="brand-icon" aria-hidden="true">
-              <img src="/logo-mark.png" alt="" className="brand-logo-img" />
-            </div>
-            <div className="admin-brand-text">
-              <h2>{brandTitle}</h2>
-              <span>{brandSubtitle}</span>
-            </div>
+            {collapsed && !mobileOpen ? (
+              <div className="brand-icon">
+                <BrandLogo compact />
+              </div>
+            ) : (
+              <div className="brand-header-row brand-wordmark-expanded">
+                <div className="brand-icon">
+                  <BrandLogo compact />
+                </div>
+                <div className="admin-brand-text">
+                  <h2>{brandTitle}</h2>
+                  <span>{brandSubtitle}</span>
+                </div>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -83,7 +102,7 @@ export function AppShell({
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            {collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}
+            {collapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
           </button>
           <button
             type="button"
@@ -124,7 +143,7 @@ export function AppShell({
                     title={collapsed ? label : undefined}
                     onClick={() => selectNav(id)}
                   >
-                    {IconComp && <IconComp size={16} strokeWidth={1.75} aria-hidden="true" />}
+                    {IconComp && <IconComp size={16} strokeWidth={1.65} aria-hidden="true" />}
                     <span className="nav-item-label">{label}</span>
                   </button>
                 )
@@ -152,7 +171,7 @@ export function AppShell({
             aria-label="Logout"
             title={collapsed ? 'Logout' : undefined}
           >
-            <LogOut size={15} strokeWidth={1.75} aria-hidden="true" />
+            <LogOut size={15} strokeWidth={1.65} aria-hidden="true" />
             <span className="sidebar-logout-label">Logout</span>
           </button>
         </div>
@@ -166,6 +185,7 @@ export function AppShell({
               className="ui-btn ui-btn-secondary ui-btn-sm ui-shell-mobile-toggle"
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation menu"
+              aria-expanded={mobileOpen}
             >
               <Menu size={16} />
             </button>
@@ -176,11 +196,7 @@ export function AppShell({
           </div>
 
           <div className="topbar-right">
-            {connectionBadge || (
-              <Badge tone="info" icon={Radio}>
-                Live Sync
-              </Badge>
-            )}
+            {connectionBadge || <StatusIndicator tone="info" label="Live Sync" />}
             {headerActions}
             <ThemeSwitcher compact />
             <div className="topbar-user">

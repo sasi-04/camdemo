@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, LayoutDashboard, Radio, Settings, Sliders, WifiOff } from 'lucide-react'
+import { Camera, LayoutDashboard, Settings, Sliders } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
-import { Badge, DisconnectedBanner } from '../components/ui'
+import { DisconnectedBanner, PageHeader, StatusIndicator } from '../components/ui'
 import { SettingsSection } from './sections/SettingsSection'
 import { wsService } from '../services/wsService'
 import {
@@ -312,16 +312,22 @@ function UserDashboard({ session, onLogout }) {
 
   const userNavGroups = [
     {
-      id: 'workspace',
-      label: 'CAMERAS & PARAMETERS',
+      id: 'dashboard',
+      label: 'DASHBOARD',
       items: [
         ['overview', 'Overview', LayoutDashboard],
+      ],
+    },
+    {
+      id: 'operations',
+      label: 'OPERATIONS',
+      items: [
         ['cameras', 'My Cameras', Camera],
         ['configuration', 'Camera Parameters', Sliders],
       ],
     },
     {
-      id: 'account',
+      id: 'administration',
       label: 'PREFERENCES',
       items: [
         ['settings', 'Settings', Settings],
@@ -332,7 +338,7 @@ function UserDashboard({ session, onLogout }) {
 
   const pageTitle =
     section === 'overview'
-      ? 'Dashboard Overview'
+      ? 'Operations Overview'
       : section === 'cameras'
         ? 'My Cameras'
         : section === 'settings'
@@ -341,20 +347,20 @@ function UserDashboard({ session, onLogout }) {
 
   const wsBadge =
     wsStatus === 'connected' ? (
-      <Badge tone="success" icon={Radio}>WS Connected</Badge>
+      <StatusIndicator tone="success" label="WS Connected" />
     ) : wsStatus === 'reconnecting' || wsStatus === 'connecting' ? (
-      <Badge tone="warning" icon={Radio}>Reconnecting</Badge>
+      <StatusIndicator tone="warning" label="Reconnecting" />
     ) : wsStatus === 'unsupported' ? (
-      <Badge tone="info" icon={Radio}>Live Sync</Badge>
+      <StatusIndicator tone="info" label="Live Sync" />
     ) : (
-      <Badge tone="error" icon={WifiOff}>WS Disconnected</Badge>
+      <StatusIndicator tone="error" label="WS Disconnected" />
     )
 
   return (
     <AppShell
       brandTitle="Camera Control"
-      brandSubtitle="User Portal"
-      breadcrumb="My Account /"
+      brandSubtitle="Operations Console"
+      breadcrumb="User Portal /"
       pageTitle={pageTitle}
       navItems={userNavItems}
       navGroups={userNavGroups}
@@ -386,22 +392,18 @@ function UserDashboard({ session, onLogout }) {
             <>
               {section === 'overview' && (
                 <>
-                  <div className="welcome-section">
-                    <div>
-                      <h2>Welcome back, {session.username}!</h2>
-                      <p>
-                        View your assigned cameras and their permitted
-                        configuration parameters.
-                      </p>
-                    </div>
-
-                    <button
-                      className="refresh-button"
-                      onClick={() => syncUserState({ silent: false })}
-                    >
-                      Refresh
-                    </button>
-                  </div>
+                  <PageHeader
+                    title="Operations Overview"
+                    subtitle="View your assigned cameras and permitted configuration parameters."
+                    actions={
+                      <button
+                        className="refresh-button"
+                        onClick={() => syncUserState({ silent: false })}
+                      >
+                        Refresh
+                      </button>
+                    }
+                  />
 
                   <div className="overview-grid">
                     <article className="overview-card">
@@ -437,15 +439,10 @@ function UserDashboard({ session, onLogout }) {
                           <strong>{camera.camera_name}</strong>
                           <small>Camera ID: {camera.camera_id}</small>
 
-                          <span
-                            className={
-                              camera.is_online === false
-                                ? 'cc-status-inactive'
-                                : 'cc-status-active'
-                            }
-                          >
-                            {camera.is_online === false ? 'Camera is offline' : 'Online'}
-                          </span>
+                          <StatusIndicator
+                            tone={camera.is_online === false ? 'neutral' : 'success'}
+                            label={camera.is_online === false ? 'Non-Stream' : 'Stream'}
+                          />
 
                           <button
                             className="primary-action"
@@ -463,10 +460,7 @@ function UserDashboard({ session, onLogout }) {
                       </p>
                     )}
                   </div>
-                  {section === 'settings' && (
-                <SettingsSection session={session} roleLabel="Standard User" />
-              )}
-            </>
+                </>
               )}
 
               {section === 'cameras' && (
@@ -496,27 +490,17 @@ function UserDashboard({ session, onLogout }) {
                         <strong>{camera.camera_name}</strong>
                         <small>Camera ID: {camera.camera_id}</small>
 
-                        <span
-                          className={
-                            camera.status === 'allocated'
-                              ? 'cc-status-active'
-                              : 'cc-status-inactive'
-                          }
-                        >
-                          {camera.status}
-                        </span>
+                        <StatusIndicator
+                          tone={camera.status === 'allocated' ? 'success' : 'error'}
+                          label={camera.status}
+                        />
 
                         {camera.status === 'allocated' && (
                           <>
-                            <span
-                              className={
-                                camera.is_online === false
-                                  ? 'cc-status-inactive'
-                                  : 'cc-status-active'
-                              }
-                            >
-                              {camera.is_online === false ? 'Camera is offline' : 'Online'}
-                            </span>
+                            <StatusIndicator
+                              tone={camera.is_online === false ? 'neutral' : 'success'}
+                              label={camera.is_online === false ? 'Non-Stream' : 'Stream'}
+                            />
 
                             <button
                               className="primary-action"
@@ -524,10 +508,7 @@ function UserDashboard({ session, onLogout }) {
                             >
                               View parameters
                             </button>
-                            {section === 'settings' && (
-                <SettingsSection session={session} roleLabel="Standard User" />
-              )}
-            </>
+                          </>
                         )}
                       </article>
                     ))}
@@ -581,7 +562,7 @@ function UserDashboard({ session, onLogout }) {
                     </div>
                   ) : selectedCamera.is_online === false ? (
                     <div className="admin-alert error" role="status">
-                      Camera is offline. Parameters are unavailable while {selectedCamera.camera_name} is offline.
+                      Camera is in Non-Stream state. Parameters are unavailable while {selectedCamera.camera_name} is Non-Stream.
                     </div>
                   ) : parameters.length === 0 ? (
                     <p className="empty-message">

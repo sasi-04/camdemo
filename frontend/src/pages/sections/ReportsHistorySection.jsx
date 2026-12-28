@@ -6,6 +6,8 @@ import {
   DataTable,
   DEFAULT_TIME_RANGE,
   Input,
+  MetricCard,
+  PageHeader,
   Select,
   TimeRangeFilter,
   getTimeRangeCutoff,
@@ -166,27 +168,44 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
 
   return (
     <div className="ui-section-stack">
+      <PageHeader
+        title="Reports & History"
+        subtitle="Filter historical passenger validations and export operational CSV reports."
+        actions={
+          <div className="cc-row-actions">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void fetchReports()
+                onRefresh?.()
+              }}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Refresh</span>
+            </Button>
+            <Button variant="primary" size="sm" disabled={rows.length === 0} onClick={handleExportCsv}>
+              <Download size={13} aria-hidden="true" />
+              <span>Export CSV</span>
+            </Button>
+          </div>
+        }
+      />
+
       <div className="ui-kpi-grid">
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Total Passengers</div>
-          <div className="ui-kpi-value">{summary.total}</div>
-        </div>
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Valid Passengers</div>
-          <div className="ui-kpi-value">{summary.valid_count}</div>
-        </div>
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Invalid Passengers</div>
-          <div className="ui-kpi-value">{summary.invalid_count}</div>
-        </div>
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Single / Group Tickets</div>
-          <div className="ui-kpi-value">{summary.single_count} / {summary.group_count}</div>
-        </div>
-        <div className="ui-kpi-card">
-          <div className="ui-kpi-head">Duplicates Prevented</div>
-          <div className="ui-kpi-value">{metrics.duplicates_skipped ?? 0}</div>
-        </div>
+        <MetricCard label="Total Passengers" value={summary.total} />
+        <MetricCard
+          label="Valid Passengers"
+          value={summary.valid_count}
+          tone={summary.valid_count > 0 ? 'success' : 'default'}
+        />
+        <MetricCard
+          label="Invalid Passengers"
+          value={summary.invalid_count}
+          tone={summary.invalid_count > 0 ? 'error' : 'default'}
+        />
+        <MetricCard label="Single / Group Tickets" value={`${summary.single_count} / ${summary.group_count}`} />
+        <MetricCard label="Duplicates Prevented" value={metrics.duplicates_skipped ?? 0} />
       </div>
 
       <div className="ui-toolbar">
@@ -240,22 +259,6 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
             <option value="single">Single ticket</option>
             <option value="group">Group ticket</option>
           </Select>
-        </div>
-        <div className="cc-row-actions">
-          <Button
-            variant="secondary"
-            onClick={() => {
-              void fetchReports()
-              onRefresh?.()
-            }}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>Refresh</span>
-          </Button>
-          <Button variant="primary" disabled={rows.length === 0} onClick={handleExportCsv}>
-            <Download size={14} aria-hidden="true" />
-            <span>Export CSV</span>
-          </Button>
         </div>
       </div>
 

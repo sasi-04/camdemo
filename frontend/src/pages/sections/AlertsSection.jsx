@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { AlertTriangle, Check, RefreshCw } from 'lucide-react'
-import { Badge, Button, DataTable, EmptyState, Input } from '../../components/ui'
+import { Badge, Button, DataTable, EmptyState, Input, PageHeader } from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
 import { deriveSystemAlerts } from './monitoringUtils'
 
@@ -32,20 +32,20 @@ export function AlertsSection({
 
   return (
     <div className="ui-section-stack">
-      <div className="welcome-section">
-        <div>
-          <h2>Active Operational Alerts</h2>
-          <p>Real-time conditions across EMQX, Redis, Worker, Queue thresholds, DLQ, and Cameras.</p>
-        </div>
-        <Button variant="secondary" onClick={onRefresh}>
-          <RefreshCw size={14} aria-hidden="true" />
-          <span>Refresh</span>
-        </Button>
-      </div>
+      <PageHeader
+        title="Alerts & Notifications"
+        subtitle="Real-time warnings and faults across MQTT, Redis, Worker, queue thresholds, DLQ and cameras."
+        actions={
+          <Button variant="secondary" size="sm" onClick={onRefresh}>
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>Refresh</span>
+          </Button>
+        }
+      />
 
       {alerts.length === 0 ? (
         <EmptyState
-          title="All systems nominal"
+          title="All monitored services are operating normally."
           description="No critical or warning conditions are active right now."
         />
       ) : (

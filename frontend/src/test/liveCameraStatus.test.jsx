@@ -8,7 +8,7 @@ function renderWithPrefs(ui) {
 }
 
 describe('LiveCameraStatusSection', () => {
-  it('renders live feed card for active HTTP(S) stream camera and keeps Active/Online separate', () => {
+  it('renders live feed card with Stream status for active HTTP(S) stream camera and flips to Non-Stream on error', () => {
     const cam = {
       id: 5,
       camera_name: 'WEB CAM',
@@ -32,8 +32,11 @@ describe('LiveCameraStatusSection', () => {
     const card = screen.getByTestId('live-camera-card-5')
     expect(card).toHaveTextContent('WEB CAM')
     expect(card).toHaveTextContent('ID 5')
-    expect(card).toHaveTextContent('Active')
-    expect(card).toHaveTextContent('HEALTHY')
+    expect(card).toHaveTextContent('Stream')
+    expect(card).not.toHaveTextContent(/\bActive\b/i)
+    expect(card).not.toHaveTextContent(/\bInactive\b/i)
+    expect(card).not.toHaveTextContent(/\bOnline\b/i)
+    expect(card).not.toHaveTextContent(/\bOffline\b/i)
     expect(card).toHaveTextContent('1280x720')
     expect(card).toHaveTextContent('14.8 fps')
 
@@ -42,10 +45,39 @@ describe('LiveCameraStatusSection', () => {
 
     // Simulate stream drop / tunnel failure
     fireEvent.error(img)
-    expect(card).toHaveTextContent('Camera Feed OFFLINE')
+    expect(card).toHaveTextContent('Non-Stream')
   })
 
-  it('shows honest OFFLINE state when backend reports camera unreachable', () => {
+  it('triggers background onRefresh every 10s without changing the active live stream URL', () => {
+    vi.useFakeTimers()
+    try {
+      const onRefresh = vi.fn()
+      const cam = {
+        id: 5,
+        camera_name: 'WEB CAM',
+        is_active: true,
+        is_online: true,
+        stream_url: 'https://live-test.trycloudflare.com/stream.mjpg',
+        stream_health: {
+          health_status: 'HEALTHY',
+          stream_url_status: 'reachable',
+          resolution: '1280x720',
+          capture_fps: 14.8,
+        },
+      }
+      renderWithPrefs(<LiveCameraStatusSection cameras={[cam]} onRefresh={onRefresh} />)
+      const img = screen.getByAltText(/Live video feed from WEB CAM/i)
+      fireEvent.load(img)
+      const initialSrc = img.getAttribute('src')
+      vi.advanceTimersByTime(10000)
+      expect(onRefresh).toHaveBeenCalledTimes(1)
+      expect(screen.getByAltText(/Live video feed from WEB CAM/i).getAttribute('src')).toBe(initialSrc)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows Non-Stream state when backend reports camera unreachable', () => {
     const cam = {
       id: 5,
       camera_name: 'WEB CAM',
@@ -61,8 +93,7 @@ describe('LiveCameraStatusSection', () => {
 
     renderWithPrefs(<LiveCameraStatusSection cameras={[cam]} onRefresh={vi.fn()} />)
     const card = screen.getByTestId('live-camera-card-5')
-    expect(card).toHaveTextContent('Active')
-    expect(card).toHaveTextContent('OFFLINE')
+    expect(card).toHaveTextContent('Non-Stream')
     expect(card).toHaveTextContent('Stream unreachable: timed out')
     expect(screen.queryByAltText(/Live video feed from WEB CAM/i)).not.toBeInTheDocument()
   })

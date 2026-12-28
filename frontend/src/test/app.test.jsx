@@ -278,20 +278,20 @@ describe('UserDashboard read-only & dynamic live sync', () => {
 
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
-    expect(screen.getByText('Camera is offline')).toBeInTheDocument()
+    expect(screen.getByText('Non-Stream')).toBeInTheDocument()
 
-    // Open camera while offline -> displays offline banner & hides parameters
+    // Open camera while Non-Stream -> displays Non-Stream banner & hides parameters
     fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
-    await waitFor(() => expect(screen.getByText(/Camera is offline\. Parameters are unavailable/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Camera is in Non-Stream state\. Parameters are unavailable/i)).toBeInTheDocument())
     expect(screen.queryByText('Auto Exposure')).not.toBeInTheDocument()
 
-    // Bring camera back online -> live sync automatically restores parameter display
+    // Bring camera back to Stream -> live sync automatically restores parameter display
     online = true
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3100)
     })
     await waitFor(() => expect(screen.getByText('Auto Exposure')).toBeInTheDocument())
-    expect(screen.queryByText(/Camera is offline/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Camera is in Non-Stream state/i)).not.toBeInTheDocument()
   })
 })
 
@@ -334,7 +334,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
   it('updates default value automatically when changing parameter type in Create Parameter', async () => {
     mockBaseManagementApis()
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Parameter Library' }))
     fireEvent.click(screen.getByRole('button', { name: '+ Create New Parameter' }))
@@ -366,7 +366,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Camera Management' }))
     fireEvent.change(screen.getByPlaceholderText('e.g. CAM 5'), { target: { value: 'CAM 6' } })
@@ -384,7 +384,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Role Access Policies' }))
     const checkboxes = screen.getAllByRole('checkbox')
@@ -418,7 +418,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'User Parameter Permissions' }))
     fireEvent.change(screen.getByLabelText(/1\. Select user/i), { target: { value: '2' } })
@@ -455,7 +455,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     }))
 
     render(<ManagementDashboard session={adminSession} onLogout={vi.fn()} superAdmin={false} />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     // Admin restrictions
     expect(screen.queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
@@ -484,7 +484,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Parameter Library' }))
     const deleteButtons = screen.getAllByRole('button', { name: 'Delete' })
@@ -506,7 +506,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Camera Parameter Allocation' }))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } })
@@ -534,7 +534,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } })
@@ -563,7 +563,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'User Parameter Permissions' }))
     fireEvent.change(screen.getByLabelText(/1\. Select user/i), { target: { value: '2' } })
@@ -598,7 +598,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={adminSession} onLogout={vi.fn()} superAdmin={false} />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '5' } })
@@ -635,7 +635,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } })
@@ -691,7 +691,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'User Parameter Permissions' }))
     fireEvent.change(screen.getByLabelText(/1\. Select user/i), { target: { value: '2' } })
@@ -755,7 +755,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } })
@@ -813,7 +813,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'User Parameter Permissions' }))
     fireEvent.change(screen.getByLabelText(/1\. Select user/i), { target: { value: '2' } })
@@ -875,15 +875,15 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
       ],
     })
     vi.spyOn(apiService, 'getPassengerValidations').mockResolvedValue([
-      { id: 1, bus_id: '001', username: 'user01', passenger_name: 'Arun Kumar', status_code: '201', is_valid: true, message_id: 'msg-1', received_at: '2026-12-18T10:00:00Z' },
+      { id: 1, bus_id: '001', username: 'user01', passenger_name: 'Arun Kumar', status_code: '201', is_valid: true, message_id: 'msg-1', received_at: new Date().toISOString() },
     ])
     const reprocessSpy = vi.spyOn(apiService, 'reprocessDlqEntry').mockResolvedValue({ dlq_id: '100-0' })
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Queue Management' })[0])
-    await waitFor(() => expect(screen.getByText('MQTT → Redis → Worker Pipeline')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Queue Management', level: 2 })).toBeInTheDocument())
     expect(screen.getByText('10 saved')).toBeInTheDocument()
     expect(screen.getByText('201001#Sasi#sasi_test')).toBeInTheDocument()
     expect(screen.getByText('Arun Kumar')).toBeInTheDocument()
@@ -898,7 +898,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     mockBaseManagementApis()
     vi.spyOn(apiService, 'getQueueStatus').mockResolvedValue({
       redis: { connected: true, status: 'connected' },
-      mqtt: { connected: false, broker_host: 'emqx-edge', broker_port: 1883, topic: 'bus/+/passenger/validation', qos: 1 },
+      mqtt: { connected: false, broker_host: 'mqtt-broker', broker_port: 8883, topic: 'bus/+/passenger/validation', qos: 1 },
       active_queue_count: 2,
       unread_count: 2,
       stream_length: 5,
@@ -914,11 +914,11 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
       ],
     })
     vi.spyOn(apiService, 'getPassengerValidations').mockResolvedValue([
-      { id: 1, bus_id: '001', username: 'user01', passenger_name: 'Arun Kumar', status_code: '201', is_valid: true, validation_reason: 'Passenger verified successfully', message_id: 'msg-1', received_at: '2026-12-18T10:00:00Z' },
+      { id: 1, bus_id: '001', username: 'user01', passenger_name: 'Arun Kumar', status_code: '201', is_valid: true, validation_reason: 'Passenger verified successfully', message_id: 'msg-1', received_at: new Date().toISOString() },
     ])
 
     render(<ManagementDashboard session={saSession} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     // Live Camera Status
     fireEvent.click(screen.getByRole('button', { name: 'Live Camera Status' }))
@@ -934,13 +934,15 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     expect(screen.getByText('201002#Test#user02')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
 
-    // System Monitoring
-    fireEvent.click(screen.getByRole('button', { name: 'System Monitoring' }))
-    await waitFor(() => expect(screen.getByText('Infrastructure & Service Monitoring')).toBeInTheDocument())
+    // System Health
+    fireEvent.click(screen.getAllByRole('button', { name: 'System Health' })[0])
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'System Health', level: 2 })).toBeInTheDocument())
+    expect(screen.getByText('A. Application Health')).toBeInTheDocument()
+    expect(screen.getByText('B. Security & SSL')).toBeInTheDocument()
 
     // Alerts & Notifications (detects MQTT disconnected + DLQ non-empty from real status)
     fireEvent.click(screen.getByRole('button', { name: 'Alerts & Notifications' }))
-    await waitFor(() => expect(screen.getByText('EMQX MQTT subscriber disconnected')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('MQTT subscriber disconnected')).toBeInTheDocument())
     expect(screen.getByText('Dead-letter queue requires operator review')).toBeInTheDocument()
 
     // Reports & History
@@ -1062,7 +1064,7 @@ describe('Design System & Theme Foundation', () => {
     vi.spyOn(apiService, 'getCameraPermissions').mockResolvedValue({ permissions: [] })
     vi.spyOn(apiService, 'getQueueStatus').mockResolvedValue({
       redis: { connected: true, status: 'connected' },
-      mqtt: { connected: false, broker_host: 'emqx-edge', broker_port: 1883, topic: 'bus/+/passenger/validation', qos: 1 },
+      mqtt: { connected: false, broker_host: 'mqtt-broker', broker_port: 8883, topic: 'bus/+/passenger/validation', qos: 1 },
       active_queue_count: 0,
       unread_count: 0,
       stream_length: 0,
@@ -1078,14 +1080,14 @@ describe('Design System & Theme Foundation', () => {
     vi.spyOn(apiService, 'getSystemMonitoring').mockResolvedValue(null)
     vi.spyOn(apiService, 'getMonitoringAlerts').mockResolvedValue({
       active_count: 1,
-      alerts: [{ alert_id: 'mqtt-disconnected', severity: 'critical', title: 'EMQX MQTT subscriber disconnected', source: 'EMQX', description: 'Offline', timestamp: '2026-12-18T10:00:00Z', status: 'active', acknowledged: false }],
+      alerts: [{ alert_id: 'mqtt-disconnected', severity: 'critical', title: 'MQTT subscriber disconnected', source: 'MQTT Broker', description: 'Offline', timestamp: '2026-12-18T10:00:00Z', status: 'active', acknowledged: false }],
       history: [],
     })
     const pauseSpy = vi.spyOn(apiService, 'pauseWorkerProcessing').mockResolvedValue({ paused: true })
     const ackSpy = vi.spyOn(apiService, 'acknowledgeMonitoringAlert').mockResolvedValue({ acknowledged: true })
 
     render(<ManagementDashboard session={{ username: 'superadmin', user_id: '15', role: 'super_admin' }} onLogout={vi.fn()} superAdmin />)
-    await waitFor(() => expect(screen.getByText('Normal Users')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Queue Management' })[0])
     await waitFor(() => expect(screen.getByRole('button', { name: 'Pause Processing' })).toBeInTheDocument())
@@ -1121,26 +1123,29 @@ describe('Design System & Theme Foundation', () => {
     const { unmount } = render(
       <ManagementDashboard session={{ username: 'superadmin', user_id: '15', role: 'super_admin' }} onLogout={vi.fn()} superAdmin />,
     )
-    await waitFor(() => expect(screen.getByRole('group', { name: 'MONITORING & OPERATIONS' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('group', { name: 'DASHBOARD' })).toBeInTheDocument())
 
-    expect(within(screen.getByRole('group', { name: 'MONITORING & OPERATIONS' })).getByRole('button', { name: 'Live Camera Status' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'MQTT & REDIS PIPELINE' })).getByRole('button', { name: 'Queue Management' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'CAMERA & PARAMETERS' })).getByRole('button', { name: 'Camera Management' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'ACCESS & GOVERNANCE' })).getByRole('button', { name: 'Role Access Policies' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'PREFERENCES' })).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'DASHBOARD' })).getByRole('button', { name: 'Overview' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'OPERATIONS' })).getByRole('button', { name: 'Live Camera Status' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'DATA & MONITORING' })).getByRole('button', { name: 'Queue Management' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'DATA & MONITORING' })).getByRole('button', { name: 'System Health' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'CONFIGURATION' })).getByRole('button', { name: 'Camera Management' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'CONFIGURATION' })).queryByRole('button', { name: 'Test Camera' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ADMINISTRATION' })).getByRole('button', { name: 'Role Access Policies' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ADMINISTRATION' })).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
     unmount()
 
     const { unmount: unmountAdmin } = render(
       <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
     )
-    await waitFor(() => expect(screen.getByRole('group', { name: 'CAMERA & PARAMETERS' })).toBeInTheDocument())
-    expect(within(screen.getByRole('group', { name: 'CAMERA & PARAMETERS' })).queryByRole('button', { name: 'Camera Management' })).not.toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'ACCESS & GOVERNANCE' })).queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('group', { name: 'CONFIGURATION' })).toBeInTheDocument())
+    expect(within(screen.getByRole('group', { name: 'CONFIGURATION' })).queryByRole('button', { name: 'Camera Management' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ADMINISTRATION' })).queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
     unmountAdmin()
 
     render(<UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByRole('group', { name: 'CAMERAS & PARAMETERS' })).toBeInTheDocument())
-    expect(within(screen.getByRole('group', { name: 'CAMERAS & PARAMETERS' })).getByRole('button', { name: 'My Cameras' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('group', { name: 'OPERATIONS' })).toBeInTheDocument())
+    expect(within(screen.getByRole('group', { name: 'OPERATIONS' })).getByRole('button', { name: 'My Cameras' })).toBeInTheDocument()
     expect(within(screen.getByRole('group', { name: 'PREFERENCES' })).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
   })
 
@@ -1167,7 +1172,7 @@ describe('Design System & Theme Foundation', () => {
                 is_valid: true,
                 validation_reason: 'ok',
                 message_id: 'msg-unicode-1',
-                received_at: '2026-12-18T10:00:00Z',
+                received_at: new Date().toISOString(),
               },
             ]}
             queueStatus={{ metrics: { db_inserts: 1, validation_rejections: 0, duplicates_skipped: 0 } }}
@@ -1188,6 +1193,7 @@ describe('Design System & Theme Foundation', () => {
   })
 
   it('uses Fare Evasion brand logos on auth and dashboards and toggles collapsed sidebar', async () => {
+    localStorage.setItem('cc_theme', 'dark')
     const { unmount: unmountAuth } = render(<App />)
     const authLogo = screen.getByAltText('Fare Evasion Detection System')
     expect(authLogo).toHaveAttribute('src', '/logo.png')
@@ -1200,13 +1206,13 @@ describe('Design System & Theme Foundation', () => {
       <UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />,
     )
     await waitFor(() => expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toBeInTheDocument())
-    const userLogo = container.querySelector('.brand-logo-img')
-    expect(userLogo).toHaveAttribute('src', '/logo-mark.png')
+    expect(container.querySelector('.brand-logo-mark')).toHaveAttribute('src', '/logo-mark.png')
 
     const userSidebar = screen.getByRole('complementary', { name: 'Primary navigation' })
     expect(userSidebar).not.toHaveClass('collapsed')
     fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
     expect(userSidebar).toHaveClass('collapsed')
+    expect(container.querySelector('.brand-logo-mark')).toHaveAttribute('src', '/logo-mark.png')
     expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument()
     unmountUser()
 
@@ -1229,9 +1235,206 @@ describe('Design System & Theme Foundation', () => {
     await waitFor(() => expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toBeInTheDocument())
     const adminSidebar = screen.getByRole('complementary', { name: 'Primary navigation' })
     expect(adminSidebar).toHaveClass('collapsed')
-    expect(adminContainer.querySelector('.brand-logo-img')).toHaveAttribute('src', '/logo-mark.png')
+    expect(adminContainer.querySelector('.brand-logo-mark')).toHaveAttribute('src', '/logo-mark.png')
     fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
     expect(adminSidebar).not.toHaveClass('collapsed')
     localStorage.removeItem('cc_sidebar_collapsed')
+    localStorage.removeItem('cc_theme')
+  })
+
+  it('supports admin manual MQTT disconnect and reconnect controls with status and notifications', async () => {
+    vi.spyOn(apiService, 'getAdminUsers').mockResolvedValue({ users: [] })
+    vi.spyOn(apiService, 'getAdminCameras').mockResolvedValue({ cameras: [] })
+    vi.spyOn(apiService, 'getAdminParameterCatalog').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getAdminParameterLibrary').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getAdminParameterTypes').mockResolvedValue({ parameter_types: [] })
+    vi.spyOn(apiService, 'getAdminCameraPermissions').mockResolvedValue({ permissions: [] })
+    vi.spyOn(apiService, 'getQueueDlq').mockResolvedValue({ messages: [] })
+    vi.spyOn(apiService, 'getPassengerValidations').mockResolvedValue([])
+    vi.spyOn(apiService, 'getQueueAudit').mockResolvedValue({ entries: [] })
+    vi.spyOn(apiService, 'getMonitoringAlerts').mockResolvedValue({ active_count: 0, alerts: [], history: [] })
+
+    let mqttState = {
+      connected: true,
+      subscribed: true,
+      manually_disconnected: false,
+      last_disconnect_reason: '',
+      broker_host: 'mqtt-broker',
+      broker_port: 8883,
+      tls_enabled: true,
+      tls_verified: true,
+      topic: 'bus/+/passenger/validation',
+      qos: 1,
+      reconnect_count: 0,
+      enqueue_failures: 0,
+    }
+    vi.spyOn(apiService, 'getQueueStatus').mockImplementation(async () => ({
+      redis: { connected: true },
+      worker: { alive: true, paused: false },
+      mqtt: mqttState,
+      metrics: {},
+    }))
+    vi.spyOn(apiService, 'getSystemMonitoring').mockImplementation(async () => ({
+      api: { request_count: 10, error_rate_percent: 0, error_count: 0, avg_response_ms: 5, uptime_seconds: 60, websocket_connections: 1 },
+      emqx: mqttState,
+      mqtt: mqttState,
+      redis: { connected: true },
+      worker: { alive: true, paused: false, metrics: {} },
+      postgresql: { connected: true },
+    }))
+
+    const discSpy = vi.spyOn(apiService, 'disconnectMqtt').mockImplementation(async () => {
+      mqttState = { ...mqttState, connected: false, subscribed: false, manually_disconnected: true, last_disconnect_reason: 'manually_disconnected' }
+      return { message: 'MQTT client manually disconnected', mqtt: mqttState }
+    })
+    const reconnSpy = vi.spyOn(apiService, 'reconnectMqtt').mockImplementation(async () => {
+      mqttState = { ...mqttState, connected: true, subscribed: true, manually_disconnected: false, last_disconnect_reason: '' }
+      return { message: 'MQTT client reconnect initiated', mqtt: mqttState }
+    })
+
+    const { unmount } = render(
+      <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
+    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'System Health' }).length).toBeGreaterThan(0))
+    fireEvent.click(screen.getAllByRole('button', { name: 'System Health' })[0])
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Disconnect MQTT' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Reconnect MQTT' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect MQTT' }))
+    await waitFor(() => expect(discSpy).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByText('Manually Disconnected')).toBeInTheDocument())
+    expect(screen.getByText('manually_disconnected')).toBeInTheDocument()
+    expect(screen.getByText('MQTT client manually disconnected.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Disconnect MQTT' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Reconnect MQTT' })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect MQTT' }))
+    await waitFor(() => expect(reconnSpy).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByText('MQTT client reconnect initiated.')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Disconnect MQTT' })).toBeEnabled()
+
+    discSpy.mockRejectedValueOnce(new Error('Broker control unavailable'))
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect MQTT' }))
+    await waitFor(() => expect(screen.getByText('Broker control unavailable')).toBeInTheDocument())
+    unmount()
+
+    // Normal user dashboard must not expose MQTT manual control buttons
+    vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({ cameras: [] })
+    render(<UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Disconnect MQTT' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reconnect MQTT' })).not.toBeInTheDocument()
+  })
+
+  it('displays both 201 VALID and 301 INVALID passenger validations and filters by outcome', async () => {
+    const { PassengerValidationSection } = await import('../pages/sections/PassengerValidationSection')
+    vi.spyOn(apiService, 'getPassengerValidationsPaged').mockRejectedValue(new Error('use fallback'))
+    const sample = [
+      {
+        id: 1,
+        bus_id: '001',
+        username: 'TEST001',
+        passenger_name: 'Valid Demo',
+        status_code: '201',
+        is_valid: true,
+        validation_reason: 'Passenger verified successfully',
+        message_id: 'msg-valid-1',
+        received_at: new Date().toISOString(),
+      },
+      {
+        id: 2,
+        bus_id: '001',
+        username: 'TEST002',
+        passenger_name: 'Invalid Demo',
+        status_code: '301',
+        is_valid: false,
+        validation_reason: 'Status code 301 is not eligible for validation',
+        message_id: 'msg-invalid-2',
+        received_at: new Date().toISOString(),
+      },
+    ]
+    render(
+      <PreferencesProvider>
+        <PassengerValidationSection validations={sample} onRefresh={vi.fn()} />
+      </PreferencesProvider>
+    )
+    await waitFor(() => expect(screen.getByText('201 VALID')).toBeInTheDocument())
+    expect(screen.getByText('301 INVALID')).toBeInTheDocument()
+    expect(screen.getByText('Status code 301 is not eligible for validation')).toBeInTheDocument()
+
+    const outcomeSelect = screen.getByLabelText('Validation outcome')
+    fireEvent.change(outcomeSelect, { target: { value: 'invalid' } })
+    await waitFor(() => expect(screen.queryByText('201 VALID')).not.toBeInTheDocument())
+    expect(screen.getByText('301 INVALID')).toBeInTheDocument()
+
+    fireEvent.change(outcomeSelect, { target: { value: 'valid' } })
+    await waitFor(() => expect(screen.getByText('201 VALID')).toBeInTheDocument())
+    expect(screen.queryByText('301 INVALID')).not.toBeInTheDocument()
+  })
+
+  it('renders redesigned Operations Overview with 6 KPIs, WEB CAM ID 5 preview, 9 health rows, and healthy alerts state', async () => {
+    const { OverviewSection } = await import('../pages/sections/OverviewSection')
+    const onNavigate = vi.fn()
+    render(
+      <PreferencesProvider>
+        <OverviewSection
+          cameras={[
+            {
+              id: 5,
+              camera_name: 'WEB CAM',
+              is_active: true,
+              is_online: true,
+              stream_url: 'https://live-test.trycloudflare.com/stream.mjpg',
+              last_heartbeat_at: new Date().toISOString(),
+              stream_health: {
+                health_status: 'HEALTHY',
+                capture_fps: 15,
+              },
+            },
+          ]}
+          activeCameras={[{ id: 5, camera_name: 'WEB CAM', is_active: true, is_online: true }]}
+          queueStatus={{
+            redis: { connected: true, status: 'connected' },
+            mqtt: { connected: true, subscribed: true, broker_host: 'mqtt-broker', broker_port: 8883, topic: 'bus/+/passenger/validation', qos: 1 },
+            worker: { alive: true, consumer: 'worker-1', paused: false },
+            active_queue_count: 0,
+            pending_count: 0,
+            dlq_length: 0,
+          }}
+          systemMonitoring={{
+            overall: { status: 'HEALTHY' },
+            api: { health_status: 'HEALTHY', avg_response_ms: 12, error_rate_percent: 0 },
+            postgresql: { connected: true, health_status: 'HEALTHY', response_time_ms: 2 },
+            host: { available: true, stale: false, status: 'HEALTHY', cpu: { percent: 11 }, memory: { percent: 34 } },
+            ssl_certificates: { website: { status: 'HEALTHY', domain: 'zigfeds.zusan.in', days_remaining: 80 } },
+          }}
+          passengerValidations={[
+            { id: 1, bus_id: '001', passenger_name: 'Arun Kumar', username: 'user01', status_code: '201', is_valid: true, received_at: new Date().toISOString() },
+          ]}
+          wsStatus="connected"
+          onRefresh={vi.fn()}
+          onNavigate={onNavigate}
+        />
+      </PreferencesProvider>
+    )
+
+    expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument()
+    expect(screen.getByText('Total Cameras')).toBeInTheDocument()
+    expect(screen.getByText('Stream Cameras')).toBeInTheDocument()
+    expect(screen.getByText("Today's Validations")).toBeInTheDocument()
+    expect(screen.getByText('Valid Passengers')).toBeInTheDocument()
+    expect(screen.getByText('Rejected Passengers')).toBeInTheDocument()
+    expect(screen.getByText('Overall System Health')).toBeInTheDocument()
+    expect(screen.getByTestId('overview-camera-5')).toHaveTextContent('WEB CAM')
+    expect(screen.getByTestId('overview-camera-5')).toHaveTextContent('15 fps')
+    expect(screen.getByText('All monitored services are operating normally.')).toBeInTheDocument()
+    expect(screen.getByText('MQTT Broker')).toBeInTheDocument()
+    expect(screen.getByText('MQTT Subscriber')).toBeInTheDocument()
+    expect(screen.getByText('EC2')).toBeInTheDocument()
+    expect(screen.getByText('SSL Certificate')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Camera' }))
+    expect(onNavigate).toHaveBeenCalledWith('live-cameras')
   })
 })

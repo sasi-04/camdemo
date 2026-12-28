@@ -1,6 +1,7 @@
-/* =========================================
-   GLOBAL DASHBOARD LAYOUT & SHELL TOKENS
-   ========================================= */
+/* ==========================================================================
+   CORPORATE OPERATIONS SHELL — LAYOUT, SIDEBAR & TOPBAR
+   All colors flow exclusively from tokens.css.
+   ========================================================================== */
 
 * {
   box-sizing: border-box;
@@ -10,29 +11,29 @@
   display: flex;
   min-height: 100vh;
   width: 100%;
+  max-width: 100vw;
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
 }
 
-/* =========================================
+/* --------------------------------------------------------------------------
    SIDEBAR
-   ========================================= */
-
+   -------------------------------------------------------------------------- */
 .admin-sidebar {
   width: var(--sidebar-width);
   min-width: var(--sidebar-width);
   min-height: 100vh;
+  height: 100vh;
+  position: sticky;
+  top: 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  padding: 18px 14px;
-  position: sticky;
-  top: 0;
-  height: 100vh;
+  padding: 14px 10px 12px;
   overflow: hidden;
-  transition: width 0.18s ease, min-width 0.18s ease, padding 0.18s ease;
+  transition: width 0.16s ease, min-width 0.16s ease, padding 0.16s ease;
 }
 
 .admin-brand {
@@ -40,8 +41,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 4px;
-  margin-bottom: 20px;
+  padding: 2px 6px 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border-divider);
 }
 
 .brand-identity {
@@ -51,24 +53,36 @@
   min-width: 0;
 }
 
-.admin-brand-text {
+.brand-header-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 
 .brand-icon {
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   padding: 3px;
   border-radius: var(--radius-md);
-  background: #ffffff;
-  border: 1px solid var(--border-subtle);
+  background: var(--text-on-accent);
+  border: 1px solid var(--border-strong);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   overflow: hidden;
+  box-shadow: var(--shadow-sm);
 }
 
+.brand-logo-full {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+.brand-logo-mark,
 .brand-logo-img {
   width: 100%;
   height: 100%;
@@ -76,25 +90,38 @@
   display: block;
 }
 
+.admin-brand-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
 .admin-brand h2 {
-  font-size: 14px;
-  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin: 0;
   color: var(--text-primary);
-  font-weight: 700;
+  white-space: nowrap;
 }
 
 .admin-brand span {
   font-size: 11px;
+  line-height: 1.2;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .sidebar-label {
   font-size: 10px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.07em;
   color: var(--text-muted);
-  font-weight: 700;
+  font-weight: 600;
+  text-transform: uppercase;
   padding: 0 10px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
 
 .admin-navigation {
@@ -102,16 +129,27 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   overflow-y: auto;
   overflow-x: hidden;
+  padding-right: 2px;
+}
+
+.admin-navigation::-webkit-scrollbar {
+  width: 5px;
+}
+
+.admin-navigation::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--radius-full);
 }
 
 .nav-item {
+  position: relative;
   width: 100%;
   border: 1px solid transparent;
   background: transparent;
-  padding: 9px 11px;
+  padding: 6px 10px 6px 12px;
   border-radius: var(--radius-md);
   display: flex;
   align-items: center;
@@ -120,8 +158,15 @@
   color: var(--text-secondary);
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.25;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nav-item svg {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: color 0.14s ease;
 }
 
 .nav-item:hover {
@@ -129,40 +174,66 @@
   color: var(--text-primary);
 }
 
+.nav-item:hover svg {
+  color: var(--text-secondary);
+}
+
 .nav-item.active {
-  background: var(--accent-subtle);
-  border-color: var(--accent-border);
-  color: var(--accent-text);
+  background: var(--bg-surface-elevated);
+  color: var(--text-primary);
   font-weight: 600;
+}
+
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--brand-red);
+}
+
+.nav-item.active svg {
+  color: var(--accent-text);
+}
+
+.nav-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-bottom {
   margin-top: auto;
-  border-top: 1px solid var(--border-subtle);
-  padding-top: 14px;
+  border-top: 1px solid var(--border-divider);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .admin-profile {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 4px;
-  margin-bottom: 10px;
+  gap: 9px;
+  padding: 4px 6px;
 }
 
 .profile-avatar,
 .topbar-avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: var(--accent-subtle);
-  border: 1px solid var(--accent-border);
-  color: var(--accent-text);
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   flex-shrink: 0;
 }
 
@@ -172,7 +243,8 @@
 
 .admin-profile strong {
   display: block;
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -183,7 +255,7 @@
   display: block;
   font-size: 11px;
   color: var(--text-muted);
-  margin-top: 2px;
+  margin-top: 1px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -191,31 +263,36 @@
 
 .sidebar-logout {
   width: 100%;
-  border: 1px solid var(--status-error-border);
-  background: var(--status-error-bg);
-  color: var(--status-error);
+  height: 34px;
+  border: 1px solid var(--btn-secondary-border);
+  background: var(--btn-secondary-bg);
+  color: var(--btn-secondary-text);
   border-radius: var(--radius-md);
-  padding: 8px 11px;
+  padding: 0 11px;
   display: flex;
   align-items: center;
   gap: 8px;
   text-align: left;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
+  box-shadow: var(--btn-secondary-shadow);
   cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .sidebar-logout:hover {
-  filter: brightness(0.96);
+  background: var(--btn-danger-bg);
+  border-color: var(--btn-danger-border);
+  color: var(--btn-danger-text);
 }
 
-/* =========================================
+/* --------------------------------------------------------------------------
    MAIN CONTENT & TOPBAR
-   ========================================= */
-
+   -------------------------------------------------------------------------- */
 .admin-main {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -228,7 +305,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   position: sticky;
   top: 0;
   z-index: 50;
@@ -249,28 +327,34 @@
 }
 
 .breadcrumb {
+  display: block;
   color: var(--text-muted);
   font-size: 11px;
+  line-height: 1.2;
 }
 
 .admin-topbar h1 {
-  font-size: 16px;
-  margin: 2px 0 0;
+  font-size: 15px;
+  line-height: 1.25;
+  margin: 1px 0 0;
   color: var(--text-primary);
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .topbar-user {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .admin-content {
-  padding: 24px;
+  padding: 22px 24px 32px;
   width: 100%;
   max-width: 1440px;
   margin: 0 auto;
@@ -278,17 +362,20 @@
 
 .welcome-section {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 15px;
-  margin-bottom: 20px;
+  gap: 16px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
 }
 
 .welcome-section h2 {
-  font-size: 18px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
   margin: 0 0 4px;
   color: var(--text-primary);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .welcome-section p,
@@ -296,51 +383,54 @@
   color: var(--text-muted);
   font-size: 13px;
   margin: 0;
+  line-height: 1.45;
 }
 
-/* =========================================
-   OVERVIEW METRICS & PANELS
-   ========================================= */
-
+/* --------------------------------------------------------------------------
+   COMPACT ENTERPRISE KPI CARDS & PANELS
+   -------------------------------------------------------------------------- */
 .overview-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 14px;
-  margin-bottom: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
 }
 
 .overview-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  padding: 16px 18px;
-  box-shadow: var(--shadow-sm);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .overview-card > span {
   display: block;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
-  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .overview-card strong {
   display: block;
   color: var(--text-primary);
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
-  margin-bottom: 4px;
 }
 
 .overview-card small {
   color: var(--text-muted);
   font-size: 11px;
+  line-height: 1.35;
 }
 
 .overview-card .status-value {
-  font-size: 18px;
+  font-size: 16px;
   color: var(--status-success);
 }
 
@@ -348,9 +438,8 @@
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  padding: 20px;
-  margin-bottom: 18px;
-  box-shadow: var(--shadow-sm);
+  padding: 18px 20px;
+  margin-bottom: 16px;
 }
 
 .panel-heading {
@@ -358,28 +447,29 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .panel-heading h2,
 .panel-heading h3 {
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text-primary);
-  margin: 0 0 4px;
+  margin: 0 0 2px;
 }
 
 .field-label {
   display: block;
   color: var(--text-secondary);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   margin-bottom: 6px;
 }
 
 .admin-select {
   width: 100%;
   max-width: 520px;
-  height: 40px;
+  height: 36px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   padding: 0 11px;
@@ -390,89 +480,120 @@
 }
 
 .admin-select:focus {
-  border-color: var(--accent);
+  border-color: var(--focus-outline);
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
-/* =========================================
-   BUTTONS
-   ========================================= */
+/* --------------------------------------------------------------------------
+   BUTTONS (UNIFIED WITH ui.css TOKEN SYSTEM)
+   -------------------------------------------------------------------------- */
+.primary-action,
+.refresh-button,
+.block-button,
+.unblock-button,
+.assignment-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease;
+}
+
+.primary-action:active:not(:disabled),
+.refresh-button:active:not(:disabled),
+.block-button:active:not(:disabled),
+.unblock-button:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
 
 .primary-action {
-  background: var(--accent);
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  color: #ffffff;
-  padding: 9px 15px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--text-on-accent);
+  box-shadow: var(--btn-primary-shadow);
 }
 
 .primary-action:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--btn-primary-hover);
 }
 
-.primary-action:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.primary-action:active:not(:disabled) {
+  background: var(--btn-primary-active);
 }
 
 .refresh-button {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  padding: 8px 12px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
+  background: var(--btn-secondary-bg);
+  border-color: var(--btn-secondary-border);
+  color: var(--btn-secondary-text);
+  box-shadow: var(--btn-secondary-shadow);
 }
 
 .refresh-button:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  background: var(--btn-secondary-hover);
+  border-color: var(--btn-secondary-border-hover);
 }
 
 .block-button,
 .unblock-button,
 .assignment-action {
-  border-radius: var(--radius-md);
-  padding: 7px 12px;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 5px;
 }
 
 .block-button {
-  background: var(--status-error-bg);
-  border: 1px solid var(--status-error-border);
-  color: var(--status-error);
+  background: var(--btn-danger-bg);
+  border-color: var(--btn-danger-border);
+  color: var(--btn-danger-text);
+}
+
+.block-button:hover:not(:disabled) {
+  background: var(--btn-danger-hover);
+  border-color: var(--btn-danger-border-hover);
 }
 
 .unblock-button {
-  background: var(--status-success-bg);
-  border: 1px solid var(--status-success-border);
-  color: var(--status-success);
+  background: var(--btn-success-bg);
+  border-color: var(--btn-success-border);
+  color: var(--btn-success-text);
 }
 
+.unblock-button:hover:not(:disabled) {
+  background: var(--btn-success-hover);
+}
+
+.primary-action:disabled,
+.refresh-button:disabled,
 .block-button:disabled,
 .unblock-button:disabled {
-  opacity: 0.5;
+  background: var(--btn-disabled-bg);
+  border-color: var(--btn-disabled-border);
+  color: var(--btn-disabled-text);
+  box-shadow: none;
+  opacity: 1;
   cursor: not-allowed;
 }
 
-/* =========================================
-   EMPTY STATES AND ALERTS
-   ========================================= */
-
+/* --------------------------------------------------------------------------
+   STATES & ALERTS
+   -------------------------------------------------------------------------- */
 .empty-message {
-  padding: 24px 16px;
+  padding: 20px 14px;
   text-align: center;
   color: var(--text-muted);
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.5;
 }
 
 .admin-alert {
@@ -482,9 +603,9 @@
   gap: 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
-  padding: 11px 14px;
+  padding: 10px 14px;
   font-size: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 4px;
 }
 
 .admin-alert.success {
@@ -504,6 +625,7 @@
   background: transparent;
   color: inherit;
   font-size: 18px;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -516,21 +638,25 @@
 
 @media (max-width: 900px) {
   .admin-content {
-    padding: 18px 16px;
+    padding: 16px 14px 24px;
   }
 
   .admin-topbar {
-    padding: 8px 16px;
+    padding: 8px 14px;
   }
 }
 
 @media (max-width: 560px) {
+  .topbar-user {
+    padding-left: 0;
+    border-left: none;
+  }
+
   .topbar-user > span {
     display: none;
   }
 
   .welcome-section {
-    align-items: flex-start;
     flex-direction: column;
   }
 }
