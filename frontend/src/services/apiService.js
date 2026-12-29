@@ -240,6 +240,28 @@ export const resetAssignedCameraParameterOverride = (cameraId, parameterId) =>
 export const getSuperAdminCameraUserProfiles = (cameraId) =>
   apiRequest(`/super-admin/cameras/${cameraId}/user-profiles`)
 
+// Scoped Admin operational panel APIs
+export const getAdminOverview = () => apiRequest('/admin/overview')
+export const createAdminManagedUser = (body) =>
+  apiRequest('/admin/users', { method: 'POST', body: JSON.stringify(body) })
+export const updateAdminManagedUser = (userId, body) =>
+  apiRequest(`/admin/users/${userId}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const setAdminManagedUserActive = (userId, isActive) =>
+  apiRequest(`/admin/users/${userId}/active`, { method: 'PATCH', body: JSON.stringify({ is_active: Boolean(isActive) }) })
+export const getAdminUserActivity = (userId, limit = 50) =>
+  apiRequest(`/admin/users/${userId}/activity?limit=${limit}`)
+export const updateAdminCamera = (cameraId, body) =>
+  apiRequest(`/admin/cameras/${cameraId}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const setAdminCameraActive = (cameraId, isActive) =>
+  apiRequest(`/admin/cameras/${cameraId}/active`, { method: 'PATCH', body: JSON.stringify({ is_active: Boolean(isActive) }) })
+export const verifyAdminCamera = (cameraId, activate = true) =>
+  apiRequest(`/admin/cameras/${cameraId}/verify?activate=${activate ? 'true' : 'false'}`, { method: 'POST' })
+export const getAdminAuditHistory = (limit = 100, cameraId = null) => {
+  const qs = new URLSearchParams({ limit: String(limit) })
+  if (cameraId) qs.set('camera_id', String(cameraId))
+  return apiRequest(`/admin/audit/history?${qs.toString()}`)
+}
+
 // Super Admin catalog and parameter types.
 export const getSuperAdminParameters = () => apiRequest('/super-admin/parameters')
 export const createCameraParameter = (body) =>

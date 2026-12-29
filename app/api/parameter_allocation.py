@@ -1317,7 +1317,12 @@ def update_admin_parameter_definition(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
-    """Update an existing parameter definition. This route cannot create one."""
+    """Update an existing global parameter definition (Super Admin only)."""
+    if getattr(current_user, "role", "") != "super_admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Global parameter library definitions are read-only for Admin; contact Super Admin.",
+        )
     values = payload.model_dump(exclude_unset=True)
     if not values:
         raise HTTPException(status_code=400, detail="No parameter changes were supplied")
@@ -1366,6 +1371,11 @@ def activate_admin_parameter_definition(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
+    if getattr(current_user, "role", "") != "super_admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Global parameter library definitions are read-only for Admin; contact Super Admin.",
+        )
     parameter = db.query(CameraParameter).filter(CameraParameter.id == parameter_id).first()
     if not parameter:
         raise HTTPException(status_code=404, detail="Parameter definition not found")
@@ -1403,6 +1413,11 @@ def deactivate_admin_parameter_definition(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
+    if getattr(current_user, "role", "") != "super_admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Global parameter library definitions are read-only for Admin; contact Super Admin.",
+        )
     result = db.execute(
         text("UPDATE camera_parameters SET is_active = FALSE, updated_at = NOW() WHERE id = :parameter_id"),
         {"parameter_id": parameter_id},
@@ -1503,15 +1518,34 @@ def get_admin_camera_permissions(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
-    rows = db.execute(
-        text(
-            """
-            SELECT user_id, camera_id, parameter_id, access_level
-            FROM camera_parameter_permissions
-            ORDER BY user_id, camera_id, parameter_id
-            """
-        )
-    ).mappings().all()
+    if getattr(current_user, "role", "") != "super_admin":
+        scoped_ids = db.execute(
+            text("SELECT camera_id FROM admin_camera_assignments WHERE admin_id = :admin_id"),
+            {"admin_id": getattr(current_user, "id", None)},
+        ).scalars().all()
+        if not scoped_ids:
+            return {"total": 0, "permissions": []}
+        rows = db.execute(
+            text(
+                """
+                SELECT user_id, camera_id, parameter_id, access_level
+                FROM camera_parameter_permissions
+                WHERE camera_id = ANY(:scoped_ids)
+                ORDER BY user_id, camera_id, parameter_id
+                """
+            ),
+            {"scoped_ids": [int(c) for c in scoped_ids]},
+        ).mappings().all()
+    else:
+        rows = db.execute(
+            text(
+                """
+                SELECT user_id, camera_id, parameter_id, access_level
+                FROM camera_parameter_permissions
+                ORDER BY user_id, camera_id, parameter_id
+                """
+            )
+        ).mappings().all()
     return {"total": len(rows), "permissions": [dict(row) for row in rows]}
 
 
@@ -1521,6 +1555,7 @@ def update_admin_camera_permission(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
+    _check_admin_camera_scope(db, current_user, payload.camera_id)
     if payload.access_level not in {"edit", "view", "none"}:
         raise HTTPException(status_code=422, detail="Normal user access must be edit, view, or none")
 
@@ -1545,6 +1580,7 @@ def update_admin_camera_permissions_bulk(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
+    _check_admin_camera_scope(db, current_user, payload.camera_id)
     saved = upsert_user_camera_permissions(
         db=db,
         user_id=payload.user_id,

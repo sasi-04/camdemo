@@ -33,6 +33,12 @@ import { AlertsSection } from './sections/AlertsSection'
 import { ReportsHistorySection } from './sections/ReportsHistorySection'
 import { SettingsSection } from './sections/SettingsSection'
 import {
+  AdminAuditReportsSection,
+  AdminCameraManagementSection,
+  AdminOverviewSection,
+  AdminUserManagementSection,
+} from './sections/AdminPanelSections'
+import {
   allocateCamerasToUser,
   changeCameraAssignmentStatus,
   revokeCameraFromUser,
@@ -90,7 +96,7 @@ import '../styles/parameter-management.css'
 
 const LIVE_SYNC_INTERVAL_MS = 3000
 
-const SUPER_ADMIN_ONLY_SECTIONS = new Set(['access-policies', 'cameras', 'users'])
+const SUPER_ADMIN_ONLY_SECTIONS = new Set(['access-policies'])
 
 const NAV_GROUPS = [
   {
@@ -729,7 +735,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }, [loadDashboard, handleCameraCreated, handleCameraUpdated, handleCameraDeleted, session?.access_token])
 
   useEffect(() => {
-    if (!superAdmin && (section === 'access-policies' || section === 'cameras' || section === 'users')) {
+    if (!superAdmin && section === 'access-policies') {
       setSection('overview')
     }
   }, [superAdmin, section])
@@ -1818,26 +1824,53 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
           {loading ? <div className="admin-loading">Loading management console...</div> : (
             <>
               {section === 'overview' && (
-                <OverviewSection
-                  session={session}
-                  superAdmin={superAdmin}
-                  normalUsers={normalUsers}
+                superAdmin ? (
+                  <OverviewSection
+                    session={session}
+                    superAdmin={superAdmin}
+                    normalUsers={normalUsers}
+                    cameras={cameras}
+                    activeCameras={activeCameras}
+                    definitions={definitions}
+                    activeDefinitionsCount={activeDefinitionsCount}
+                    adminEditableCount={adminEditableCount}
+                    userViewGrantCount={userViewGrantCount}
+                    queueStatus={queueStatus}
+                    systemMonitoring={systemMonitoring}
+                    dlqMessages={dlqMessages}
+                    passengerValidations={passengerValidations}
+                    todayValidationSummary={todayValidationSummary}
+                    alertsPayload={alertsPayload}
+                    wsStatus={wsStatus}
+                    lastRefreshedAt={lastRefreshedAt}
+                    onRefresh={handleSilentRefresh}
+                    onNavigate={handleNavigate}
+                  />
+                ) : (
+                  <AdminOverviewSection
+                    onNavigate={handleNavigate}
+                    onRefresh={handleSilentRefresh}
+                  />
+                )
+              )}
+
+              {!superAdmin && section === 'cameras' && (
+                <AdminCameraManagementSection
                   cameras={cameras}
-                  activeCameras={activeCameras}
-                  definitions={definitions}
-                  activeDefinitionsCount={activeDefinitionsCount}
-                  adminEditableCount={adminEditableCount}
-                  userViewGrantCount={userViewGrantCount}
-                  queueStatus={queueStatus}
-                  systemMonitoring={systemMonitoring}
-                  dlqMessages={dlqMessages}
-                  passengerValidations={passengerValidations}
-                  todayValidationSummary={todayValidationSummary}
-                  alertsPayload={alertsPayload}
-                  wsStatus={wsStatus}
-                  lastRefreshedAt={lastRefreshedAt}
                   onRefresh={handleSilentRefresh}
                   onNavigate={handleNavigate}
+                  setMessage={setMessage}
+                  setError={setError}
+                />
+              )}
+
+              {!superAdmin && section === 'users' && (
+                <AdminUserManagementSection
+                  users={users}
+                  onRefresh={handleSilentRefresh}
+                  onNavigate={handleNavigate}
+                  setMessage={setMessage}
+                  setError={setError}
                 />
               )}
 
@@ -2228,7 +2261,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                     <div className="cc-card-heading">
                       <div>
                         <h2>Parameter Library</h2>
-                        <p>{superAdmin ? 'Manage reusable parameter definitions and create new parameters.' : 'View and edit existing parameter definitions. Creating or deleting parameters is reserved for Super Admin.'}</p>
+                        <p>{superAdmin ? 'Manage reusable parameter definitions and create new parameters.' : 'Read-only global camera parameter definitions (managed by Super Admin).'}</p>
                       </div>
                       {superAdmin && <button
                         type="button"
@@ -2255,14 +2288,20 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                               <span className={parameter.is_active ? 'cc-status-active' : 'cc-status-inactive'}>{parameter.is_active ? 'Active' : 'Inactive'}</span>
                             </div>
                             <div className="cc-row-actions">
-                              <button
-                                className="cc-secondary-button"
-                                disabled={working}
-                                onClick={() => editingParameterId === parameter.id ? cancelEditParameter() : beginEditParameter(parameter)}
-                              >
-                                {editingParameterId === parameter.id ? 'Close editor' : 'Edit'}
-                              </button>
-                              <button className="cc-secondary-button" disabled={working} onClick={() => toggleDefinitionActive(parameter)}>{parameter.is_active ? 'Deactivate' : 'Activate'}</button>
+                              {superAdmin ? (
+                                <>
+                                  <button
+                                    className="cc-secondary-button"
+                                    disabled={working}
+                                    onClick={() => editingParameterId === parameter.id ? cancelEditParameter() : beginEditParameter(parameter)}
+                                  >
+                                    {editingParameterId === parameter.id ? 'Close editor' : 'Edit'}
+                                  </button>
+                                  <button className="cc-secondary-button" disabled={working} onClick={() => toggleDefinitionActive(parameter)}>{parameter.is_active ? 'Deactivate' : 'Activate'}</button>
+                                </>
+                              ) : (
+                                <span className="cc-view-only-label">Read-only</span>
+                              )}
                               {superAdmin && (
                                 confirmDeleteParameterId === parameter.id ? (
                                   <>
@@ -2652,11 +2691,15 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
               )}
 
               {section === 'reports' && (
-                <ReportsHistorySection
-                  validations={passengerValidations}
-                  queueStatus={queueStatus}
-                  onRefresh={handleSilentRefresh}
-                />
+                superAdmin ? (
+                  <ReportsHistorySection
+                    validations={passengerValidations}
+                    queueStatus={queueStatus}
+                    onRefresh={handleSilentRefresh}
+                  />
+                ) : (
+                  <AdminAuditReportsSection cameras={cameras} />
+                )
               )}
 
               {section === 'settings' && (

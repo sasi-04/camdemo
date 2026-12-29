@@ -531,9 +531,23 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     ]))
   })
 
-  it('hides Role Access Policies & Camera Management from Admin and dynamically enables Save when policy updates', async () => {
+  it('hides Role Access Policies from Admin, shows scoped Admin operational modules, and dynamically enables Save when policy updates', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     mockBaseManagementApis({ adminCanEdit: false })
+    vi.spyOn(apiService, 'getAdminOverview').mockResolvedValue({
+      total_assigned_cameras: 1,
+      online_cameras: 1,
+      offline_cameras: 0,
+      active_streams: 0,
+      pending_verification_cameras: 0,
+      total_managed_users: 1,
+      active_users: 1,
+      cameras_being_viewed: 0,
+      connection_failures: 0,
+      agent_connected: true,
+      recent_alerts: [],
+      active_alert_count: 0,
+    })
 
     let allowEdit = false
     vi.spyOn(apiService, 'getAssignedCameraParameters').mockImplementation(async () => ({
@@ -546,10 +560,10 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     render(<ManagementDashboard session={adminSession} onLogout={vi.fn()} superAdmin={false} />)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
-    // Admin restrictions
+    // Admin sees scoped operational modules while Role Access Policies stays strictly hidden
     expect(screen.queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Camera Management' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'User Management' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Camera Management' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'User Management' })).toBeInTheDocument()
 
     // Open Camera Configuration -> initially View only
     fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
@@ -1228,7 +1242,7 @@ describe('Design System & Theme Foundation', () => {
       <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
     )
     await waitFor(() => expect(screen.getByRole('group', { name: 'CONFIGURATION' })).toBeInTheDocument())
-    expect(within(screen.getByRole('group', { name: 'CONFIGURATION' })).queryByRole('button', { name: 'Camera Management' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'CONFIGURATION' })).getByRole('button', { name: 'Camera Management' })).toBeInTheDocument()
     expect(within(screen.getByRole('group', { name: 'ADMINISTRATION' })).queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
     unmountAdmin()
 
