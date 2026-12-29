@@ -163,13 +163,19 @@ def test_parameter_library_validation_and_delete(client, db_session):
     assert created.status_code == 201
     param_id = created.json()["parameter"]["id"]
 
-    # Admin edit must also enforce validation
+    # Global parameter library definitions are read-only for Admin (403); Super Admin validates bounds (422)
     bad_admin_edit = client.patch(
         f"/api/v1/admin/parameters/{param_id}",
         headers=_headers(ad["access_token"]),
         json={"default_value": 999},
     )
-    assert bad_admin_edit.status_code == 422
+    assert bad_admin_edit.status_code == 403
+    bad_sa_edit = client.patch(
+        f"/api/v1/admin/parameters/{param_id}",
+        headers=_headers(sa["access_token"]),
+        json={"default_value": 999},
+    )
+    assert bad_sa_edit.status_code == 422
 
     # Assign and configure parameter, then delete and verify logs survive with NULL parameter_id
     assert client.put(
@@ -227,44 +233,15 @@ def test_role_policy_admin_always_views_and_bulk_edit_toggle(client):
         json={"parameter_ids": [1, 2, 3]},
     ).status_code == 200
 
-    # Fail-closed: Admin with zero explicit camera scope gets 403
-    assert client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(ad["access_token"])).status_code == 403
-
-    # Super Admin explicitly scopes CAM 1 to admin_test (id 2)
-    assert client.post(
-        "/api/v1/super-admin/admins/2/cameras",
-        headers=_headers(sa["access_token"]),
-        json={"camera_ids": [1]},
-    ).status_code == 200
-
-    # Scoped Admin can view all 3 parameters even before any policy rows exist, with can_edit=False
+    # Default full operational access: Admin with zero explicit camera scope immediately sees CAM 1
+    # and all 3 parameters with can_edit=True (no manual policy rows required).
     view_resp = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(ad["access_token"]))
     assert view_resp.status_code == 200
     params = view_resp.json()["parameters"]
     assert [p["parameter_id"] for p in params] == [1, 2, 3]
-    assert all(p["can_edit"] is False for p in params)
+    assert all(p["can_edit"] is True for p in params)
 
-    # Admin cannot edit when policy does not allow editing
-    assert client.put(
-        "/api/v1/configuration/cameras/1/assigned-parameters/2",
-        headers=_headers(ad["access_token"]),
-        json={"value": 60},
-    ).status_code == 403
-
-    # Super Admin bulk grants Edit on params 1 and 2
-    bulk = client.put(
-        "/api/v1/super-admin/policies",
-        headers=_headers(sa["access_token"]),
-        json={"parameter_ids": [1, 2], "role": "admin", "can_view": True, "can_edit": True},
-    )
-    assert bulk.status_code == 200
-
-    # Now Admin sees can_edit=True for 1 and 2, False for 3
-    view_after = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(ad["access_token"])).json()
-    edit_flags = {p["parameter_id"]: p["can_edit"] for p in view_after["parameters"]}
-    assert edit_flags == {1: True, 2: True, 3: False}
-
-    # Admin can save parameter 2, still blocked on 3
+    # Admin can immediately save camera default parameter values for params 2 and 3
     assert client.put(
         "/api/v1/configuration/cameras/1/assigned-parameters/2",
         headers=_headers(ad["access_token"]),
@@ -274,9 +251,30 @@ def test_role_policy_admin_always_views_and_bulk_edit_toggle(client):
         "/api/v1/configuration/cameras/1/assigned-parameters/3",
         headers=_headers(ad["access_token"]),
         json={"value": 1280},
+    ).status_code == 200
+
+    # Role Access Policies remain strictly Super Admin-only
+    assert client.get("/api/v1/super-admin/policies", headers=_headers(ad["access_token"])).status_code == 403
+    assert client.get("/api/v1/admin/policies", headers=_headers(ad["access_token"])).status_code == 403
+    assert client.put(
+        "/api/v1/super-admin/policies",
+        headers=_headers(ad["access_token"]),
+        json={"parameter_ids": [1, 2], "role": "admin", "can_view": True, "can_edit": True},
+    ).status_code == 403
+    assert client.put(
+        "/api/v1/super-admin/policies/admin-sync",
+        headers=_headers(ad["access_token"]),
+        json={"editable_parameter_ids": [3]},
     ).status_code == 403
 
-    # Super Admin syncs policies: removes tick from 1 & 2, adds tick to 3
+    # Super Admin can still view and manage policy endpoints
+    assert client.get("/api/v1/super-admin/policies", headers=_headers(sa["access_token"])).status_code == 200
+    bulk = client.put(
+        "/api/v1/super-admin/policies",
+        headers=_headers(sa["access_token"]),
+        json={"parameter_ids": [1, 2], "role": "admin", "can_view": True, "can_edit": True},
+    )
+    assert bulk.status_code == 200
     sync = client.put(
         "/api/v1/super-admin/policies/admin-sync",
         headers=_headers(sa["access_token"]),
@@ -285,18 +283,14 @@ def test_role_policy_admin_always_views_and_bulk_edit_toggle(client):
     assert sync.status_code == 200
     assert sync.json()["editable_parameter_ids"] == [3]
 
+    # Admin operational edit access remains enabled by default regardless of legacy policy toggles
     view_synced = client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_headers(ad["access_token"])).json()
-    assert {p["parameter_id"]: p["can_edit"] for p in view_synced["parameters"]} == {1: False, 2: False, 3: True}
-    assert client.put(
-        "/api/v1/configuration/cameras/1/assigned-parameters/3",
-        headers=_headers(ad["access_token"]),
-        json={"value": 1280},
-    ).status_code == 200
+    assert {p["parameter_id"]: p["can_edit"] for p in view_synced["parameters"]} == {1: True, 2: True, 3: True}
     assert client.put(
         "/api/v1/configuration/cameras/1/assigned-parameters/2",
         headers=_headers(ad["access_token"]),
         json={"value": 70},
-    ).status_code == 403
+    ).status_code == 200
 
 
 def test_user_five_parameter_permissions_and_readonly_dashboard(client):
@@ -324,7 +318,7 @@ def test_user_five_parameter_permissions_and_readonly_dashboard(client):
     # User cannot access unallocated CAM 2
     assert client.get("/api/v1/configuration/cameras/2/assigned-parameters", headers=_headers(us["access_token"])).status_code == 403
 
-    # Explicit 'edit' permission is supported for normal user and grants edit on that parameter only
+    # Explicit 'edit' permission on non-visual hardware param (id 1) is still blocked for normal users (403)
     assert client.put(
         "/api/v1/super-admin/camera-permissions",
         headers=_headers(sa["access_token"]),
@@ -334,7 +328,7 @@ def test_user_five_parameter_permissions_and_readonly_dashboard(client):
         "/api/v1/configuration/cameras/1/assigned-parameters/1",
         headers=_headers(us["access_token"]),
         json={"value": False},
-    ).status_code == 200
+    ).status_code == 403
     # Other unassigned/view-only parameter remains forbidden
     assert client.put(
         "/api/v1/configuration/cameras/1/assigned-parameters/2",
@@ -627,12 +621,22 @@ def test_super_admin_create_and_toggle_camera(client):
     sa = _login(client, "superadmin_test", "Super@123")
     ad = _login(client, "admin_test", "Admin@123")
 
-    # Admin cannot create or deactivate cameras
-    assert client.post(
+    # Admin now has default full operational access to create/manage cameras
+    ad_created = client.post(
         "/api/v1/super-admin/cameras",
         headers=_headers(ad["access_token"]),
-        json={"camera_name": "CAM 99", "is_active": True},
-    ).status_code == 403
+        json={"camera_name": "CAM 98", "is_active": True},
+    )
+    assert ad_created.status_code == 201
+    ad_cam_id = ad_created.json()["camera"]["id"]
+    assert client.patch(
+        f"/api/v1/super-admin/cameras/{ad_cam_id}/deactivate",
+        headers=_headers(ad["access_token"]),
+    ).status_code == 200
+    assert client.delete(
+        f"/api/v1/super-admin/cameras/{ad_cam_id}",
+        headers=_headers(ad["access_token"]),
+    ).status_code == 200
 
     # Super Admin creates CAM 5
     created = client.post(

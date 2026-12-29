@@ -90,7 +90,7 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
     <div className="ui-section-stack">
       <PageHeader
         title="Operations Overview"
-        subtitle="Real-time statistics strictly scoped to your explicitly assigned cameras and managed Normal Users."
+        subtitle="Real-time operational metrics across all registered cameras and managed Normal Users."
         actions={
           <Button variant="secondary" size="sm" onClick={() => { void load({ silent: false }); onRefresh?.() }}>
             <RefreshCw size={13} aria-hidden="true" />
@@ -106,9 +106,6 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
           tone={overview?.agent_connected ? 'success' : 'warning'}
           label={overview?.agent_connected ? 'Camera Agent Connected' : 'Camera Agent Offline'}
         />
-        {overview && overview.total_assigned_cameras === 0 && (
-          <Badge tone="warning">No cameras assigned to your Admin scope yet — contact Super Admin</Badge>
-        )}
       </div>
 
       {loading && !overview ? (

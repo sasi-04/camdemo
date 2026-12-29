@@ -99,19 +99,7 @@ def user_can_access_camera(
         return True, ""
 
     role = getattr(user, "role", "")
-    if role == "super_admin":
-        return True, ""
-    if role == "admin":
-        row = (
-            db.query(AdminCameraAssignment.id)
-            .filter(
-                AdminCameraAssignment.admin_id == user.id,
-                AdminCameraAssignment.camera_id == camera_id,
-            )
-            .first()
-        )
-        if row is None:
-            return False, "Camera is outside your assigned Admin scope"
+    if role in ("super_admin", "admin"):
         return True, ""
     if role == "user":
         if not for_viewing_only:
@@ -660,7 +648,7 @@ def get_camera_agent_status(
 async def get_discovered_agent_devices(
     refresh: bool = Query(default=False),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     status_info = camera_relay_hub.get_agent_status()
     discovery_error = None
@@ -714,7 +702,7 @@ async def get_discovered_agent_devices(
 
 @router.post("/camera-agent/discover-onvif")
 async def discover_onvif_cameras(
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     """Discover ONVIF cameras via connected agent (preferred) plus backend LAN multicast."""
     found: dict[str, dict[str, Any]] = {}

@@ -30,21 +30,18 @@ router = APIRouter()
 
 
 def _get_admin_scoped_camera_ids(db: Session, admin: User) -> set[int] | None:
-    """Return None for super_admin (unrestricted), or explicit set for admin (fail-closed!)."""
-    if admin.role == "super_admin":
+    """Centralized default RBAC: both Super Admin and Admin receive full operational
+    access to all registered cameras by default (no manual per-camera scope needed)."""
+    if admin.role in ("super_admin", "admin"):
         return None
-    rows = (
-        db.query(AdminCameraAssignment.camera_id)
-        .filter(AdminCameraAssignment.admin_id == admin.id)
-        .all()
-    )
-    return {int(r.camera_id) for r in rows}
+    return set()
 
 
 def _require_admin_camera_access(db: Session, admin: User, camera_id: int) -> None:
-    scoped = _get_admin_scoped_camera_ids(db, admin)
-    if scoped is not None and int(camera_id) not in scoped:
-        raise HTTPException(status_code=403, detail="Camera is outside your assigned Admin scope")
+    """Authorized Admin / Super Admin accounts have full operational camera access."""
+    if admin.role in ("super_admin", "admin"):
+        return
+    raise HTTPException(status_code=403, detail="Administrator access required")
 
 
 # ==========================================

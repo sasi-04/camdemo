@@ -49,15 +49,10 @@ def _row_dict(row: Any) -> dict[str, Any]:
 
 
 def _check_admin_camera_scope(db: Session, current_user: Any, camera_id: int) -> None:
-    """Fail-closed: an Admin with zero explicit assignments has zero camera access."""
-    if getattr(current_user, "role", "") != "admin":
+    """Centralized default RBAC: Admin and Super Admin have full operational camera access."""
+    if getattr(current_user, "role", "") in ("super_admin", "admin"):
         return
-    scoped = db.execute(
-        text("SELECT camera_id FROM admin_camera_assignments WHERE admin_id = :admin_id"),
-        {"admin_id": getattr(current_user, "id", None)},
-    ).scalars().all()
-    if not scoped or int(camera_id) not in {int(cid) for cid in scoped}:
-        raise HTTPException(status_code=403, detail="Camera is outside your assigned Admin scope")
+    raise HTTPException(status_code=403, detail="Administrator access required")
 
 
 def _check_camera(db: Session, camera_id: int) -> dict[str, Any]:
@@ -153,18 +148,10 @@ def _check_configuration_access(
             raise HTTPException(status_code=403, detail="You have view-only access to this parameter")
         return
 
-    # Admin can always view assigned parameters; editing is governed by Admin role policies.
-    if role != "admin":
+    # Admin and Super Admin automatically have full operational access to camera-level defaults.
+    if role not in ("super_admin", "admin"):
         raise HTTPException(status_code=403, detail="Your account role cannot access camera parameters")
-
-    _check_admin_camera_scope(db, current_user, camera_id)
-
-    if not editing:
-        return
-
-    policy = _role_policy(db, parameter_id, "admin")
-    if not policy or not policy["can_edit"]:
-        raise HTTPException(status_code=403, detail="Admin role policy does not permit editing this parameter")
+    return
 
 
 def _validate_parameter_value(value: Any, parameter: dict[str, Any]) -> None:
@@ -490,8 +477,9 @@ def get_assigned_camera_parameters(
                 can_edit = False
                 value = camera_default_val
         elif role == "admin":
-            can_edit = admin_edit_map.get(param_id, False)
-            access_level = "edit" if can_edit else "view"
+            # Default full operational access: Admin can view & configure all camera defaults.
+            can_edit = True
+            access_level = "edit"
             value = camera_default_val
         else:
             can_edit = True
@@ -1518,34 +1506,15 @@ def get_admin_camera_permissions(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
-    if getattr(current_user, "role", "") != "super_admin":
-        scoped_ids = db.execute(
-            text("SELECT camera_id FROM admin_camera_assignments WHERE admin_id = :admin_id"),
-            {"admin_id": getattr(current_user, "id", None)},
-        ).scalars().all()
-        if not scoped_ids:
-            return {"total": 0, "permissions": []}
-        rows = db.execute(
-            text(
-                """
-                SELECT user_id, camera_id, parameter_id, access_level
-                FROM camera_parameter_permissions
-                WHERE camera_id = ANY(:scoped_ids)
-                ORDER BY user_id, camera_id, parameter_id
-                """
-            ),
-            {"scoped_ids": [int(c) for c in scoped_ids]},
-        ).mappings().all()
-    else:
-        rows = db.execute(
-            text(
-                """
-                SELECT user_id, camera_id, parameter_id, access_level
-                FROM camera_parameter_permissions
-                ORDER BY user_id, camera_id, parameter_id
-                """
-            )
-        ).mappings().all()
+    rows = db.execute(
+        text(
+            """
+            SELECT user_id, camera_id, parameter_id, access_level
+            FROM camera_parameter_permissions
+            ORDER BY user_id, camera_id, parameter_id
+            """
+        )
+    ).mappings().all()
     return {"total": len(rows), "permissions": [dict(row) for row in rows]}
 
 

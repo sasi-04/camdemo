@@ -68,41 +68,23 @@ class WebSocketConnectionManager:
             for _cid, info in targets
             if info.get("role") == "user"
         }
-        needs_admin_check = {
-            int(info["user_id"])
-            for _cid, info in targets
-            if info.get("role") == "admin"
-        }
         allowed_users: set[int] = set()
-        allowed_admins: set[int] = set()
-        if needs_user_check or needs_admin_check:
+        if needs_user_check:
             from app.db.database import SessionLocal
-            from app.models.admin_camera_assignment import AdminCameraAssignment
             from app.models.camera_assignment import CameraAssignment
 
             db = SessionLocal()
             try:
-                if needs_user_check:
-                    rows = (
-                        db.query(CameraAssignment.user_id)
-                        .filter(
-                            CameraAssignment.camera_id == int(camera_id),
-                            CameraAssignment.status == "allocated",
-                            CameraAssignment.user_id.in_(list(needs_user_check)),
-                        )
-                        .all()
+                rows = (
+                    db.query(CameraAssignment.user_id)
+                    .filter(
+                        CameraAssignment.camera_id == int(camera_id),
+                        CameraAssignment.status == "allocated",
+                        CameraAssignment.user_id.in_(list(needs_user_check)),
                     )
-                    allowed_users = {int(r.user_id) for r in rows}
-                if needs_admin_check:
-                    rows = (
-                        db.query(AdminCameraAssignment.admin_id)
-                        .filter(
-                            AdminCameraAssignment.camera_id == int(camera_id),
-                            AdminCameraAssignment.admin_id.in_(list(needs_admin_check)),
-                        )
-                        .all()
-                    )
-                    allowed_admins = {int(r.admin_id) for r in rows}
+                    .all()
+                )
+                allowed_users = {int(r.user_id) for r in rows}
             except Exception:
                 # Fail closed on authorization lookup errors
                 logger.debug("WS camera authorization check failed", exc_info=True)
@@ -113,9 +95,7 @@ class WebSocketConnectionManager:
         for cid, info in targets:
             role = info.get("role")
             uid = int(info.get("user_id") or 0)
-            if role == "super_admin":
-                authorized.append((cid, info["ws"]))
-            elif role == "admin" and uid in allowed_admins:
+            if role in ("super_admin", "admin"):
                 authorized.append((cid, info["ws"]))
             elif role == "user" and uid in allowed_users:
                 authorized.append((cid, info["ws"]))

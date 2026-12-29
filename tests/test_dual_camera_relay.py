@@ -170,28 +170,41 @@ def test_unique_user_camera_assignment_db_constraint(db_session):
     db_session.rollback()
 
 
-def test_admin_fail_closed_zero_scope_and_explicit_scope(client, db_session):
+def test_admin_default_full_operational_camera_access(client, db_session):
     sa = _login(client, "superadmin_test", "Super@123")["access_token"]
     adm = _login(client, "admin_test", "Admin@123")["access_token"]
+    usr = _login(client, "sasi_test", "User@123")["access_token"]
 
-    # Zero admin_camera_assignments => zero cameras visible, 403 on every camera route
-    r_list = client.get("/api/v1/admin/cameras", headers=_hdr(adm))
-    assert r_list.status_code == 200
-    assert r_list.json()["total_cameras"] == 0
-    assert r_list.json()["cameras"] == []
-    assert client.get("/api/v1/admin/cameras/1/stream-health", headers=_hdr(adm)).status_code == 403
-    assert client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_hdr(adm)).status_code == 403
-    assert client.get("/api/v1/camera/1/snapshot.jpg", headers=_hdr(adm)).status_code == 403
-    assert client.post("/api/v1/camera/1/stream-control", headers=_hdr(adm), json={"action": "start"}).status_code == 403
-    assert client.post("/api/v1/admin/users/3/cameras", headers=_hdr(adm), json={"camera_ids": [1]}).status_code == 403
+    # Default full operational access: Admin sees ALL cameras even with zero admin_camera_assignments!
+    sa_cams = client.get("/api/v1/admin/cameras", headers=_hdr(sa)).json()["cameras"]
+    adm_cams = client.get("/api/v1/admin/cameras", headers=_hdr(adm)).json()["cameras"]
+    assert [c["id"] for c in adm_cams] == [c["id"] for c in sa_cams]
+    assert len(adm_cams) >= 2
+    assert client.get("/api/v1/admin/cameras/1/stream-health", headers=_hdr(adm)).status_code == 200
+    assert client.get("/api/v1/configuration/cameras/1/assigned-parameters", headers=_hdr(adm)).status_code == 200
+    assert client.get("/api/v1/camera-agent/discovered-devices", headers=_hdr(adm)).status_code == 200
 
-    # Explicitly assign ONLY camera 1 to admin
-    r_scope = client.post("/api/v1/super-admin/admins/2/cameras", headers=_hdr(sa), json={"camera_ids": [1]})
-    assert r_scope.status_code == 200
-    r_list2 = client.get("/api/v1/admin/cameras", headers=_hdr(adm))
-    assert [c["id"] for c in r_list2.json()["cameras"]] == [1]
-    assert client.get("/api/v1/admin/cameras/2/stream-health", headers=_hdr(adm)).status_code == 403
-    assert client.get("/api/v1/camera/2/snapshot.jpg", headers=_hdr(adm)).status_code == 403
+    # Admin can register a camera and Super Admin sees it immediately
+    r_adm_cam = client.post(
+        "/api/v1/super-admin/cameras",
+        headers=_hdr(adm),
+        json={"camera_name": "Admin Created Operational Cam", "source_type": "ip_rtsp", "ip_address": "10.0.0.55"},
+    )
+    assert r_adm_cam.status_code == 201, r_adm_cam.text
+    new_cid = r_adm_cam.json()["camera"]["id"]
+    assert any(c["id"] == new_cid for c in client.get("/api/v1/admin/cameras", headers=_hdr(sa)).json()["cameras"])
+
+    # Admin can edit and delete that camera
+    assert client.patch(f"/api/v1/super-admin/cameras/{new_cid}", headers=_hdr(adm), json={"camera_name": "Admin Edited Cam"}).status_code == 200
+    assert client.delete(f"/api/v1/super-admin/cameras/{new_cid}", headers=_hdr(adm)).status_code == 200
+    assert all(c["id"] != new_cid for c in client.get("/api/v1/admin/cameras", headers=_hdr(sa)).json()["cameras"])
+
+    # Super Admin-only controls remain blocked (403) for Admin
+    assert client.get("/api/v1/super-admin/policies", headers=_hdr(adm)).status_code == 403
+    assert client.post("/api/v1/super-admin/users", headers=_hdr(adm), json={"username": "bad", "password": "Password1!", "full_name": "Bad", "phone_number": "9999999999", "age": 25, "role": "admin"}).status_code == 403
+
+    # Normal Users still see ONLY explicitly assigned cameras
+    assert client.get("/api/v1/camera/my-cameras", headers=_hdr(usr)).json()["cameras"] == []
 
 
 def test_user_edit_view_none_permissions_ranges_unsupported_and_revoke(client, db_session):
@@ -513,6 +526,6 @@ def test_ws_manager_scopes_camera_events_by_assignment(db_session):
         ("u2", {"ws": _FakeWS("u2"), "user_id": 4, "role": "user"}),
     ]
     res_c1 = ws_manager._filter_camera_authorized_targets(targets, camera_id=c1.id, target_user_id=None)
-    assert {cid for cid, _ in res_c1} == {"sa", "u1"}
+    assert {cid for cid, _ in res_c1} == {"sa", "adm", "u1"}
     res_c2 = ws_manager._filter_camera_authorized_targets(targets, camera_id=c2.id, target_user_id=None)
     assert {cid for cid, _ in res_c2} == {"sa", "adm"}

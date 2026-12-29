@@ -772,7 +772,6 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   async function handleCreateCamera(event) {
     event.preventDefault()
-    if (!superAdmin) return
     const trimmed = newCameraName.trim()
     if (trimmed.length < 2) {
       setError('Camera name must be at least 2 characters.')
@@ -811,7 +810,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   async function handleUpdateCamera(event) {
     event.preventDefault()
-    if (!superAdmin || !editingCameraId) return
+    if (!editingCameraId) return
     setWorking(true)
     clearNotice()
     try {
@@ -832,7 +831,6 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }
 
   async function toggleCameraStream(camera) {
-    if (!superAdmin) return
     setWorking(true)
     clearNotice()
     try {
@@ -957,7 +955,6 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }
 
   async function toggleCameraActive(camera) {
-    if (!superAdmin) return
     setWorking(true)
     clearNotice()
     try {
@@ -1854,16 +1851,6 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                 )
               )}
 
-              {!superAdmin && section === 'cameras' && (
-                <AdminCameraManagementSection
-                  cameras={cameras}
-                  onRefresh={handleSilentRefresh}
-                  onNavigate={handleNavigate}
-                  setMessage={setMessage}
-                  setError={setError}
-                />
-              )}
-
               {!superAdmin && section === 'users' && (
                 <AdminUserManagementSection
                   users={users}
@@ -1993,7 +1980,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                 </>
               )}
 
-              {superAdmin && section === 'cameras' && (
+              {section === 'cameras' && (
                 <>
                   <DynamicAddCameraPanel
                     registeredCameras={cameras}

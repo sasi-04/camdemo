@@ -6,7 +6,7 @@ from pwdlib import PasswordHash
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.dependencies import get_db, get_current_super_admin
+from app.dependencies import get_db, get_current_admin, get_current_super_admin
 from app.models.admin_camera_assignment import AdminCameraAssignment
 from app.models.assignment_audit_log import AssignmentAuditLog
 from app.models.camera import Camera
@@ -306,7 +306,7 @@ def _serialize_camera(camera: Camera) -> dict:
 def create_camera(
     data: CameraCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin)
+    current_user: User = Depends(get_current_admin)
 ):
     clean_name = data.camera_name.strip()
     if len(clean_name) < 2:
@@ -412,7 +412,7 @@ async def register_discovered_camera(
     data: RegisterDiscoveredCameraRequest,
     response: Response,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     """
     Idempotently register any camera discovered by the Windows/site agent.
@@ -495,7 +495,7 @@ async def register_discovered_camera(
 async def test_rtsp_camera_connection(
     data: RtspTestRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     """Test RTSP connectivity and frame retrieval via connected agent (preferred) or TCP probe."""
     rtsp_url = data.rtsp_url
@@ -538,7 +538,7 @@ def update_camera(
     camera_id: int,
     data: CameraUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
@@ -593,9 +593,15 @@ def update_camera(
         db.rollback()
         raise HTTPException(status_code=500, detail="Unable to update camera")
 
+    serialized = _serialize_camera(camera)
+    event_bus.publish_event(
+        "camera.updated",
+        {"camera_id": camera.id, "camera": serialized},
+        roles=["super_admin", "admin", "user"],
+    )
     return {
         "message": f"Camera '{camera.camera_name}' updated successfully",
-        "camera": _serialize_camera(camera),
+        "camera": serialized,
     }
 
 
@@ -604,7 +610,7 @@ async def update_camera_lifecycle(
     camera_id: int,
     data: CameraLifecycleRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
@@ -656,7 +662,7 @@ def verify_camera_feed(
     camera_id: int,
     activate: bool = True,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     """Confirm physical/network feed works and mark VERIFIED (or ACTIVE when activate=true)."""
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
@@ -688,7 +694,7 @@ def verify_camera_feed(
 async def delete_camera(
     camera_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     """Permanently delete a camera, revoke tokens, close live viewers, and clean up Cloudflare routes."""
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
@@ -741,7 +747,7 @@ def set_camera_online_status(
     camera_id: int,
     data: CameraStatusUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
@@ -764,7 +770,7 @@ def set_camera_online_status(
 def activate_camera(
     camera_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin)
+    current_user: User = Depends(get_current_admin)
 ):
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
@@ -794,7 +800,7 @@ def activate_camera(
 async def deactivate_camera(
     camera_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin)
+    current_user: User = Depends(get_current_admin)
 ):
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:

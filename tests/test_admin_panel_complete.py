@@ -53,10 +53,16 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     adm = _login(client, "admin_test", "Admin@123")["access_token"]
     usr = _login(client, "sasi_test", "User@123")["access_token"]
 
-    # 1. Fail-closed initial Admin overview (0 cameras assigned)
+    # 1. Default full operational access: Admin sees ALL cameras immediately without admin_camera_assignments
     ov0 = client.get("/api/v1/admin/overview", headers=_hdr(adm))
     assert ov0.status_code == 200
-    assert ov0.json()["total_assigned_cameras"] == 0
+    adm_cams = client.get("/api/v1/admin/cameras", headers=_hdr(adm)).json()["cameras"]
+    sa_cams = client.get("/api/v1/admin/cameras", headers=_hdr(sa)).json()["cameras"]
+    adm_cam_ids = {c["id"] for c in adm_cams}
+    sa_cam_ids = {c["id"] for c in sa_cams}
+    assert adm_cam_ids == sa_cam_ids
+    assert {c_assigned.id, c_unassigned.id}.issubset(adm_cam_ids)
+    assert ov0.json()["total_assigned_cameras"] == len(sa_cams)
 
     # 2. Admin CANNOT see Admin or Super Admin accounts in GET /admin/users
     adm_users = client.get("/api/v1/admin/users", headers=_hdr(adm)).json()["users"]
@@ -98,23 +104,13 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     react = client.patch(f"/api/v1/admin/users/{new_uid}/active", headers=_hdr(adm), json={"is_active": True})
     assert react.status_code == 200 and react.json()["is_active"] is True
 
-    # 5. Super Admin assigns ONLY c_assigned to Admin (id=2)
-    assert client.post("/api/v1/super-admin/admins/2/cameras", headers=_hdr(sa), json={"camera_ids": [c_assigned.id]}).status_code == 200
-
-    # Admin overview now sees 1 camera (pending verification)
+    # 5. Admin sees all cameras including c_unassigned without manual assignment
     ov1 = client.get("/api/v1/admin/overview", headers=_hdr(adm)).json()
-    assert ov1["total_assigned_cameras"] == 1
+    assert ov1["total_assigned_cameras"] == len(sa_cams)
     assert ov1["pending_verification_cameras"] == 1
 
-    # Admin CANNOT edit/activate/verify/permissions on unassigned camera (403!)
-    assert client.patch(f"/api/v1/admin/cameras/{c_unassigned.id}", headers=_hdr(adm), json={"camera_name": "Tamper"}).status_code == 403
-    assert client.patch(f"/api/v1/admin/cameras/{c_unassigned.id}/active", headers=_hdr(adm), json={"is_active": False}).status_code == 403
-    assert client.post(f"/api/v1/admin/cameras/{c_unassigned.id}/verify", headers=_hdr(adm)).status_code == 403
-    assert client.put(
-        "/api/v1/admin/camera-permissions/bulk",
-        headers=_hdr(adm),
-        json={"user_id": 3, "camera_id": c_unassigned.id, "permissions": [], "replace_all": True},
-    ).status_code == 403
+    # Admin CAN edit, verify, and manage operational cameras by default
+    assert client.patch(f"/api/v1/admin/cameras/{c_unassigned.id}", headers=_hdr(adm), json={"camera_name": "Updated Operational Cam"}).status_code == 200
 
     # 6. Admin CANNOT modify global Parameter Library definitions or Role Access Policies (403)
     assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(adm), json={"name": "Hack"}).status_code == 403
@@ -158,10 +154,9 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     assert client.get("/api/v1/admin/audit/history", headers=_hdr(usr)).status_code == 403
     assert client.post("/api/v1/admin/users", headers=_hdr(usr), json={"username": "x", "password": "Password1!", "full_name": "XX", "phone_number": "9999999999", "age": 20}).status_code == 403
 
-    # 8. Admin immutable audit history excludes unassigned camera AND private user overrides
+    # 8. Admin immutable audit history excludes private user overrides
     audit = client.get("/api/v1/admin/audit/history", headers=_hdr(adm)).json()
     assert audit["total"] >= 3
-    assert all(e["camera_id"] == c_assigned.id for e in audit["events"])
     assert all(e["category"] != "user_override" for e in audit["events"])
 
     # 9. Reverse flow: Admin revokes user camera access -> user loses camera immediately
