@@ -836,6 +836,44 @@ async def set_managed_user_active_by_admin(
     }
 
 
+@router.delete("/users/{user_id}")
+async def delete_managed_user_by_admin(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """Allow Admin to delete Normal User accounts only (never Admin or Super Admin)."""
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if admin.role != "super_admin" and target.role != "user":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin cannot delete Admin or Super Admin accounts.",
+        )
+    if target.id == admin.id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+
+    deleted_username = target.username
+    deleted_role = target.role
+    await camera_relay_hub.disconnect_user_camera_viewers(target.id)
+    stream_token_store.revoke(user_id=target.id)
+    record_assignment_audit(
+        db,
+        actor_user_id=admin.id,
+        target_user_id=None,
+        action="user_deleted",
+        details={"deleted_user_id": user_id, "username": deleted_username, "role": deleted_role},
+    )
+    db.delete(target)
+    db.commit()
+    return {
+        "message": f"User '{deleted_username}' deleted successfully",
+        "deleted_user_id": user_id,
+        "username": deleted_username,
+    }
+
+
 @router.get("/users/{user_id}/activity")
 def get_managed_user_activity(
     user_id: int,

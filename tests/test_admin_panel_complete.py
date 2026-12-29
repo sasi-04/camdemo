@@ -94,15 +94,22 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     upd = client.patch(f"/api/v1/admin/users/{new_uid}", headers=_hdr(adm), json={"full_name": "Ops User Updated"})
     assert upd.status_code == 200 and upd.json()["user"]["full_name"] == "Ops User Updated"
 
-    # Admin CANNOT modify Super Admin (id=1) or Admin (id=2)
+    # Admin CANNOT modify or delete Super Admin (id=1) or Admin (id=2)
     assert client.patch("/api/v1/admin/users/1", headers=_hdr(adm), json={"full_name": "Hacked"}).status_code == 403
     assert client.patch("/api/v1/admin/users/1/active", headers=_hdr(adm), json={"is_active": False}).status_code == 403
+    assert client.delete("/api/v1/admin/users/1", headers=_hdr(adm)).status_code == 403
+    assert client.delete("/api/v1/admin/users/2", headers=_hdr(adm)).status_code == 403
     assert client.get("/api/v1/admin/users/1/activity", headers=_hdr(adm)).status_code == 403
 
     deact = client.patch(f"/api/v1/admin/users/{new_uid}/active", headers=_hdr(adm), json={"is_active": False})
     assert deact.status_code == 200 and deact.json()["is_active"] is False
     react = client.patch(f"/api/v1/admin/users/{new_uid}/active", headers=_hdr(adm), json={"is_active": True})
     assert react.status_code == 200 and react.json()["is_active"] is True
+
+    # Admin CAN delete a Normal User account (audit preserved)
+    del_resp = client.delete(f"/api/v1/admin/users/{new_uid}", headers=_hdr(adm))
+    assert del_resp.status_code == 200 and del_resp.json()["deleted_user_id"] == new_uid
+    assert all(u["id"] != new_uid for u in client.get("/api/v1/admin/users", headers=_hdr(adm)).json()["users"])
 
     # 5. Admin sees all cameras including c_unassigned without manual assignment
     ov1 = client.get("/api/v1/admin/overview", headers=_hdr(adm)).json()
@@ -112,10 +119,14 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     # Admin CAN edit, verify, and manage operational cameras by default
     assert client.patch(f"/api/v1/admin/cameras/{c_unassigned.id}", headers=_hdr(adm), json={"camera_name": "Updated Operational Cam"}).status_code == 200
 
-    # 6. Admin CANNOT modify global Parameter Library definitions or Role Access Policies (403)
-    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(adm), json={"name": "Hack"}).status_code == 403
-    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/deactivate", headers=_hdr(adm)).status_code == 403
+    # 6. Admin CAN manage global Parameter Library definitions, but CANNOT change global Role Access Policies or thresholds (403)
+    orig_name = params["brightness"].name
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(adm), json={"name": "Brightness Updated"}).status_code == 200
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/deactivate", headers=_hdr(adm)).status_code == 200
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/activate", headers=_hdr(adm)).status_code == 200
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(adm), json={"name": orig_name}).status_code == 200
     assert client.get("/api/v1/admin/policies", headers=_hdr(adm)).status_code == 403
+    assert client.put("/api/v1/monitoring/thresholds", headers=_hdr(adm), json={"warning": 100, "critical": 200}).status_code == 403
 
     # 7. Admin verifies & edits their scoped camera -> allocates params & camera -> sets user EDIT permission
     ver = client.post(f"/api/v1/admin/cameras/{c_assigned.id}/verify?activate=true", headers=_hdr(adm))

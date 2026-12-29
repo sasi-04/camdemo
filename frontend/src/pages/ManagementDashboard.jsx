@@ -1371,10 +1371,6 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
   async function createParameter(event) {
     event.preventDefault()
-    if (!superAdmin && !editingParameterId) {
-      setError('Only Super Admin can create new parameter definitions.')
-      return
-    }
     libraryVersionRef.current += 1
     setWorking(true)
     clearNotice()
@@ -1469,7 +1465,6 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
   }
 
   async function handleDeleteParameter(parameter) {
-    if (!superAdmin) return
     libraryVersionRef.current += 1
     setWorking(true)
     clearNotice()
@@ -2026,17 +2021,15 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                 <div className="cc-card">
                   <div className="cc-card-heading">
                     <div><h2>Allocate cameras to users</h2><p>Select a registered normal user, choose cameras, and save or manage their assignments.</p></div>
-                    {superAdmin && (
-                      <button
-                        type="button"
-                        className="primary-action cc-create-button"
-                        onClick={() => { setIsCameraFormOpen((open) => !open); clearNotice() }}
-                      >
-                        {isCameraFormOpen ? 'Close form' : '+ Add New Camera'}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="primary-action cc-create-button"
+                      onClick={() => { setIsCameraFormOpen((open) => !open); clearNotice() }}
+                    >
+                      {isCameraFormOpen ? 'Close form' : '+ Add New Camera'}
+                    </button>
                   </div>
-                  {superAdmin && isCameraFormOpen && (
+                  {isCameraFormOpen && (
                     <div className="cc-inline-editor">
                       <div className="cc-inline-editor-heading">
                         <div>
@@ -2222,7 +2215,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
 
               {section === 'parameter-library' && (
                 <>
-                  {isParameterFormOpen && superAdmin && !editingParameterId && (
+                  {isParameterFormOpen && !editingParameterId && (
                     <div className="cc-card">
                       <h2>Create new parameter</h2>
                       <p>After saving, assign the parameter to one or more cameras from Camera Parameter Allocation.</p>
@@ -2248,9 +2241,9 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                     <div className="cc-card-heading">
                       <div>
                         <h2>Parameter Library</h2>
-                        <p>{superAdmin ? 'Manage reusable parameter definitions and create new parameters.' : 'Read-only global camera parameter definitions (managed by Super Admin).'}</p>
+                        <p>Manage reusable global camera parameter definitions and defaults.</p>
                       </div>
-                      {superAdmin && <button
+                      <button
                         type="button"
                         className="primary-action cc-create-button"
                         onClick={() => {
@@ -2262,7 +2255,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                         }}
                       >
                         {isParameterFormOpen ? 'Close form' : '+ Create New Parameter'}
-                      </button>}
+                      </button>
                     </div>
                     <p>{definitions.length} definitions currently stored.</p>
                     <div className="cc-list cc-library-list">
@@ -2275,22 +2268,15 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                               <span className={parameter.is_active ? 'cc-status-active' : 'cc-status-inactive'}>{parameter.is_active ? 'Active' : 'Inactive'}</span>
                             </div>
                             <div className="cc-row-actions">
-                              {superAdmin ? (
-                                <>
-                                  <button
-                                    className="cc-secondary-button"
-                                    disabled={working}
-                                    onClick={() => editingParameterId === parameter.id ? cancelEditParameter() : beginEditParameter(parameter)}
-                                  >
-                                    {editingParameterId === parameter.id ? 'Close editor' : 'Edit'}
-                                  </button>
-                                  <button className="cc-secondary-button" disabled={working} onClick={() => toggleDefinitionActive(parameter)}>{parameter.is_active ? 'Deactivate' : 'Activate'}</button>
-                                </>
-                              ) : (
-                                <span className="cc-view-only-label">Read-only</span>
-                              )}
-                              {superAdmin && (
-                                confirmDeleteParameterId === parameter.id ? (
+                              <button
+                                className="cc-secondary-button"
+                                disabled={working}
+                                onClick={() => editingParameterId === parameter.id ? cancelEditParameter() : beginEditParameter(parameter)}
+                              >
+                                {editingParameterId === parameter.id ? 'Close editor' : 'Edit'}
+                              </button>
+                              <button className="cc-secondary-button" disabled={working} onClick={() => toggleDefinitionActive(parameter)}>{parameter.is_active ? 'Deactivate' : 'Activate'}</button>
+                              {confirmDeleteParameterId === parameter.id ? (
                                   <>
                                     <button
                                       type="button"
@@ -2318,8 +2304,7 @@ function ManagementDashboard({ session, onLogout, superAdmin = false }) {
                                   >
                                     Delete
                                   </button>
-                                )
-                              )}
+                                )}
                             </div>
                           </div>
 

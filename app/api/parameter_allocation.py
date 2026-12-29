@@ -1305,12 +1305,7 @@ def update_admin_parameter_definition(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
-    """Update an existing global parameter definition (Super Admin only)."""
-    if getattr(current_user, "role", "") != "super_admin":
-        raise HTTPException(
-            status_code=403,
-            detail="Global parameter library definitions are read-only for Admin; contact Super Admin.",
-        )
+    """Update an existing global parameter definition (Admin and Super Admin)."""
     values = payload.model_dump(exclude_unset=True)
     if not values:
         raise HTTPException(status_code=400, detail="No parameter changes were supplied")
@@ -1359,11 +1354,6 @@ def activate_admin_parameter_definition(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
-    if getattr(current_user, "role", "") != "super_admin":
-        raise HTTPException(
-            status_code=403,
-            detail="Global parameter library definitions are read-only for Admin; contact Super Admin.",
-        )
     parameter = db.query(CameraParameter).filter(CameraParameter.id == parameter_id).first()
     if not parameter:
         raise HTTPException(status_code=404, detail="Parameter definition not found")
@@ -1401,11 +1391,6 @@ def deactivate_admin_parameter_definition(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_admin),
 ):
-    if getattr(current_user, "role", "") != "super_admin":
-        raise HTTPException(
-            status_code=403,
-            detail="Global parameter library definitions are read-only for Admin; contact Super Admin.",
-        )
     result = db.execute(
         text("UPDATE camera_parameters SET is_active = FALSE, updated_at = NOW() WHERE id = :parameter_id"),
         {"parameter_id": parameter_id},

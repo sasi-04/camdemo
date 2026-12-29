@@ -68,17 +68,20 @@ def test_role_access_restrictions(client):
     assert client.get("/api/v1/admin/users", headers=_headers(us["access_token"])).status_code == 403
     assert client.get("/api/v1/super-admin/parameters", headers=_headers(us["access_token"])).status_code == 403
 
-    # Admin can view admin endpoints, cannot access super-admin-only endpoints
+    # Admin can manage operational & parameter library endpoints, cannot access global security policies
     assert client.get("/users", headers=_headers(ad["access_token"])).status_code == 200
     assert client.get("/api/v1/passenger/validations", headers=_headers(ad["access_token"])).status_code == 200
     assert client.get("/api/v1/super-admin/policies", headers=_headers(ad["access_token"])).status_code == 403
     assert client.get("/api/v1/admin/policies", headers=_headers(ad["access_token"])).status_code == 403
-    assert client.post(
+    assert client.get("/api/v1/super-admin/parameters", headers=_headers(ad["access_token"])).status_code == 200
+    ad_param = client.post(
         "/api/v1/super-admin/parameters",
         headers=_headers(ad["access_token"]),
-        json={"name": "X", "key": "x_key", "parameter_type_id": 1, "default_value": True},
-    ).status_code == 403
-    assert client.delete("/api/v1/super-admin/parameters/1", headers=_headers(ad["access_token"])).status_code == 403
+        json={"name": "Admin Param", "key": "admin_param_key", "parameter_type_id": 1, "default_value": True},
+    )
+    assert ad_param.status_code == 201
+    ad_param_id = ad_param.json()["parameter"]["id"]
+    assert client.delete(f"/api/v1/super-admin/parameters/{ad_param_id}", headers=_headers(ad["access_token"])).status_code == 200
     assert client.get("/api/v1/super-admin/parameters", headers=_headers(sa["access_token"])).status_code == 200
 
 
@@ -163,13 +166,13 @@ def test_parameter_library_validation_and_delete(client, db_session):
     assert created.status_code == 201
     param_id = created.json()["parameter"]["id"]
 
-    # Global parameter library definitions are read-only for Admin (403); Super Admin validates bounds (422)
+    # Admin can edit global parameter definitions, and validation bounds are strictly enforced (422)
     bad_admin_edit = client.patch(
         f"/api/v1/admin/parameters/{param_id}",
         headers=_headers(ad["access_token"]),
         json={"default_value": 999},
     )
-    assert bad_admin_edit.status_code == 403
+    assert bad_admin_edit.status_code == 422
     bad_sa_edit = client.patch(
         f"/api/v1/admin/parameters/{param_id}",
         headers=_headers(sa["access_token"]),

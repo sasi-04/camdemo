@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.dependencies import get_db, get_current_super_admin
+from app.dependencies import get_db, get_current_admin
 from app.models.user import User
 from app.models.parameter_type import ParameterType
 from app.models.camera_parameter import CameraParameter
@@ -86,7 +86,7 @@ def parameter_response(item, parameter_type=None):
 def create_parameter(
     data: CameraParameterCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     duplicate = db.query(CameraParameter).filter(
         CameraParameter.key == data.key
@@ -144,7 +144,7 @@ def list_parameters(
     limit: Optional[int] = Query(default=None, ge=1, le=200),
     search: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     query = (
         db.query(CameraParameter, ParameterType)
@@ -181,7 +181,7 @@ def list_parameters(
 def get_parameter(
     parameter_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     row = (
         db.query(CameraParameter, ParameterType)
@@ -204,7 +204,7 @@ def update_parameter(
     parameter_id: int,
     data: CameraParameterUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     parameter = db.query(CameraParameter).filter(
         CameraParameter.id == parameter_id
@@ -275,7 +275,7 @@ def update_parameter(
 def deactivate_parameter(
     parameter_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     parameter = db.query(CameraParameter).filter(
         CameraParameter.id == parameter_id
@@ -305,7 +305,7 @@ def deactivate_parameter(
 def activate_parameter(
     parameter_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     parameter = db.query(CameraParameter).filter(
         CameraParameter.id == parameter_id
@@ -353,7 +353,7 @@ def activate_parameter(
 def delete_parameter(
     parameter_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_super_admin),
+    current_user: User = Depends(get_current_admin),
 ):
     parameter = db.query(CameraParameter).filter(
         CameraParameter.id == parameter_id

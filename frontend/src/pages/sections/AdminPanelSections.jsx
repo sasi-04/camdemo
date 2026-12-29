@@ -28,6 +28,7 @@ import { useAllCameraStreams, useCameraStreamManager } from '../../context/Camer
 import { STREAM_STATES } from '../../services/cameraStreamManager'
 import {
   createAdminManagedUser,
+  deleteAdminManagedUser,
   getAdminAuditHistory,
   getAdminOverview,
   getAdminUserActivity,
@@ -333,6 +334,7 @@ export function AdminUserManagementSection({ users = [], onRefresh, onNavigate, 
   const [editing, setEditing] = useState(null)
   const [editForm, setEditForm] = useState({ full_name: '', phone_number: '', age: '', password: '' })
   const [activityTarget, setActivityTarget] = useState(null)
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState(null)
   const [busy, setBusy] = useState(false)
 
   const managedUsers = useMemo(() => {
@@ -413,6 +415,21 @@ export function AdminUserManagementSection({ users = [], onRefresh, onNavigate, 
     }
   }
 
+  async function handleDeleteUser(user) {
+    setBusy(true)
+    setError?.('')
+    try {
+      const res = await deleteAdminManagedUser(user.id)
+      setConfirmDeleteUserId(null)
+      setMessage?.(res.message || `User '${user.username}' deleted successfully.`)
+      await onRefresh?.()
+    } catch (err) {
+      setError?.(err?.message || 'Unable to delete user.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="ui-section-stack">
       <PageHeader
@@ -481,6 +498,14 @@ export function AdminUserManagementSection({ users = [], onRefresh, onNavigate, 
                 <Button variant="secondary" size="sm" disabled={busy} onClick={() => void toggleActive(u)}>{u.is_active !== false ? 'Deactivate' : 'Activate'}</Button>
                 <Button variant="secondary" size="sm" onClick={() => void openActivity(u)}><Activity size={12} aria-hidden="true" /> Activity</Button>
                 <Button variant="secondary" size="sm" onClick={() => onNavigate?.('users-cameras')}><Users size={12} aria-hidden="true" /> Cameras</Button>
+                {confirmDeleteUserId === u.id ? (
+                  <>
+                    <Button variant="danger" size="sm" disabled={busy} onClick={() => void handleDeleteUser(u)}>Confirm Delete</Button>
+                    <Button variant="secondary" size="sm" disabled={busy} onClick={() => setConfirmDeleteUserId(null)}>Cancel</Button>
+                  </>
+                ) : (
+                  <Button variant="danger" size="sm" disabled={busy} onClick={() => setConfirmDeleteUserId(u.id)}>Delete</Button>
+                )}
               </div>
             ),
           },

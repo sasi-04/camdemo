@@ -248,6 +248,8 @@ export const updateAdminManagedUser = (userId, body) =>
   apiRequest(`/admin/users/${userId}`, { method: 'PATCH', body: JSON.stringify(body) })
 export const setAdminManagedUserActive = (userId, isActive) =>
   apiRequest(`/admin/users/${userId}/active`, { method: 'PATCH', body: JSON.stringify({ is_active: Boolean(isActive) }) })
+export const deleteAdminManagedUser = (userId) =>
+  apiRequest(`/admin/users/${userId}`, { method: 'DELETE' })
 export const getAdminUserActivity = (userId, limit = 50) =>
   apiRequest(`/admin/users/${userId}/activity?limit=${limit}`)
 export const updateAdminCamera = (cameraId, body) =>
