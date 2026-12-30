@@ -68,20 +68,27 @@ def test_role_access_restrictions(client):
     assert client.get("/api/v1/admin/users", headers=_headers(us["access_token"])).status_code == 403
     assert client.get("/api/v1/super-admin/parameters", headers=_headers(us["access_token"])).status_code == 403
 
-    # Admin can manage operational & parameter library endpoints, cannot access global security policies
-    assert client.get("/users", headers=_headers(ad["access_token"])).status_code == 200
+    # Admin can read operational & parameter library endpoints, cannot access global user dump, policies, or mutate global parameter definitions
+    assert client.get("/users", headers=_headers(ad["access_token"])).status_code == 403
+    assert client.get("/users", headers=_headers(sa["access_token"])).status_code == 200
     assert client.get("/api/v1/passenger/validations", headers=_headers(ad["access_token"])).status_code == 200
     assert client.get("/api/v1/super-admin/policies", headers=_headers(ad["access_token"])).status_code == 403
     assert client.get("/api/v1/admin/policies", headers=_headers(ad["access_token"])).status_code == 403
     assert client.get("/api/v1/super-admin/parameters", headers=_headers(ad["access_token"])).status_code == 200
-    ad_param = client.post(
+    assert client.post(
         "/api/v1/super-admin/parameters",
         headers=_headers(ad["access_token"]),
         json={"name": "Admin Param", "key": "admin_param_key", "parameter_type_id": 1, "default_value": True},
+    ).status_code == 403
+    sa_param = client.post(
+        "/api/v1/super-admin/parameters",
+        headers=_headers(sa["access_token"]),
+        json={"name": "SA Param", "key": "sa_param_key", "parameter_type_id": 1, "default_value": True},
     )
-    assert ad_param.status_code == 201
-    ad_param_id = ad_param.json()["parameter"]["id"]
-    assert client.delete(f"/api/v1/super-admin/parameters/{ad_param_id}", headers=_headers(ad["access_token"])).status_code == 200
+    assert sa_param.status_code == 201
+    sa_param_id = sa_param.json()["parameter"]["id"]
+    assert client.delete(f"/api/v1/super-admin/parameters/{sa_param_id}", headers=_headers(ad["access_token"])).status_code == 403
+    assert client.delete(f"/api/v1/super-admin/parameters/{sa_param_id}", headers=_headers(sa["access_token"])).status_code == 200
     assert client.get("/api/v1/super-admin/parameters", headers=_headers(sa["access_token"])).status_code == 200
 
 
@@ -166,13 +173,13 @@ def test_parameter_library_validation_and_delete(client, db_session):
     assert created.status_code == 201
     param_id = created.json()["parameter"]["id"]
 
-    # Admin can edit global parameter definitions, and validation bounds are strictly enforced (422)
+    # Admin CANNOT edit global parameter definitions (403); Super Admin validation bounds are strictly enforced (422)
     bad_admin_edit = client.patch(
         f"/api/v1/admin/parameters/{param_id}",
         headers=_headers(ad["access_token"]),
         json={"default_value": 999},
     )
-    assert bad_admin_edit.status_code == 422
+    assert bad_admin_edit.status_code == 403
     bad_sa_edit = client.patch(
         f"/api/v1/admin/parameters/{param_id}",
         headers=_headers(sa["access_token"]),
@@ -636,9 +643,14 @@ def test_super_admin_create_and_toggle_camera(client):
         f"/api/v1/super-admin/cameras/{ad_cam_id}/deactivate",
         headers=_headers(ad["access_token"]),
     ).status_code == 200
+    # Permanent delete is Super Admin-only (Admin -> 403, Super Admin -> 200)
     assert client.delete(
         f"/api/v1/super-admin/cameras/{ad_cam_id}",
         headers=_headers(ad["access_token"]),
+    ).status_code == 403
+    assert client.delete(
+        f"/api/v1/super-admin/cameras/{ad_cam_id}",
+        headers=_headers(sa["access_token"]),
     ).status_code == 200
 
     # Super Admin creates CAM 5

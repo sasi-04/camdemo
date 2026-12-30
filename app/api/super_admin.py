@@ -30,8 +30,21 @@ from app.core.crypto import build_rtsp_url, encrypt_camera_credentials, redact_r
 from app.services import event_bus
 from app.services.audit_service import record_assignment_audit
 from app.services.camera_relay import camera_relay_hub
-from app.services.cloudflare_stream import cleanup_cloudflare_camera_route, stream_token_store
+from app.services.camera_service import (
+    apply_camera_updates,
+    permanently_delete_camera,
+    serialize_camera,
+    set_camera_active_state,
+    verify_camera_record,
+)
+from app.services.cloudflare_stream import stream_token_store
 from app.services.ip_camera import probe_rtsp_tcp
+from app.services.user_service import (
+    apply_user_updates,
+    create_user_record,
+    revoke_user_refresh_tokens,
+    serialize_user,
+)
 
 password_hash = PasswordHash.recommended()
 
@@ -272,31 +285,8 @@ def activate_parameter_type(
 # ==========================================
 
 def _serialize_camera(camera: Camera) -> dict:
-    """Serialize camera safely — NEVER returns encrypted_credentials, passwords, or raw RTSP URLs."""
-    return {
-        "id": camera.id,
-        "camera_name": camera.camera_name,
-        "ip_address": camera.ip_address,
-        "stream_url": None if camera.transport_mode == "relay" else camera.stream_url,
-        "device_identifier": camera.device_identifier,
-        "device_type": camera.device_type,
-        "source_type": getattr(camera, "source_type", "usb"),
-        "connection_method": getattr(camera, "connection_method", "agent_relay"),
-        "lifecycle_status": getattr(camera, "lifecycle_status", "ACTIVE"),
-        "network_port": getattr(camera, "network_port", None),
-        "rtsp_path": getattr(camera, "rtsp_path", None),
-        "onvif_port": getattr(camera, "onvif_port", None),
-        "has_credentials": bool(getattr(camera, "encrypted_credentials", None)),
-        "cf_hostname": getattr(camera, "cf_hostname", None),
-        "verified_at": getattr(camera, "verified_at", None),
-        "verified_by": getattr(camera, "verified_by", None),
-        "transport_mode": camera.transport_mode,
-        "hardware_capabilities": camera.hardware_capabilities or {},
-        "is_active": camera.is_active,
-        "is_online": camera.is_online,
-        "created_at": getattr(camera, "created_at", None),
-        "updated_at": getattr(camera, "updated_at", None),
-    }
+    """Delegate camera serialization to shared camera_service."""
+    return serialize_camera(camera)
 
 
 @router.post(
@@ -544,64 +534,15 @@ def update_camera(
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
 
-    update_data = data.model_dump(exclude_unset=True)
-    cred_fields = ("username", "password", "rtsp_url")
-    if any(f in update_data for f in cred_fields):
-        cred_payload: dict = {}
-        if update_data.get("username"):
-            cred_payload["username"] = update_data.pop("username")
-        else:
-            update_data.pop("username", None)
-        if update_data.get("password"):
-            cred_payload["password"] = update_data.pop("password")
-        else:
-            update_data.pop("password", None)
-        if update_data.get("rtsp_url"):
-            cred_payload["rtsp_url"] = validate_rtsp_url(update_data.pop("rtsp_url"))
-        else:
-            update_data.pop("rtsp_url", None)
-        if cred_payload:
-            camera.encrypted_credentials = encrypt_camera_credentials(cred_payload)
-
-    if "camera_name" in update_data and update_data["camera_name"] is not None:
-        clean_name = update_data["camera_name"].strip()
-        if len(clean_name) < 2:
-            raise HTTPException(status_code=422, detail="Camera name must be at least 2 characters")
-        dup = db.query(Camera).filter(
-            func.lower(Camera.camera_name) == clean_name.lower(),
-            Camera.id != camera_id,
-        ).first()
-        if dup:
-            raise HTTPException(status_code=409, detail="Camera name already exists")
-        update_data["camera_name"] = clean_name
-
-    if "device_identifier" in update_data and update_data["device_identifier"]:
-        dup_dev = db.query(Camera).filter(
-            Camera.device_identifier == update_data["device_identifier"],
-            Camera.id != camera_id,
-        ).first()
-        if dup_dev:
-            raise HTTPException(status_code=409, detail="Camera hardware device identifier is already registered")
-
-    for field, value in update_data.items():
-        setattr(camera, field, value)
-
-    try:
-        db.commit()
-        db.refresh(camera)
-    except Exception:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to update camera")
-
-    serialized = _serialize_camera(camera)
-    event_bus.publish_event(
-        "camera.updated",
-        {"camera_id": camera.id, "camera": serialized},
-        roles=["super_admin", "admin", "user"],
+    camera = apply_camera_updates(
+        db,
+        camera,
+        data.model_dump(exclude_unset=True),
+        actor_user_id=current_user.id,
     )
     return {
         "message": f"Camera '{camera.camera_name}' updated successfully",
-        "camera": serialized,
+        "camera": serialize_camera(camera),
     }
 
 
@@ -615,6 +556,11 @@ async def update_camera_lifecycle(
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
+    if data.lifecycle_status == "REVOKED" and current_user.role != "super_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admin can revoke a camera.",
+        )
     prev_status = getattr(camera, "lifecycle_status", "ACTIVE")
     camera.lifecycle_status = data.lifecycle_status
     if data.lifecycle_status == "VERIFIED":
@@ -668,78 +614,26 @@ def verify_camera_feed(
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
-    camera.verified_at = datetime.now(timezone.utc)
-    camera.verified_by = current_user.id
-    camera.lifecycle_status = "ACTIVE" if activate else "VERIFIED"
-    camera.is_active = True
-    record_assignment_audit(
+    camera = verify_camera_record(
         db,
+        camera,
+        activate=activate,
         actor_user_id=current_user.id,
-        camera_id=camera.id,
-        action="camera_verified",
-        details={"activated": activate, "lifecycle_status": camera.lifecycle_status},
     )
-    db.commit()
-    db.refresh(camera)
-    serialized = _serialize_camera(camera)
-    event_bus.publish_event(
-        "camera.updated",
-        {"camera_id": camera.id, "camera": serialized},
-        roles=["super_admin", "admin"],
-    )
-    return {"message": f"Camera '{camera.camera_name}' verified", "camera": serialized}
+    return {"message": f"Camera '{camera.camera_name}' verified", "camera": serialize_camera(camera)}
 
 
 @router.delete("/cameras/{camera_id}")
 async def delete_camera(
     camera_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_admin),
+    current_user: User = Depends(get_current_super_admin),
 ):
-    """Permanently delete a camera, revoke tokens, close live viewers, and clean up Cloudflare routes."""
+    """Permanently delete a camera (Super Admin only), revoke tokens, close live viewers, and clean up Cloudflare routes."""
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
-
-    cf_hostname = getattr(camera, "cf_hostname", None)
-    cf_route_id = getattr(camera, "cf_route_id", None)
-    cam_name = camera.camera_name
-
-    stream_token_store.revoke(camera_id=camera_id)
-    for v in camera_relay_hub.get_camera_viewers(camera_id):
-        await camera_relay_hub.disconnect_user_camera_viewers(int(v["user_id"]), camera_id)
-    await camera_relay_hub.set_manual_stream_control(camera_id, "stop")
-    await camera_relay_hub.unbind_camera(camera_id)
-
-    cf_cleanup = cleanup_cloudflare_camera_route(
-        camera_id=camera_id,
-        cf_hostname=cf_hostname,
-        cf_route_id=cf_route_id,
-    )
-    record_assignment_audit(
-        db,
-        actor_user_id=current_user.id,
-        camera_id=None,
-        action="camera_deleted",
-        details={"deleted_camera_id": camera_id, "camera_name": cam_name, "cf_cleanup": cf_cleanup},
-    )
-    from app.models.camera_assignment import CameraAssignment
-    from app.models.camera_parameter_assignment import CameraParameterAssignment
-    from app.models.camera_parameter_permission import CameraParameterPermission
-    from app.models.camera_parameter_value import CameraParameterValue
-    db.query(CameraParameterPermission).filter(CameraParameterPermission.camera_id == camera_id).delete(synchronize_session=False)
-    db.query(CameraParameterValue).filter(CameraParameterValue.camera_id == camera_id).delete(synchronize_session=False)
-    db.query(CameraParameterAssignment).filter(CameraParameterAssignment.camera_id == camera_id).delete(synchronize_session=False)
-    db.query(AdminCameraAssignment).filter(AdminCameraAssignment.camera_id == camera_id).delete(synchronize_session=False)
-    db.query(CameraAssignment).filter(CameraAssignment.camera_id == camera_id).delete(synchronize_session=False)
-    db.delete(camera)
-    db.commit()
-    event_bus.publish_event(
-        "camera.deleted",
-        {"camera_id": camera_id, "camera_name": cam_name},
-        roles=["super_admin", "admin", "user"],
-    )
-    return {"message": f"Camera '{cam_name}' deleted", "deleted_camera_id": camera_id, "cloudflare_cleanup": cf_cleanup}
+    return await permanently_delete_camera(db, camera, actor_user_id=current_user.id)
 
 
 @router.patch("/cameras/{camera_id}/status")
@@ -767,7 +661,7 @@ def set_camera_online_status(
 
 
 @router.patch("/cameras/{camera_id}/activate")
-def activate_camera(
+async def activate_camera(
     camera_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_admin)
@@ -775,20 +669,7 @@ def activate_camera(
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
-
-    camera.is_active = True
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to activate camera")
-
-    event_bus.publish_event(
-        "camera.status",
-        {"camera_id": camera.id, "camera_name": camera.camera_name, "is_online": getattr(camera, "is_online", True), "is_active": True},
-        roles=["admin", "super_admin", "user"],
-    )
-
+    camera = await set_camera_active_state(db, camera, is_active=True, actor_user_id=current_user.id)
     return {
         "message": f"Camera '{camera.camera_name}' activated successfully",
         "id": camera.id,
@@ -805,25 +686,7 @@ async def deactivate_camera(
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
-
-    camera.is_active = False
-    camera.lifecycle_status = "DEACTIVATED"
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to deactivate camera")
-
-    stream_token_store.revoke(camera_id=camera.id)
-    for v in camera_relay_hub.get_camera_viewers(camera.id):
-        await camera_relay_hub.disconnect_user_camera_viewers(int(v["user_id"]), camera.id)
-
-    event_bus.publish_event(
-        "camera.status",
-        {"camera_id": camera.id, "camera_name": camera.camera_name, "is_online": getattr(camera, "is_online", True), "is_active": False, "lifecycle_status": "DEACTIVATED"},
-        roles=["admin", "super_admin", "user"],
-    )
-
+    camera = await set_camera_active_state(db, camera, is_active=False, actor_user_id=current_user.id)
     return {
         "message": f"Camera '{camera.camera_name}' deactivated successfully",
         "id": camera.id,
@@ -836,15 +699,7 @@ async def deactivate_camera(
 # ==========================================
 
 def _user_payload(user: User) -> dict:
-    return {
-        "id": user.id,
-        "username": user.username,
-        "full_name": user.full_name,
-        "phone_number": user.phone_number,
-        "age": user.age,
-        "role": user.role,
-        "is_active": getattr(user, "is_active", True),
-    }
+    return serialize_user(user)
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)
@@ -853,28 +708,28 @@ def create_managed_user(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_super_admin),
 ):
-    clean_username = data.username.strip()
-    if len(clean_username) < 3:
-        raise HTTPException(status_code=422, detail="Username must be at least 3 characters")
-
-    if db.query(User).filter(User.username == clean_username).first():
-        raise HTTPException(status_code=409, detail="Username already exists")
-
-    clean_phone = data.phone_number.strip()
-    if db.query(User).filter(User.phone_number == clean_phone).first():
-        raise HTTPException(status_code=409, detail="Phone number already registered")
-
-    user = User(
-        username=clean_username,
-        password_hash=password_hash.hash(data.password),
-        full_name=data.full_name.strip(),
-        phone_number=clean_phone,
+    user = create_user_record(
+        db,
+        username=data.username,
+        password=data.password,
+        full_name=data.full_name,
+        phone_number=data.phone_number,
         age=data.age,
         role=data.role,
-        is_active=True,
+        can_create_inspectors=data.can_create_inspectors,
+    )
+    record_assignment_audit(
+        db,
+        actor_user_id=current_user.id,
+        target_user_id=user.id,
+        action="user_created",
+        details={
+            "username": user.username,
+            "role": user.role,
+            "can_create_inspectors": bool(user.can_create_inspectors),
+        },
     )
     try:
-        db.add(user)
         db.commit()
         db.refresh(user)
     except Exception:
@@ -885,7 +740,7 @@ def create_managed_user(
 
 
 @router.patch("/users/{user_id}")
-def update_managed_user(
+async def update_managed_user(
     user_id: int,
     data: ManagedUserUpdate,
     db: Session = Depends(get_db),
@@ -896,25 +751,40 @@ def update_managed_user(
         raise HTTPException(status_code=404, detail="User not found")
 
     update_data = data.model_dump(exclude_unset=True)
-    if "phone_number" in update_data and update_data["phone_number"] is not None:
-        clean_phone = update_data["phone_number"].strip()
-        dup_phone = db.query(User).filter(User.phone_number == clean_phone, User.id != user_id).first()
-        if dup_phone:
-            raise HTTPException(status_code=409, detail="Phone number already registered")
-        user.phone_number = clean_phone
-    if "full_name" in update_data and update_data["full_name"] is not None:
-        user.full_name = update_data["full_name"].strip()
-    if "age" in update_data and update_data["age"] is not None:
-        user.age = update_data["age"]
-    if "password" in update_data and update_data["password"]:
-        user.password_hash = password_hash.hash(update_data["password"])
-
+    changed_fields = apply_user_updates(
+        db,
+        user,
+        update_data,
+        allow_capability_change=True,
+    )
+    if "password_reset" in changed_fields:
+        revoke_user_refresh_tokens(db, user.id)
+    if changed_fields:
+        record_assignment_audit(
+            db,
+            actor_user_id=current_user.id,
+            target_user_id=user.id,
+            action="user_updated",
+            details={
+                "username": user.username,
+                "fields": changed_fields,
+                **(
+                    {"can_create_inspectors": bool(user.can_create_inspectors)}
+                    if "can_create_inspectors" in changed_fields
+                    else {}
+                ),
+            },
+        )
     try:
         db.commit()
         db.refresh(user)
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Unable to update user")
+
+    if "password_reset" in changed_fields:
+        stream_token_store.revoke(user_id=user.id)
+        await camera_relay_hub.disconnect_user_camera_viewers(user.id)
 
     return {"message": f"User '{user.username}' updated successfully", "user": _user_payload(user)}
 
@@ -932,9 +802,14 @@ async def deactivate_managed_user(
         raise HTTPException(status_code=404, detail="User not found")
 
     user.is_active = False
-    now = datetime.now(timezone.utc)
-    for tok in db.query(RefreshToken).filter(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None)).all():
-        tok.revoked_at = now
+    revoke_user_refresh_tokens(db, user_id)
+    record_assignment_audit(
+        db,
+        actor_user_id=current_user.id,
+        target_user_id=user.id,
+        action="user_deactivated",
+        details={"username": user.username},
+    )
     db.commit()
     stream_token_store.revoke(user_id=user_id)
     await camera_relay_hub.disconnect_user_camera_viewers(user_id)

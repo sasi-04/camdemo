@@ -1,12 +1,19 @@
 import { API_BASE_URL } from '../config/apiConfig'
 
 let refreshPromise = null
+let sessionEpoch = 0
+
+export function resetAuthSessionState() {
+  sessionEpoch += 1
+  refreshPromise = null
+}
 
 async function tryRefreshAccessToken() {
   const refreshToken = sessionStorage.getItem('refresh_token')
   if (!refreshToken) return null
 
   if (!refreshPromise) {
+    const startEpoch = sessionEpoch
     refreshPromise = (async () => {
       try {
         const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
@@ -16,7 +23,7 @@ async function tryRefreshAccessToken() {
         })
         if (!response.ok) return null
         const data = await response.json()
-        if (!data.access_token) return null
+        if (!data.access_token || startEpoch !== sessionEpoch) return null
         sessionStorage.setItem('access_token', data.access_token)
         if (data.refresh_token) {
           sessionStorage.setItem('refresh_token', data.refresh_token)
@@ -25,7 +32,9 @@ async function tryRefreshAccessToken() {
       } catch {
         return null
       } finally {
-        refreshPromise = null
+        if (startEpoch === sessionEpoch) {
+          refreshPromise = null
+        }
       }
     })()
   }
@@ -34,12 +43,16 @@ async function tryRefreshAccessToken() {
 }
 
 function expireSession(reason = '') {
+  resetAuthSessionState()
   sessionStorage.clear()
   window.dispatchEvent(new CustomEvent('auth-expired', { detail: { reason } }))
 }
 
 export async function apiRequest(endpoint, options = {}) {
-  const accessToken = sessionStorage.getItem('access_token')
+  let accessToken = sessionStorage.getItem('access_token')
+  if (!accessToken) {
+    accessToken = await tryRefreshAccessToken()
+  }
   if (!accessToken) {
     expireSession()
     throw new Error('Your session has expired. Please log in again.')
@@ -401,3 +414,256 @@ export const updateMonitoringThresholds = (warning, critical) =>
     method: 'PUT',
     body: JSON.stringify({ warning: Number(warning), critical: Number(critical) }),
   })
+
+// ---------------------------------------------------------------------------
+// Super Admin Fleet Management APIs
+// ---------------------------------------------------------------------------
+
+export const getSuperAdminDashboard = () => apiRequest('/super-admin/dashboard')
+
+export const getFleetRoutes = ({ search = '', status = 'all', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (status && status !== 'all') qs.set('status', status)
+  return apiRequest(`/super-admin/routes?${qs.toString()}`)
+}
+export const createFleetRoute = (body) =>
+  apiRequest('/super-admin/routes', { method: 'POST', body: JSON.stringify(body) })
+export const updateFleetRoute = (routePk, body) =>
+  apiRequest(`/super-admin/routes/${routePk}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const setFleetRouteStatus = (routePk, status) =>
+  apiRequest(`/super-admin/routes/${routePk}/status`, { method: 'PATCH', body: JSON.stringify({ status }) })
+export const getFleetRouteBuses = (routePk) => apiRequest(`/super-admin/routes/${routePk}/buses`)
+export const getFleetRouteHistory = (routePk) => apiRequest(`/super-admin/routes/${routePk}/history`)
+
+export const getFleetBuses = ({ search = '', route_pk = '', status = 'all', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (route_pk) qs.set('route_pk', String(route_pk))
+  if (status && status !== 'all') qs.set('status', status)
+  return apiRequest(`/super-admin/buses?${qs.toString()}`)
+}
+export const getFleetBusDetail = (busPk) => apiRequest(`/super-admin/buses/${busPk}`)
+export const createFleetBus = (body) =>
+  apiRequest('/super-admin/buses', { method: 'POST', body: JSON.stringify(body) })
+export const updateFleetBus = (busPk, body) =>
+  apiRequest(`/super-admin/buses/${busPk}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const reassignFleetBusRoute = (busPk, routePk, reason = '') =>
+  apiRequest(`/super-admin/buses/${busPk}/route`, {
+    method: 'POST',
+    body: JSON.stringify({ route_pk: routePk ? Number(routePk) : null, reason: reason || null }),
+  })
+export const setFleetBusStatus = (busPk, status, reason = '') =>
+  apiRequest(`/super-admin/buses/${busPk}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status, reason: reason || null }),
+  })
+
+export const getFleetValidators = ({ search = '', active_only = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (active_only !== '') qs.set('active_only', String(active_only))
+  return apiRequest(`/super-admin/validators?${qs.toString()}`)
+}
+export const createFleetValidator = (body) =>
+  apiRequest('/super-admin/validators', { method: 'POST', body: JSON.stringify(body) })
+export const updateFleetValidator = (validatorId, body) =>
+  apiRequest(`/super-admin/validators/${validatorId}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const setFleetValidatorActive = (validatorId, isActive, reason = '') =>
+  apiRequest(`/super-admin/validators/${validatorId}/active`, {
+    method: 'PATCH',
+    body: JSON.stringify({ is_active: Boolean(isActive), reason: reason || null }),
+  })
+
+export const getFleetJetsons = ({ search = '', active_only = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (active_only !== '') qs.set('active_only', String(active_only))
+  return apiRequest(`/super-admin/jetsons?${qs.toString()}`)
+}
+export const createFleetJetson = (body) =>
+  apiRequest('/super-admin/jetsons', { method: 'POST', body: JSON.stringify(body) })
+export const updateFleetJetson = (jetsonId, body) =>
+  apiRequest(`/super-admin/jetsons/${jetsonId}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const setFleetJetsonActive = (jetsonId, isActive, reason = '') =>
+  apiRequest(`/super-admin/jetsons/${jetsonId}/active`, {
+    method: 'PATCH',
+    body: JSON.stringify({ is_active: Boolean(isActive), reason: reason || null }),
+  })
+
+export const assignCameraToBus = (cameraId, busPk, reason = '') =>
+  apiRequest(`/super-admin/cameras/${cameraId}/bus`, {
+    method: 'POST',
+    body: JSON.stringify({ bus_pk: busPk ? Number(busPk) : null, reason: reason || null }),
+  })
+export const getCameraBusHistory = (cameraId) =>
+  apiRequest(`/super-admin/cameras/${cameraId}/bus-history`)
+export const getCameraCompatibility = (cameraId) =>
+  apiRequest(`/super-admin/cameras/${cameraId}/compatibility`)
+
+export const getFedsSelections = () => apiRequest('/super-admin/feds-selections')
+export const getFedsSelectionHistory = ({ bus_pk = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (bus_pk) qs.set('bus_pk', String(bus_pk))
+  return apiRequest(`/super-admin/feds-selections/history?${qs.toString()}`)
+}
+export const selectFedsCameraForBus = (busPk, cameraId, reason = '') =>
+  apiRequest(`/super-admin/buses/${busPk}/feds-selection`, {
+    method: 'PUT',
+    body: JSON.stringify({ camera_id: Number(cameraId), reason: reason || null }),
+  })
+export const clearFedsCameraForBus = (busPk, reason = '') => {
+  const qs = reason ? `?reason=${encodeURIComponent(reason)}` : ''
+  return apiRequest(`/super-admin/buses/${busPk}/feds-selection${qs}`, { method: 'DELETE' })
+}
+
+export const getParameterDeletionImpact = (parameterId) =>
+  apiRequest(`/super-admin/parameters/${parameterId}/impact`)
+
+export const getInspectorAssignmentsOverview = (search = '') => {
+  const qs = search ? `?search=${encodeURIComponent(search)}` : ''
+  return apiRequest(`/super-admin/inspector-assignments${qs}`)
+}
+
+export const getSuperAdminAuditLogs = ({ action = 'all', search = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (action && action !== 'all') qs.set('action', action)
+  if (search) qs.set('search', search)
+  return apiRequest(`/super-admin/audit-logs?${qs.toString()}`)
+}
+
+// ---------------------------------------------------------------------------
+// Admin Operational Fleet, Inspector, Assignment, Cloudflare & Audit APIs
+// ---------------------------------------------------------------------------
+
+export const getAdminOperationalDashboard = () => apiRequest('/admin/dashboard')
+export const getAdminCloudflareStatus = () => apiRequest('/admin/cloudflare/status')
+
+export const getAdminFleetRoutes = ({ search = '', status = 'all', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (status && status !== 'all') qs.set('status', status)
+  return apiRequest(`/admin/routes?${qs.toString()}`)
+}
+export const getAdminFleetRouteBuses = (routePk) => apiRequest(`/admin/routes/${routePk}/buses`)
+export const getAdminFleetRouteHistory = (routePk) => apiRequest(`/admin/routes/${routePk}/history`)
+
+export const getAdminFleetBuses = ({ search = '', route_pk = '', status = 'all', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (route_pk) qs.set('route_pk', String(route_pk))
+  if (status && status !== 'all') qs.set('status', status)
+  return apiRequest(`/admin/buses?${qs.toString()}`)
+}
+export const getAdminFleetBusDetail = (busPk) => apiRequest(`/admin/buses/${busPk}`)
+export const reassignAdminBusRoute = (busPk, routePk, reason = '') =>
+  apiRequest(`/admin/buses/${busPk}/route`, {
+    method: 'POST',
+    body: JSON.stringify({ route_pk: routePk ? Number(routePk) : null, reason: reason || null }),
+  })
+export const setAdminBusStatus = (busPk, status, reason = '') =>
+  apiRequest(`/admin/buses/${busPk}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status, reason: reason || null }),
+  })
+
+export const getAdminFleetValidators = ({ search = '', active_only = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (active_only !== '') qs.set('active_only', String(active_only))
+  return apiRequest(`/admin/validators?${qs.toString()}`)
+}
+
+export const getAdminFleetJetsons = ({ search = '', active_only = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (active_only !== '') qs.set('active_only', String(active_only))
+  return apiRequest(`/admin/jetsons?${qs.toString()}`)
+}
+
+export const assignAdminCameraToBus = (cameraId, busPk, reason = '') =>
+  apiRequest(`/admin/cameras/${cameraId}/bus`, {
+    method: 'POST',
+    body: JSON.stringify({ bus_pk: busPk ? Number(busPk) : null, reason: reason || null }),
+  })
+export const getAdminCameraBusHistory = (cameraId) =>
+  apiRequest(`/admin/cameras/${cameraId}/bus-history`)
+export const getAdminCameraCompatibility = (cameraId) =>
+  apiRequest(`/admin/cameras/${cameraId}/compatibility`)
+
+export const getAdminFedsSelections = () => apiRequest('/admin/feds-selections')
+export const getAdminFedsSelectionHistory = ({ bus_pk = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (bus_pk) qs.set('bus_pk', String(bus_pk))
+  return apiRequest(`/admin/feds-selections/history?${qs.toString()}`)
+}
+export const selectAdminFedsCameraForBus = (busPk, cameraId, reason = '') =>
+  apiRequest(`/admin/buses/${busPk}/feds-selection`, {
+    method: 'PUT',
+    body: JSON.stringify({ camera_id: Number(cameraId), reason: reason || null }),
+  })
+export const clearAdminFedsCameraForBus = (busPk, reason = '') => {
+  const qs = reason ? `?reason=${encodeURIComponent(reason)}` : ''
+  return apiRequest(`/admin/buses/${busPk}/feds-selection${qs}`, { method: 'DELETE' })
+}
+
+export const getAdminInspectors = ({ search = '', active_only = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (search) qs.set('search', search)
+  if (active_only !== '') qs.set('active_only', String(active_only))
+  return apiRequest(`/admin/inspectors?${qs.toString()}`)
+}
+export const createAdminInspectorInvitation = (userId, expireHours = null) =>
+  apiRequest(`/admin/inspectors/${userId}/invitations`, {
+    method: 'POST',
+    body: JSON.stringify(expireHours ? { expire_hours: Number(expireHours) } : {}),
+  })
+export const getAdminInspectorInvitations = (userId) =>
+  apiRequest(`/admin/inspectors/${userId}/invitations`)
+
+export const getAdminInspectorAssignments = (search = '') => {
+  const qs = search ? `?search=${encodeURIComponent(search)}` : ''
+  return apiRequest(`/admin/inspector-assignments${qs}`)
+}
+export const assignAdminInspectorRoute = (userId, routePk) =>
+  apiRequest('/admin/inspector-assignments/routes', {
+    method: 'POST',
+    body: JSON.stringify({ user_id: Number(userId), route_pk: Number(routePk) }),
+  })
+export const revokeAdminInspectorRoute = (userId, routePk) =>
+  apiRequest(`/admin/inspector-assignments/routes/${userId}/${routePk}`, { method: 'DELETE' })
+export const assignAdminInspectorBus = (userId, busPk) =>
+  apiRequest('/admin/inspector-assignments/buses', {
+    method: 'POST',
+    body: JSON.stringify({ user_id: Number(userId), bus_pk: Number(busPk) }),
+  })
+export const revokeAdminInspectorBus = (userId, busPk) =>
+  apiRequest(`/admin/inspector-assignments/buses/${userId}/${busPk}`, { method: 'DELETE' })
+
+export const getAdminParameterUpdates = ({ camera_id = '', result = 'all', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (camera_id) qs.set('camera_id', String(camera_id))
+  if (result && result !== 'all') qs.set('result', result)
+  return apiRequest(`/admin/parameter-updates?${qs.toString()}`)
+}
+
+export const getAdminAuditLogs = ({ action = 'all', search = '', page = 1, limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (action && action !== 'all') qs.set('action', action)
+  if (search) qs.set('search', search)
+  return apiRequest(`/admin/audit-logs?${qs.toString()}`)
+}
+
+// ---------------------------------------------------------------------------
+// Inspector Portal APIs (internal DB role: 'user')
+// ---------------------------------------------------------------------------
+
+export const getInspectorOverview = () => apiRequest('/inspector/overview')
+export const getInspectorAccount = () => apiRequest('/inspector/account')
+export const changeInspectorPassword = (currentPassword, newPassword) =>
+  apiRequest('/inspector/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  })
+export const getInspectorHistory = (limit = 50) =>
+  apiRequest(`/inspector/history?limit=${Number(limit)}`)

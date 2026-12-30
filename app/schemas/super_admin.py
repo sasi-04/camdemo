@@ -4,6 +4,8 @@ from typing import Any, Optional, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.core.password_policy import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+
 
 # ==========================================
 # 1. USER MANAGEMENT
@@ -11,11 +13,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 class ManagedUserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=100)
-    password: str = Field(min_length=4)
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
     full_name: str = Field(min_length=2, max_length=150)
     phone_number: str = Field(min_length=10, max_length=15)
     age: int = Field(ge=18, le=120)
     role: Literal["admin", "user"]
+    can_create_inspectors: bool = False
 
 
 class ManagedUserUpdate(BaseModel):
@@ -26,7 +29,8 @@ class ManagedUserUpdate(BaseModel):
         default=None, min_length=10, max_length=15
     )
     age: Optional[int] = Field(default=None, ge=18, le=120)
-    password: Optional[str] = Field(default=None, min_length=4)
+    password: Optional[str] = Field(default=None, min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+    can_create_inspectors: Optional[bool] = None
 
 
 # ==========================================

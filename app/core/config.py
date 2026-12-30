@@ -14,6 +14,14 @@ class Settings(BaseSettings):
     # API documentation exposure (keep disabled in production)
     ENABLE_API_DOCS: bool = False
 
+    # Startup DDL safety guard: keep False so Alembic owns migration DDL by default.
+    # Set True only for ephemeral local/dev environments without Alembic.
+    RUN_STARTUP_DDL: bool = False
+
+    # Explicit local-demo simulation ACK adapter flag (keep False in production/staging).
+    # Only cameras with transport_mode='simulation' and device_identifier='demo-sim:*' use it.
+    DEMO_SIMULATION_ENABLED: bool = False
+
     # Authenticated Windows dual-camera relay agent settings (empty token disables agent WS fail-closed)
     CAMERA_AGENT_TOKEN: str = ""
     CAMERA_FRAME_TTL_SECONDS: float = 10.0
@@ -26,6 +34,9 @@ class Settings(BaseSettings):
 
     # Short-lived revocable camera-scoped stream authorization token TTL (seconds)
     STREAM_TOKEN_TTL_SECONDS: int = 300
+
+    # One-time Inspector password-setup invitation expiry (hours)
+    INSPECTOR_INVITATION_EXPIRE_HOURS: int = 48
 
     # Managed Cloudflare Tunnel & Access settings (backend-only; NEVER expose in frontend VITE_* vars)
     CLOUDFLARE_API_TOKEN: str = ""

@@ -194,14 +194,15 @@ def test_admin_default_full_operational_camera_access(client, db_session):
     new_cid = r_adm_cam.json()["camera"]["id"]
     assert any(c["id"] == new_cid for c in client.get("/api/v1/admin/cameras", headers=_hdr(sa)).json()["cameras"])
 
-    # Admin can edit and delete that camera
+    # Admin can edit that camera, CANNOT permanently delete (403); Super Admin deletes (200)
     assert client.patch(f"/api/v1/super-admin/cameras/{new_cid}", headers=_hdr(adm), json={"camera_name": "Admin Edited Cam"}).status_code == 200
-    assert client.delete(f"/api/v1/super-admin/cameras/{new_cid}", headers=_hdr(adm)).status_code == 200
+    assert client.delete(f"/api/v1/super-admin/cameras/{new_cid}", headers=_hdr(adm)).status_code == 403
+    assert client.delete(f"/api/v1/super-admin/cameras/{new_cid}", headers=_hdr(sa)).status_code == 200
     assert all(c["id"] != new_cid for c in client.get("/api/v1/admin/cameras", headers=_hdr(sa)).json()["cameras"])
 
     # Super Admin-only controls remain blocked (403) for Admin
     assert client.get("/api/v1/super-admin/policies", headers=_hdr(adm)).status_code == 403
-    assert client.post("/api/v1/super-admin/users", headers=_hdr(adm), json={"username": "bad", "password": "Password1!", "full_name": "Bad", "phone_number": "9999999999", "age": 25, "role": "admin"}).status_code == 403
+    assert client.post("/api/v1/super-admin/users", headers=_hdr(adm), json={"username": "bad", "password": "StrongPassword123!", "full_name": "Bad", "phone_number": "9999999999", "age": 25, "role": "admin"}).status_code == 403
 
     # Normal Users still see ONLY explicitly assigned cameras
     assert client.get("/api/v1/camera/my-cameras", headers=_hdr(usr)).json()["cameras"] == []

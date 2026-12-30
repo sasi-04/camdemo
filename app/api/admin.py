@@ -1,16 +1,16 @@
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from pwdlib import PasswordHash
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.dependencies import get_db, get_current_admin
+from app.dependencies import get_db, get_current_admin, get_current_super_admin
 from app.models.admin_camera_assignment import AdminCameraAssignment
 from app.models.assignment_audit_log import AssignmentAuditLog
+from app.models.bus import Bus
 from app.models.configuration_log import ConfigurationLog
 from app.models.refresh_token import RefreshToken
 from app.models.user import User
@@ -18,12 +18,22 @@ from app.models.camera import Camera
 from app.models.camera_assignment import CameraAssignment
 from app.models.camera_parameter import CameraParameter
 from app.models.camera_parameter_permission import CameraParameterPermission
-from app.services import alert_service, camera_health_service, event_bus, mqtt_client
+from app.services import admin_operations_service, alert_service, camera_health_service, event_bus, mqtt_client
 from app.services.audit_service import record_assignment_audit
 from app.services.camera_relay import camera_relay_hub
+from app.services.camera_service import (
+    apply_camera_updates,
+    serialize_camera,
+    set_camera_active_state,
+    verify_camera_record,
+)
 from app.services.cloudflare_stream import stream_token_store
-
-_password_hash = PasswordHash.recommended()
+from app.services.user_service import (
+    apply_user_updates,
+    create_user_record,
+    revoke_user_refresh_tokens,
+    serialize_user,
+)
 
 
 router = APIRouter()
@@ -92,18 +102,7 @@ def get_all_users(
         "total_users": total,
         "page": page or 1,
         "limit": limit or total,
-        "users": [
-            {
-                "id": user.id,
-                "username": user.username,
-                "full_name": user.full_name,
-                "phone_number": user.phone_number,
-                "age": user.age,
-                "role": user.role,
-                "is_active": getattr(user, "is_active", True),
-            }
-            for user in users
-        ]
+        "users": [serialize_user(user) for user in users],
     }
 
 
@@ -138,6 +137,12 @@ def get_all_cameras(
         query = query.offset((eff_page - 1) * eff_limit).limit(eff_limit)
 
     cameras = query.all()
+    bus_pks = {c.bus_id for c in cameras if getattr(c, "bus_id", None) is not None}
+    bus_code_map = (
+        dict(db.query(Bus.id, Bus.bus_id).filter(Bus.id.in_(bus_pks)).all())
+        if bus_pks
+        else {}
+    )
     camera_rows = []
     for camera in cameras:
         transport_mode = getattr(camera, "transport_mode", "relay") or "relay"
@@ -171,6 +176,8 @@ def get_all_cameras(
                 "hardware_capabilities": getattr(camera, "hardware_capabilities", None) or {},
                 "is_active": camera.is_active,
                 "is_online": effective_online,
+                "bus_pk": getattr(camera, "bus_id", None),
+                "bus_id": bus_code_map.get(getattr(camera, "bus_id", None)),
                 "last_heartbeat_at": stream_health.get("last_heartbeat_at") or getattr(camera, "last_heartbeat_at", None),
                 "last_message_at": getattr(camera, "last_message_at", None),
                 "last_error": stream_health.get("error") or getattr(camera, "last_error", None),
@@ -200,11 +207,16 @@ def get_camera_stream_health_endpoint(
     _require_admin_camera_access(db, admin, camera.id)
     health = camera_health_service.get_camera_stream_health(camera, db=db, force=force)
     transport_mode = getattr(camera, "transport_mode", "relay") or "relay"
+    effective_online = (
+        bool(health.get("is_online"))
+        if transport_mode == "relay"
+        else bool(getattr(camera, "is_online", False))
+    )
     return {
         "camera_id": camera.id,
         "camera_name": camera.camera_name,
         "is_active": camera.is_active,
-        "is_online": camera.is_online,
+        "is_online": effective_online,
         "transport_mode": transport_mode,
         "stream_url": None if transport_mode == "relay" else camera.stream_url,
         "stream_health": health,
@@ -229,6 +241,12 @@ def get_user_cameras(
         raise HTTPException(
             status_code=404,
             detail="User not found"
+        )
+
+    if user.role != "user":
+        raise HTTPException(
+            status_code=400,
+            detail="Cameras can only be allocated to normal users (Inspectors)"
         )
 
     assignments_q = db.query(CameraAssignment).filter(
@@ -312,6 +330,15 @@ def allocate_cameras(
             status_code=400,
             detail=f"Inactive cameras cannot be allocated: {inactive_cameras}"
         )
+
+    for camera in cameras:
+        if getattr(camera, "bus_id", None) is not None:
+            ok, reason = admin_operations_service.check_inspector_camera_fleet_scope(db, user_id, camera.id)
+            if not ok:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot allocate camera '{camera.camera_name}': {reason}",
+                )
 
     try:
         for camera in cameras:
@@ -553,9 +580,9 @@ async def revoke_user_camera(
 
 @router.post("/mqtt/disconnect")
 def manual_disconnect_mqtt(
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_super_admin),
 ):
-    """Manually disconnect the MQTT subscriber and prevent automatic reconnection."""
+    """Manually disconnect the global MQTT subscriber (Super Admin only)."""
     status = mqtt_client.disconnect_mqtt()
     return {
         "message": "MQTT client manually disconnected",
@@ -565,9 +592,9 @@ def manual_disconnect_mqtt(
 
 @router.post("/mqtt/reconnect")
 def manual_reconnect_mqtt(
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_super_admin),
 ):
-    """Safely reconnect/restart the MQTT subscriber using existing configuration."""
+    """Safely reconnect/restart the global MQTT subscriber using existing configuration (Super Admin only)."""
     status = mqtt_client.reconnect_mqtt()
     return {
         "message": "MQTT client reconnect initiated",
@@ -579,20 +606,24 @@ def manual_reconnect_mqtt(
 # 8. ADMIN OVERVIEW, SCOPED USER CRUD, CAMERA OPS & IMMUTABLE AUDIT HISTORY
 # ==========================================
 
+from app.core.password_policy import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+
+
 class AdminManagedUserCreate(BaseModel):
-    username: str = Field(min_length=3, max_length=50)
-    password: str = Field(min_length=6, max_length=128)
-    full_name: str = Field(min_length=2, max_length=100)
-    phone_number: str = Field(min_length=7, max_length=20)
-    age: int = Field(ge=1, le=120)
-    role: str = Field(default="user")
+    username: str = Field(min_length=3, max_length=100)
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+    full_name: str = Field(min_length=2, max_length=150)
+    phone_number: str = Field(min_length=10, max_length=15)
+    age: int = Field(ge=18, le=120)
+    role: Literal["user", "admin", "super_admin"] = "user"
+    can_create_inspectors: bool = False
 
 
 class AdminManagedUserUpdate(BaseModel):
-    full_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
-    phone_number: Optional[str] = Field(default=None, min_length=7, max_length=20)
-    age: Optional[int] = Field(default=None, ge=1, le=120)
-    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    phone_number: Optional[str] = Field(default=None, min_length=10, max_length=15)
+    age: Optional[int] = Field(default=None, ge=18, le=120)
+    password: Optional[str] = Field(default=None, min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
 
 
 class AdminUserActiveUpdate(BaseModel):
@@ -693,29 +724,35 @@ def create_managed_user_by_admin(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    """Allow Admin to create Normal User accounts only (never Admin or Super Admin)."""
-    if admin.role != "super_admin" and data.role != "user":
+    """Allow Super Admin (always) or explicitly authorized Admin (`can_create_inspectors=True`) to create Inspector accounts."""
+    if admin.role != "super_admin":
+        if data.role != "user":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Admin can only create Normal User accounts.",
+            )
+        if not bool(getattr(admin, "can_create_inspectors", False)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not authorized to create Inspector accounts. Contact Super Admin.",
+            )
+    elif data.role == "super_admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin can only create Normal User accounts.",
+            detail="Super Admin accounts cannot be created via this endpoint.",
         )
-    if data.role not in ("user", "admin", "super_admin"):
-        raise HTTPException(status_code=422, detail="Invalid account role")
-    clean_username = data.username.strip()
-    if db.query(User).filter(func.lower(User.username) == clean_username.lower()).first():
-        raise HTTPException(status_code=409, detail="Username already exists")
 
-    user = User(
-        username=clean_username,
-        password_hash=_password_hash.hash(data.password),
-        full_name=data.full_name.strip(),
-        phone_number=data.phone_number.strip(),
-        age=int(data.age),
-        role=data.role if admin.role == "super_admin" else "user",
-        is_active=True,
+    effective_role = data.role if admin.role == "super_admin" else "user"
+    user = create_user_record(
+        db,
+        username=data.username,
+        password=data.password,
+        full_name=data.full_name,
+        phone_number=data.phone_number,
+        age=data.age,
+        role=effective_role,
+        can_create_inspectors=data.can_create_inspectors if admin.role == "super_admin" else False,
     )
-    db.add(user)
-    db.flush()
     record_assignment_audit(
         db,
         actor_user_id=admin.id,
@@ -727,26 +764,18 @@ def create_managed_user_by_admin(
     db.refresh(user)
     return {
         "message": f"User '{user.username}' created successfully",
-        "user": {
-            "id": user.id,
-            "username": user.username,
-            "full_name": user.full_name,
-            "phone_number": user.phone_number,
-            "age": user.age,
-            "role": user.role,
-            "is_active": user.is_active,
-        },
+        "user": serialize_user(user),
     }
 
 
 @router.patch("/users/{user_id}")
-def update_managed_user_by_admin(
+async def update_managed_user_by_admin(
     user_id: int,
     data: AdminManagedUserUpdate,
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    """Allow Admin to update Normal User details (never Admin or Super Admin accounts)."""
+    """Allow Admin to update existing Normal User (Inspector) details (never Admin or Super Admin accounts)."""
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
@@ -756,21 +785,14 @@ def update_managed_user_by_admin(
             detail="Admin cannot modify Admin or Super Admin accounts.",
         )
 
-    updates = data.model_dump(exclude_unset=True)
-    changed_fields: list[str] = []
-    if "full_name" in updates and updates["full_name"] is not None:
-        target.full_name = updates["full_name"].strip()
-        changed_fields.append("full_name")
-    if "phone_number" in updates and updates["phone_number"] is not None:
-        target.phone_number = updates["phone_number"].strip()
-        changed_fields.append("phone_number")
-    if "age" in updates and updates["age"] is not None:
-        target.age = int(updates["age"])
-        changed_fields.append("age")
-    if "password" in updates and updates["password"]:
-        target.password_hash = _password_hash.hash(updates["password"])
-        changed_fields.append("password_reset")
-
+    changed_fields = apply_user_updates(
+        db,
+        target,
+        data.model_dump(exclude_unset=True),
+        allow_capability_change=False,
+    )
+    if "password_reset" in changed_fields:
+        revoke_user_refresh_tokens(db, target.id)
     record_assignment_audit(
         db,
         actor_user_id=admin.id,
@@ -780,17 +802,12 @@ def update_managed_user_by_admin(
     )
     db.commit()
     db.refresh(target)
+    if "password_reset" in changed_fields:
+        stream_token_store.revoke(user_id=target.id)
+        await camera_relay_hub.disconnect_user_camera_viewers(target.id)
     return {
         "message": f"User '{target.username}' updated successfully",
-        "user": {
-            "id": target.id,
-            "username": target.username,
-            "full_name": target.full_name,
-            "phone_number": target.phone_number,
-            "age": target.age,
-            "role": target.role,
-            "is_active": target.is_active,
-        },
+        "user": serialize_user(target),
     }
 
 
@@ -813,10 +830,7 @@ async def set_managed_user_active_by_admin(
 
     target.is_active = bool(data.is_active)
     if not target.is_active:
-        db.query(RefreshToken).filter(
-            RefreshToken.user_id == target.id,
-            RefreshToken.revoked_at.is_(None),
-        ).update({"revoked_at": datetime.now(timezone.utc)})
+        revoke_user_refresh_tokens(db, target.id)
     record_assignment_audit(
         db,
         actor_user_id=admin.id,
@@ -840,17 +854,12 @@ async def set_managed_user_active_by_admin(
 async def delete_managed_user_by_admin(
     user_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_super_admin),
 ):
-    """Allow Admin to delete Normal User accounts only (never Admin or Super Admin)."""
+    """Permanently delete a user account (Super Admin only; Admin receives HTTP 403)."""
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
-    if admin.role != "super_admin" and target.role != "user":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin cannot delete Admin or Super Admin accounts.",
-        )
     if target.id == admin.id:
         raise HTTPException(status_code=400, detail="You cannot delete your own account.")
 
@@ -924,40 +933,19 @@ def update_scoped_camera_by_admin(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    """Allow Admin to edit details only for cameras explicitly inside their assigned scope."""
+    """Allow Admin to edit operational camera details via shared camera_service."""
     _require_admin_camera_access(db, admin, camera_id)
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
 
-    updates = data.model_dump(exclude_unset=True)
-    if "camera_name" in updates and updates["camera_name"]:
-        clean = updates["camera_name"].strip()
-        dup = db.query(Camera).filter(func.lower(Camera.camera_name) == clean.lower(), Camera.id != camera_id).first()
-        if dup:
-            raise HTTPException(status_code=409, detail="Another camera already uses this name")
-        camera.camera_name = clean
-    if "ip_address" in updates:
-        camera.ip_address = updates["ip_address"].strip() if updates["ip_address"] else None
-    record_assignment_audit(
+    camera = apply_camera_updates(
         db,
+        camera,
+        data.model_dump(exclude_unset=True),
         actor_user_id=admin.id,
-        camera_id=camera.id,
-        action="camera_updated",
-        details={"fields": list(updates.keys())},
     )
-    db.commit()
-    db.refresh(camera)
-    payload = {
-        "id": camera.id,
-        "camera_name": camera.camera_name,
-        "ip_address": camera.ip_address,
-        "is_active": camera.is_active,
-        "is_online": camera.is_online,
-        "lifecycle_status": camera.lifecycle_status,
-    }
-    event_bus.publish_event("camera.updated", {"camera": payload}, roles=["super_admin", "admin", "user"])
-    return {"message": f"Camera '{camera.camera_name}' updated", "camera": payload}
+    return {"message": f"Camera '{camera.camera_name}' updated", "camera": serialize_camera(camera)}
 
 
 @router.patch("/cameras/{camera_id}/active")
@@ -967,44 +955,21 @@ async def set_scoped_camera_active_by_admin(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    """Allow Admin to activate/deactivate a camera inside their assigned scope."""
+    """Allow Admin to activate/deactivate cameras via shared camera_service."""
     _require_admin_camera_access(db, admin, camera_id)
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
 
-    camera.is_active = bool(data.is_active)
-    if not camera.is_active:
-        camera.lifecycle_status = "DEACTIVATED"
-        camera.is_online = False
-    elif (camera.lifecycle_status or "").upper() == "DEACTIVATED":
-        camera.lifecycle_status = "ACTIVE"
-
-    record_assignment_audit(
+    camera = await set_camera_active_state(
         db,
+        camera,
+        is_active=bool(data.is_active),
         actor_user_id=admin.id,
-        camera_id=camera.id,
-        action="camera_activated" if camera.is_active else "camera_deactivated",
-        details={"lifecycle_status": camera.lifecycle_status},
     )
-    db.commit()
-    db.refresh(camera)
-
-    if not camera.is_active:
-        await camera_relay_hub.disconnect_all_viewers(camera.id, reason="Camera deactivated")
-        stream_token_store.revoke(camera_id=camera.id)
-
-    payload = {
-        "id": camera.id,
-        "camera_name": camera.camera_name,
-        "is_active": camera.is_active,
-        "is_online": camera.is_online,
-        "lifecycle_status": camera.lifecycle_status,
-    }
-    event_bus.publish_event("camera.updated", {"camera": payload}, roles=["super_admin", "admin", "user"])
     return {
         "message": f"Camera '{camera.camera_name}' {'activated' if camera.is_active else 'deactivated'}",
-        "camera": payload,
+        "camera": serialize_camera(camera),
     }
 
 
@@ -1015,36 +980,19 @@ def verify_scoped_camera_by_admin(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    """Allow Admin to verify a camera inside their explicit assigned scope."""
+    """Allow Admin to verify a camera via shared camera_service."""
     _require_admin_camera_access(db, admin, camera_id)
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if not camera:
         raise HTTPException(status_code=404, detail="Camera not found")
 
-    camera.verified_at = datetime.now(timezone.utc)
-    camera.verified_by = admin.id
-    camera.lifecycle_status = "ACTIVE" if activate else "VERIFIED"
-    if activate:
-        camera.is_active = True
-    record_assignment_audit(
+    camera = verify_camera_record(
         db,
+        camera,
+        activate=activate,
         actor_user_id=admin.id,
-        camera_id=camera.id,
-        action="camera_verified_activated" if activate else "camera_verified",
-        details={"lifecycle_status": camera.lifecycle_status},
     )
-    db.commit()
-    db.refresh(camera)
-    payload = {
-        "id": camera.id,
-        "camera_name": camera.camera_name,
-        "is_active": camera.is_active,
-        "is_online": camera.is_online,
-        "lifecycle_status": camera.lifecycle_status,
-        "verified_at": camera.verified_at,
-    }
-    event_bus.publish_event("camera.updated", {"camera": payload}, roles=["super_admin", "admin"])
-    return {"message": f"Camera '{camera.camera_name}' verified", "camera": payload}
+    return {"message": f"Camera '{camera.camera_name}' verified", "camera": serialize_camera(camera)}
 
 
 @router.get("/audit/history")

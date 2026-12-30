@@ -272,6 +272,23 @@ def get_camera_stream_health(
     """
     transport_mode = (getattr(camera, "transport_mode", None) or "").strip().lower()
     stream_url = getattr(camera, "stream_url", None)
+    if transport_mode == "simulation":
+        from app.core.config import settings
+        sim_enabled = bool(getattr(settings, "DEMO_SIMULATION_ENABLED", False))
+        return {
+            "stream_url": None,
+            "health_url": None,
+            "stream_url_status": "simulated" if sim_enabled else "simulation_disabled",
+            "health_status": "SIMULATED" if sim_enabled else STATUS_OFFLINE,
+            "is_online": sim_enabled and bool(getattr(camera, "is_active", True)),
+            "camera_connected": sim_enabled and bool(getattr(camera, "is_active", True)),
+            "simulated": True,
+            "capture_fps": None,
+            "resolution": None,
+            "stream_started_by_admin": False,
+            "last_heartbeat_at": _utc_now_iso() if sim_enabled else None,
+            "error": None if sim_enabled else "Local demo simulation adapter is disabled",
+        }
     if transport_mode == "relay" and not (stream_url and derive_health_url(stream_url) is not None):
         from app.services.camera_relay import camera_relay_hub
         snap = camera_relay_hub.get_camera_health_snapshot(camera.id)

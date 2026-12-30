@@ -4,14 +4,17 @@ import { PreferencesProvider } from './context/PreferencesContext'
 import { CameraStreamProvider } from './context/CameraStreamContext'
 import { AUTH_API_BASE_URL } from './config/apiConfig'
 import { wsService } from './services/wsService'
+import { resetAuthSessionState } from './services/apiService'
 import { cameraStreamManager } from './services/cameraStreamManager'
 import AuthPage from './pages/AuthPage'
+import AcceptInvitationPage from './pages/AcceptInvitationPage'
 import AdminDashboard from './pages/AdminDashboard'
 import SuperAdminDashboard from './pages/SuperAdminDashboard'
 import UserDashboard from './pages/UserDashboard'
 
 function App() {
   const [authNotice, setAuthNotice] = useState('')
+  const [authPath, setAuthPath] = useState(() => window.location.pathname)
   const [session, setSession] = useState(() => {
     const accessToken = sessionStorage.getItem('access_token')
     const role = sessionStorage.getItem('role')
@@ -28,11 +31,13 @@ function App() {
       username: sessionStorage.getItem('username') || '',
       user_id: sessionStorage.getItem('user_id') || '',
       role,
+      can_create_inspectors: sessionStorage.getItem('can_create_inspectors') === 'true',
     }
   })
 
   useEffect(() => {
     const handleExpired = (event) => {
+      resetAuthSessionState()
       cameraStreamManager.destroyAll()
       wsService.disconnect()
       sessionStorage.clear()
@@ -41,10 +46,23 @@ function App() {
       setSession(null)
     }
     window.addEventListener('auth-expired', handleExpired)
-    return () => window.removeEventListener('auth-expired', handleExpired)
+    const handlePopState = () => setAuthPath(window.location.pathname)
+    window.addEventListener('popstate', handlePopState)
+    return () => {
+      window.removeEventListener('auth-expired', handleExpired)
+      window.removeEventListener('popstate', handlePopState)
+    }
   }, [])
 
+  function navigateAuth(path) {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path)
+    }
+    setAuthPath(path)
+  }
+
   function handleLogin(result) {
+    resetAuthSessionState()
     setAuthNotice('')
     const nextSession = {
       access_token: result.access_token,
@@ -52,16 +70,19 @@ function App() {
       username: result.username || '',
       user_id: result.user_id || '',
       role: result.role,
+      can_create_inspectors: Boolean(result.can_create_inspectors),
     }
     sessionStorage.setItem('access_token', nextSession.access_token)
     sessionStorage.setItem('refresh_token', nextSession.refresh_token)
     sessionStorage.setItem('username', nextSession.username)
     sessionStorage.setItem('user_id', String(nextSession.user_id))
     sessionStorage.setItem('role', nextSession.role)
+    sessionStorage.setItem('can_create_inspectors', String(nextSession.can_create_inspectors))
     setSession(nextSession)
   }
 
   async function handleLogout() {
+    resetAuthSessionState()
     cameraStreamManager.destroyAll()
     wsService.disconnect()
     const token = sessionStorage.getItem('access_token')
@@ -87,7 +108,15 @@ function App() {
       <PreferencesProvider>
         <CameraStreamProvider session={session}>
           {!session ? (
-            <AuthPage onLogin={handleLogin} initialNotice={authNotice} />
+            authPath === '/accept-invitation' ? (
+              <AcceptInvitationPage onGoToLogin={() => navigateAuth('/')} />
+            ) : (
+              <AuthPage
+                onLogin={handleLogin}
+                onOpenInvitation={() => navigateAuth('/accept-invitation')}
+                initialNotice={authNotice}
+              />
+            )
           ) : session.role === 'super_admin' ? (
             <SuperAdminDashboard session={session} onLogout={handleLogout} />
           ) : session.role === 'admin' ? (

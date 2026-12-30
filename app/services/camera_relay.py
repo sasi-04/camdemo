@@ -76,6 +76,8 @@ class CameraRelayHub:
         self._rtsp_configs: dict[int, dict[str, Any]] = {}
         # Isolated per-(user_id, camera_id) visual override profiles (never touch hardware!)
         self._user_visual_profiles: dict[tuple[int, int], dict[str, Any]] = {}
+        # Per-camera lock to serialize hardware parameter writes so concurrent requests never race.
+        self._camera_param_locks: dict[int, asyncio.Lock] = {}
 
     def _get_or_create_state(self, camera_id: int) -> RelayCameraState:
         state = self._cameras.get(camera_id)
@@ -620,37 +622,45 @@ class CameraRelayHub:
         value: Any,
         timeout: Optional[float] = None,
     ) -> dict[str, Any]:
+        cid = int(camera_id)
         async with self._lock:
-            agent_ws = self._agent_ws
-            state = self._cameras.get(int(camera_id))
-            if agent_ws is None:
-                return {"ok": False, "status": "pending_agent_offline", "error": "Camera agent is offline"}
-            if state is None or not state.camera_connected:
-                return {"ok": False, "status": "camera_offline", "error": "Physical camera is disconnected"}
-            req_id = str(uuid.uuid4())
-            loop = asyncio.get_running_loop()
-            fut: asyncio.Future[dict[str, Any]] = loop.create_future()
-            self._pending_acks[req_id] = fut
+            cam_lock = self._camera_param_locks.get(cid)
+            if cam_lock is None:
+                cam_lock = asyncio.Lock()
+                self._camera_param_locks[cid] = cam_lock
 
-        ok = await self._send_agent_json(agent_ws, {
-            "type": "set_parameter",
-            "request_id": req_id,
-            "camera_id": int(camera_id),
-            "key": key,
-            "value": value,
-        })
-        if not ok:
+        async with cam_lock:
             async with self._lock:
-                self._pending_acks.pop(req_id, None)
-            return {"ok": False, "status": "send_failed", "error": "Unable to send command to camera agent"}
+                agent_ws = self._agent_ws
+                state = self._cameras.get(cid)
+                if agent_ws is None:
+                    return {"ok": False, "status": "pending_agent_offline", "error": "Camera agent is offline"}
+                if state is None or not state.camera_connected:
+                    return {"ok": False, "status": "camera_offline", "error": "Physical camera is disconnected"}
+                req_id = str(uuid.uuid4())
+                loop = asyncio.get_running_loop()
+                fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+                self._pending_acks[req_id] = fut
 
-        eff_timeout = float(timeout if timeout is not None else settings.CAMERA_PARAMETER_ACK_TIMEOUT_SECONDS)
-        try:
-            return await asyncio.wait_for(fut, timeout=eff_timeout)
-        except asyncio.TimeoutError:
-            async with self._lock:
-                self._pending_acks.pop(req_id, None)
-            return {"ok": False, "status": "timeout", "error": "Timed out waiting for camera hardware ACK"}
+            ok = await self._send_agent_json(agent_ws, {
+                "type": "set_parameter",
+                "request_id": req_id,
+                "camera_id": cid,
+                "key": key,
+                "value": value,
+            })
+            if not ok:
+                async with self._lock:
+                    self._pending_acks.pop(req_id, None)
+                return {"ok": False, "status": "send_failed", "error": "Unable to send command to camera agent"}
+
+            eff_timeout = float(timeout if timeout is not None else settings.CAMERA_PARAMETER_ACK_TIMEOUT_SECONDS)
+            try:
+                return await asyncio.wait_for(fut, timeout=eff_timeout)
+            except asyncio.TimeoutError:
+                async with self._lock:
+                    self._pending_acks.pop(req_id, None)
+                return {"ok": False, "status": "timeout", "error": "Timed out waiting for camera hardware ACK"}
 
     def resolve_ack(self, request_id: str, payload: dict[str, Any]) -> None:
         fut = self._pending_acks.pop(request_id, None)

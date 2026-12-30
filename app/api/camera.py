@@ -6,7 +6,7 @@ from app.models.user import User
 from app.models.camera import Camera, USER_VISIBLE_LIFECYCLE_STATUSES
 from app.models.camera_assignment import CameraAssignment
 from app.models.camera_parameter_permission import CameraParameterPermission
-from app.services import camera_health_service
+from app.services import admin_operations_service, camera_health_service
 
 
 router = APIRouter()
@@ -53,10 +53,14 @@ def get_my_cameras(
     for assignment, camera in assignments:
         if camera.id in seen_camera_ids:
             continue
+        if getattr(camera, "bus_id", None) is not None:
+            ok, _reason = admin_operations_service.check_inspector_camera_fleet_scope(db, current_user.id, camera.id)
+            if not ok:
+                continue
         seen_camera_ids.add(camera.id)
         transport_mode = getattr(camera, "transport_mode", "relay") or "relay"
         stream_health = camera_health_service.get_camera_stream_health(camera, db=None)
-        if transport_mode == "relay":
+        if transport_mode in ("relay", "simulation"):
             is_online = bool(stream_health.get("is_online"))
         else:
             is_online = getattr(camera, "is_online", False) is not False
@@ -71,6 +75,7 @@ def get_my_cameras(
                 "connection_method": getattr(camera, "connection_method", "agent_relay"),
                 "lifecycle_status": getattr(camera, "lifecycle_status", "ACTIVE"),
                 "transport_mode": transport_mode,
+                "simulated": bool(stream_health.get("simulated", False)) or transport_mode == "simulation",
                 # Never expose raw/public RTSP/camera URLs or IP addresses to normal users.
                 "stream_url": None,
                 "status": assignment.status,

@@ -43,7 +43,7 @@
   position: relative;
   aspect-ratio: 16 / 9;
   width: 100%;
-  background: #0d1014;
+  background: var(--bg-media);
   border-bottom: 1px solid var(--border-subtle);
   overflow: hidden;
 }
@@ -64,14 +64,14 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: #9aa3b2;
+  color: var(--text-on-media-muted);
   padding: 16px;
   text-align: center;
   font-size: 12px;
 }
 
 .up-preview-standby strong {
-  color: #e4e8ef;
+  color: var(--text-on-media);
   font-size: 13px;
   font-weight: 600;
 }
@@ -239,7 +239,7 @@
 .up-btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--text-on-accent);
 }
 
 .up-btn.primary:hover:not(:disabled) {
@@ -437,7 +437,7 @@
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--text-on-accent);
   border: 1px solid rgba(0, 0, 0, 0.12);
   transform: translateX(0);
   transition: transform 0.16s ease;

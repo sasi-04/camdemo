@@ -9,19 +9,26 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.camera_permissions import upsert_user_camera_permissions
-from app.api.parameter_management import validate_parameter_value
-from app.dependencies import get_current_admin, get_current_user, get_db
+from app.dependencies import get_current_admin, get_current_super_admin, get_current_user, get_db
+from app.services.parameter_service import (
+    set_parameter_active_state,
+    update_parameter_definition,
+)
 from app.models.camera_parameter import CameraParameter
 from app.models.parameter_type import ParameterType
 from app.schemas.super_admin import (
     BulkCameraParameterPermissionUpdate,
     CameraParameterPermissionItem,
 )
-from app.services import event_bus
+from app.services import admin_operations_service, event_bus
 from app.services.audit_service import record_assignment_audit
 from app.services.camera_defaults import get_hardware_support_info, validate_value_for_camera
 from app.services.camera_relay import camera_relay_hub
+from app.services.camera_simulation_adapter import is_simulation_camera, send_simulated_parameter_command
 from app.services.frame_processor import USER_OVERRIDABLE_VISUAL_KEYS, SHARED_HARDWARE_KEYS, is_visual_processor_available
+
+# Explicit simulation-only demo keys allowed for Inspector per-user editing ONLY on `demo-sim:` simulation cameras.
+_SIMULATION_ONLY_EDITABLE_KEYS: frozenset[str] = frozenset({"demo_brightness_level"})
 
 router = APIRouter(tags=["Camera Parameter Allocation"])
 
@@ -126,6 +133,10 @@ def _check_configuration_access(
         ).first()
         if not assignment:
             raise HTTPException(status_code=403, detail="Camera is not allocated to this user")
+
+        scope_ok, scope_err = admin_operations_service.check_inspector_camera_fleet_scope(db, user_id, camera_id)
+        if not scope_ok:
+            raise HTTPException(status_code=403, detail=scope_err or "Camera is outside your assigned route or bus scope")
 
         permission = db.execute(
             text(
@@ -354,6 +365,13 @@ def get_assigned_camera_parameters(
     camera_info = _check_camera(db, camera_id)
     is_online = bool(camera_info.get("is_online", False))
     capabilities = camera_info.get("hardware_capabilities") or {}
+    is_sim_cam = is_simulation_camera(
+        transport_mode=camera_info.get("transport_mode"),
+        device_identifier=camera_info.get("device_identifier"),
+    )
+    if is_sim_cam:
+        from app.core.config import settings as _cfg
+        is_online = bool(getattr(_cfg, "DEMO_SIMULATION_ENABLED", False)) and bool(camera_info.get("is_active", True))
 
     role = getattr(current_user, "role", "")
     user_id = getattr(current_user, "id", None)
@@ -375,6 +393,9 @@ def get_assigned_camera_parameters(
         ).first()
         if not allocation:
             raise HTTPException(status_code=403, detail="Camera is not allocated to this user")
+        scope_ok, scope_err = admin_operations_service.check_inspector_camera_fleet_scope(db, user_id, camera_id)
+        if not scope_ok:
+            raise HTTPException(status_code=403, detail=scope_err or "Camera is outside your assigned route or bus scope")
     elif role == "admin":
         _check_admin_camera_scope(db, current_user, camera_id)
     elif role not in ("super_admin", "admin"):
@@ -448,7 +469,10 @@ def get_assigned_camera_parameters(
         parameter = dict(row)
         param_id = int(parameter["parameter_id"])
         param_key = parameter.get("key") or ""
-        is_visual_overridable = param_key in USER_OVERRIDABLE_VISUAL_KEYS
+        is_visual_overridable = (
+            param_key in USER_OVERRIDABLE_VISUAL_KEYS
+            or (is_sim_cam and param_key in _SIMULATION_ONLY_EDITABLE_KEYS)
+        )
         camera_default_val = parameter.pop("stored_value")
         if camera_default_val is None:
             camera_default_val = parameter.get("default_value")
@@ -493,6 +517,7 @@ def get_assigned_camera_parameters(
         parameter["data_type"] = (parameter.get("configuration_schema") or {}).get("data_type")
         parameter["access_level"] = access_level
         parameter["can_edit"] = can_edit
+        parameter["simulated"] = is_sim_cam
         parameter["hardware_support"] = get_hardware_support_info(param_key, capabilities)
         result.append(parameter)
 
@@ -501,6 +526,7 @@ def get_assigned_camera_parameters(
         "camera_name": camera_info.get("camera_name"),
         "is_online": is_online,
         "transport_mode": camera_info.get("transport_mode", "relay"),
+        "simulated": is_sim_cam,
         "hardware_capabilities": capabilities,
         "visual_processor_available": is_visual_processor_available(),
         "total": len(result),
@@ -566,9 +592,18 @@ async def update_assigned_camera_parameter(
     param_key = parameter.get("key") or ""
     caller_role = getattr(current_user, "role", "")
     caller_id = int(getattr(current_user, "id", 0) or 0)
+    is_sim_cam = is_simulation_camera(
+        transport_mode=transport_mode,
+        device_identifier=camera_info.get("device_identifier"),
+    )
 
-    # Authorization gate first: normal users may only override visual parameters in their own profile.
-    if caller_role == "user" and param_key not in USER_OVERRIDABLE_VISUAL_KEYS:
+    # Authorization gate first: normal users may only override visual parameters (or demo sim key on sim cameras).
+    allowed_user_keys = (
+        USER_OVERRIDABLE_VISUAL_KEYS | _SIMULATION_ONLY_EDITABLE_KEYS
+        if is_sim_cam
+        else USER_OVERRIDABLE_VISUAL_KEYS
+    )
+    if caller_role == "user" and param_key not in allowed_user_keys:
         raise HTTPException(
             status_code=403,
             detail=(
@@ -630,6 +665,45 @@ async def update_assigned_camera_parameter(
             {"user_id": caller_id, "camera_id": camera_id, "parameter_id": parameter_id},
         ).mappings().first()
         old_user_value = prev_user_row["value"] if prev_user_row else camera_default_value
+        sim_ack: dict[str, Any] | None = None
+        if is_sim_cam:
+            sim_ack = send_simulated_parameter_command(
+                camera_id,
+                transport_mode=transport_mode,
+                device_identifier=camera_info.get("device_identifier"),
+                key=param_key,
+                value=payload.value,
+            )
+            if not sim_ack.get("ok"):
+                record_assignment_audit(
+                    db,
+                    actor_user_id=caller_id,
+                    camera_id=camera_id,
+                    action="parameter_simulated_ack_failed",
+                    parameter_ids=[parameter_id],
+                    details={
+                        "parameter_key": param_key,
+                        "requested_value": payload.value,
+                        "preserved_value": old_user_value,
+                        "status": sim_ack.get("status"),
+                        "error": sim_ack.get("error"),
+                        "simulated": True,
+                    },
+                )
+                db.commit()
+                from fastapi.responses import JSONResponse
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": sim_ack.get("error") or "Local simulation adapter rejected update.",
+                        "camera_id": camera_id,
+                        "parameter_id": parameter_id,
+                        "simulated": True,
+                        "hardware_applied": False,
+                        "hardware_status": sim_ack.get("status"),
+                        "confirmed_value": old_user_value,
+                    },
+                )
         new_value_json = json.dumps(payload.value)
         old_value_json = json.dumps(old_user_value)
         try:
@@ -673,12 +747,30 @@ async def update_assigned_camera_parameter(
                     "new_value": new_value_json,
                 },
             )
+            if sim_ack is not None:
+                record_assignment_audit(
+                    db,
+                    actor_user_id=caller_id,
+                    target_user_id=caller_id,
+                    camera_id=camera_id,
+                    action="parameter_simulated_ack",
+                    parameter_ids=[parameter_id],
+                    details={
+                        "parameter_key": param_key,
+                        "old_value": old_user_value,
+                        "new_value": payload.value,
+                        "ack_source": sim_ack.get("ack_source"),
+                        "ack_timestamp": sim_ack.get("ack_timestamp"),
+                        "simulated": True,
+                    },
+                )
             db.commit()
         except Exception:
             db.rollback()
             raise HTTPException(status_code=500, detail="Unable to save user-specific parameter value")
 
-        _sync_user_profile_to_relay(db, caller_id, camera_id)
+        if not is_sim_cam:
+            _sync_user_profile_to_relay(db, caller_id, camera_id)
 
         # STRICT PRIVACY: emit personal override event ONLY to this user's own connections.
         event_bus.publish_event(
@@ -690,6 +782,8 @@ async def update_assigned_camera_parameter(
                 "new_value": payload.value,
                 "scope": "user_override",
                 "is_overridden": True,
+                "simulated": bool(sim_ack),
+                "hardware_status": "simulated_ack" if sim_ack else "user_stream_overlay",
                 "stream_transform_applied": is_visual_processor_available(),
             },
             roles=["user"],
@@ -697,7 +791,11 @@ async def update_assigned_camera_parameter(
         )
 
         return {
-            "message": "Personal camera parameter saved (isolated to your profile and stream)",
+            "message": (
+                sim_ack["message"]
+                if sim_ack
+                else "Personal camera parameter saved (isolated to your profile and stream)"
+            ),
             "camera_id": camera_id,
             "parameter_id": parameter_id,
             "parameter_key": param_key,
@@ -708,8 +806,11 @@ async def update_assigned_camera_parameter(
             "old_value": old_user_value,
             "new_value": payload.value,
             "confirmed_value": payload.value,
+            "simulated": bool(sim_ack),
+            "ack_source": sim_ack.get("ack_source") if sim_ack else None,
+            "ack_timestamp": sim_ack.get("ack_timestamp") if sim_ack else None,
             "hardware_applied": False,
-            "hardware_status": "user_stream_overlay",
+            "hardware_status": "simulated_ack" if sim_ack else "user_stream_overlay",
             "stream_transform_applied": is_visual_processor_available(),
             "applied_value": payload.value,
             "hardware_error": None,
@@ -724,9 +825,49 @@ async def update_assigned_camera_parameter(
     hw_error = None
     confirmed_value: Any = payload.value
 
+    if is_sim_cam:
+        sim_ack = send_simulated_parameter_command(
+            camera_id,
+            transport_mode=transport_mode,
+            device_identifier=camera_info.get("device_identifier"),
+            key=param_key,
+            value=payload.value,
+        )
+        if not sim_ack.get("ok"):
+            record_assignment_audit(
+                db,
+                actor_user_id=getattr(current_user, "id", None),
+                camera_id=camera_id,
+                action="parameter_simulated_ack_failed",
+                parameter_ids=[parameter_id],
+                details={
+                    "parameter_key": param_key,
+                    "requested_value": payload.value,
+                    "preserved_value": old_value,
+                    "status": sim_ack.get("status"),
+                    "error": sim_ack.get("error"),
+                    "simulated": True,
+                },
+            )
+            db.commit()
+            from fastapi.responses import JSONResponse
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": sim_ack.get("error") or "Local simulation adapter rejected update.",
+                    "camera_id": camera_id,
+                    "parameter_id": parameter_id,
+                    "simulated": True,
+                    "hardware_applied": False,
+                    "hardware_status": sim_ack.get("status"),
+                    "confirmed_value": old_value,
+                },
+            )
+        hw_status = "simulated_ack"
+        confirmed_value = sim_ack.get("applied_value", payload.value)
     # Hardware-first guarantee: for relay cameras with a bound physical device,
     # apply to real hardware and await readback ACK BEFORE persisting to PostgreSQL.
-    if transport_mode == "relay" and camera_info.get("device_identifier"):
+    elif transport_mode == "relay" and camera_info.get("device_identifier"):
         ack = await camera_relay_hub.send_parameter_command(
             camera_id,
             key=param_key,
@@ -736,6 +877,26 @@ async def update_assigned_camera_parameter(
         hw_status = str(ack.get("status") or ("applied" if hw_applied else "failed"))
         hw_error = ack.get("error")
         if not hw_applied:
+            record_assignment_audit(
+                db,
+                actor_user_id=getattr(current_user, "id", None),
+                camera_id=camera_id,
+                action="parameter_hardware_update_failed",
+                parameter_ids=[parameter_id],
+                details={
+                    "resource_type": "camera_parameter",
+                    "resource_id": parameter_id,
+                    "parameter_id": parameter_id,
+                    "parameter_name": parameter.get("name"),
+                    "parameter_key": param_key,
+                    "requested_value": payload.value,
+                    "preserved_value": old_value,
+                    "hardware_status": hw_status,
+                    "error": hw_error,
+                    "result": "failed",
+                },
+            )
+            db.commit()
             http_status = 409 if hw_status in ("pending_agent_offline", "camera_offline", "agent_disconnected") else (
                 422 if hw_status in ("unsupported", "out_of_range") else 502
             )
@@ -821,13 +982,19 @@ async def update_assigned_camera_parameter(
             "parameter_key": param_key,
             "new_value": confirmed_value,
             "scope": "default",
+            "simulated": is_sim_cam,
             "hardware_applied": hw_applied,
+            "hardware_status": hw_status,
         },
         roles=["super_admin", "admin", "user"],
     )
 
     return {
-        "message": "Camera default parameter applied and saved" if hw_applied else "Camera default parameter updated successfully",
+        "message": (
+            "SIMULATED ACK — DEMO ONLY (no physical hardware connected)."
+            if hw_status == "simulated_ack"
+            else ("Camera default parameter applied and saved" if hw_applied else "Camera default parameter updated successfully")
+        ),
         "camera_id": camera_id,
         "parameter_id": parameter_id,
         "parameter_key": param_key,
@@ -836,9 +1003,10 @@ async def update_assigned_camera_parameter(
         "new_value": confirmed_value,
         "confirmed_value": confirmed_value,
         "camera_default_value": confirmed_value,
+        "simulated": is_sim_cam,
         "hardware_applied": hw_applied,
         "hardware_status": hw_status,
-        "applied_value": confirmed_value if hw_applied else None,
+        "applied_value": confirmed_value if (hw_applied or hw_status == "simulated_ack") else None,
         "hardware_error": hw_error,
     }
 
@@ -1032,6 +1200,26 @@ async def update_assigned_camera_resolution_pair(
         hw_status = str(ack.get("status") or ("applied" if hw_applied else "failed"))
         hw_error = ack.get("error")
         if not hw_applied:
+            record_assignment_audit(
+                db,
+                actor_user_id=getattr(current_user, "id", None),
+                camera_id=camera_id,
+                action="parameter_hardware_update_failed",
+                parameter_ids=[int(w_param["id"]), int(h_param["id"])],
+                details={
+                    "resource_type": "camera_parameter",
+                    "resource_id": int(w_param["id"]),
+                    "parameter_id": int(w_param["id"]),
+                    "parameter_name": "Resolution",
+                    "parameter_key": "resolution",
+                    "requested_value": {"width": target_w, "height": target_h},
+                    "preserved_value": {"width": old_w, "height": old_h},
+                    "hardware_status": hw_status,
+                    "error": hw_error,
+                    "result": "failed",
+                },
+            )
+            db.commit()
             http_status = 409 if hw_status in ("pending_agent_offline", "camera_offline", "agent_disconnected") else (
                 422 if hw_status in ("unsupported", "out_of_range") else 502
             )
@@ -1303,45 +1491,11 @@ def update_admin_parameter_definition(
     parameter_id: int,
     payload: AdminParameterDefinitionUpdate,
     db: Session = Depends(get_db),
-    current_user: Any = Depends(get_current_admin),
+    current_user: Any = Depends(get_current_super_admin),
 ):
-    """Update an existing global parameter definition (Admin and Super Admin)."""
+    """Legacy compatibility alias: editing global parameter definitions is Super Admin only."""
     values = payload.model_dump(exclude_unset=True)
-    if not values:
-        raise HTTPException(status_code=400, detail="No parameter changes were supplied")
-
-    parameter = db.query(CameraParameter).filter(CameraParameter.id == parameter_id).first()
-    if not parameter:
-        raise HTTPException(status_code=404, detail="Parameter definition not found")
-
-    target_type_id = (
-        values["parameter_type_id"]
-        if "parameter_type_id" in values and values["parameter_type_id"] is not None
-        else parameter.parameter_type_id
-    )
-    parameter_type = (
-        db.query(ParameterType)
-        .filter(ParameterType.id == target_type_id, ParameterType.is_active.is_(True))
-        .first()
-    )
-    if not parameter_type:
-        raise HTTPException(status_code=404, detail="Active parameter type not found")
-
-    new_value = values.get("default_value", parameter.default_value)
-    new_rules = values.get("validation_rules", parameter.validation_rules)
-    new_options = values.get("options", parameter.options)
-    validate_parameter_value(new_value, parameter_type, new_rules, new_options)
-
-    for field, value in values.items():
-        if hasattr(parameter, field):
-            setattr(parameter, field, value)
-
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to update parameter definition")
-
+    update_parameter_definition(db, parameter_id, values)
     return {
         "message": "Parameter definition updated successfully",
         "parameter_id": parameter_id,
@@ -1352,36 +1506,10 @@ def update_admin_parameter_definition(
 def activate_admin_parameter_definition(
     parameter_id: int,
     db: Session = Depends(get_db),
-    current_user: Any = Depends(get_current_admin),
+    current_user: Any = Depends(get_current_super_admin),
 ):
-    parameter = db.query(CameraParameter).filter(CameraParameter.id == parameter_id).first()
-    if not parameter:
-        raise HTTPException(status_code=404, detail="Parameter definition not found")
-
-    parameter_type = (
-        db.query(ParameterType)
-        .filter(ParameterType.id == parameter.parameter_type_id, ParameterType.is_active.is_(True))
-        .first()
-    )
-    if not parameter_type:
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot activate parameter because its parameter type is inactive",
-        )
-
-    validate_parameter_value(
-        parameter.default_value,
-        parameter_type,
-        parameter.validation_rules,
-        parameter.options,
-    )
-    parameter.is_active = True
-
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to activate parameter")
+    """Legacy compatibility alias: activating global parameter definitions is Super Admin only."""
+    set_parameter_active_state(db, parameter_id, is_active=True)
     return {"message": "Parameter activated successfully", "parameter_id": parameter_id}
 
 
@@ -1389,30 +1517,19 @@ def activate_admin_parameter_definition(
 def deactivate_admin_parameter_definition(
     parameter_id: int,
     db: Session = Depends(get_db),
-    current_user: Any = Depends(get_current_admin),
+    current_user: Any = Depends(get_current_super_admin),
 ):
-    result = db.execute(
-        text("UPDATE camera_parameters SET is_active = FALSE, updated_at = NOW() WHERE id = :parameter_id"),
-        {"parameter_id": parameter_id},
-    )
-    if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail="Parameter definition not found")
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to deactivate parameter")
+    """Legacy compatibility alias: deactivating global parameter definitions is Super Admin only."""
+    set_parameter_active_state(db, parameter_id, is_active=False)
     return {"message": "Parameter deactivated successfully", "parameter_id": parameter_id}
 
 
 @router.get("/admin/policies")
 def get_admin_role_policies(
     db: Session = Depends(get_db),
-    current_user: Any = Depends(get_current_admin),
+    current_user: Any = Depends(get_current_super_admin),
 ):
     """Legacy route retained for compatibility; only Super Admin may read policies."""
-    if getattr(current_user, "role", "") != "super_admin":
-        raise HTTPException(status_code=403, detail="Only Super Admin can manage Admin role access policies")
 
     rows = db.execute(
         text(
@@ -1432,10 +1549,8 @@ def update_admin_role_policy(
     parameter_id: int,
     payload: AdminParameterPolicyUpdate,
     db: Session = Depends(get_db),
-    current_user: Any = Depends(get_current_admin),
+    current_user: Any = Depends(get_current_super_admin),
 ):
-    if getattr(current_user, "role", "") != "super_admin":
-        raise HTTPException(status_code=403, detail="Only Super Admin can manage Admin role access policies")
     if payload.role != "admin":
         raise HTTPException(status_code=403, detail="Only the Admin role policy can be managed here")
 

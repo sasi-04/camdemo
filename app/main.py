@@ -1,5 +1,6 @@
 
 import logging
+import re
 import time
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from app.api.router import api_router
-from app.dependencies import get_db, get_current_user, get_current_admin
+from app.dependencies import get_db, get_current_user, get_current_admin, get_current_super_admin
 from app.db.database import Base, engine
 
 # Existing database models
@@ -34,6 +35,18 @@ from app.models.camera_parameter_permission import CameraParameterPermission
 from app.models.configuration_log import ConfigurationLog
 from app.models.assignment_audit_log import AssignmentAuditLog
 
+# Fleet management foundation models (Phase 2B — schema owned by Alembic)
+from app.models.route import Route
+from app.models.bus import Bus, BusRouteAssignment
+from app.models.validator_device import ValidatorDevice
+from app.models.jetson_device import JetsonDevice
+from app.models.camera_bus_assignment import CameraBusAssignment
+from app.models.feds_camera_selection import FedsCameraSelection, FedsCameraSelectionHistory
+from app.models.inspector_fleet_assignment import (
+    InspectorBusAssignment,
+    InspectorRouteAssignment,
+)
+
 from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.core.origins import get_cors_allowed_origins
@@ -53,6 +66,7 @@ def ensure_schema_columns() -> None:
     """Safely ensure new optional columns exist on pre-existing databases."""
     statements = [
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_create_inspectors BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS ip_address VARCHAR(45)",
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS stream_url VARCHAR(255)",
         "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS is_online BOOLEAN NOT NULL DEFAULT TRUE",
@@ -90,9 +104,11 @@ def ensure_schema_columns() -> None:
             conn.execute(text(stmt))
 
 
-# Register all database models and create missing tables
-Base.metadata.create_all(bind=engine)
-ensure_schema_columns()
+# Alembic owns migration DDL by default. Set RUN_STARTUP_DDL=true only for
+# ephemeral local/dev environments that intentionally bypass Alembic.
+if settings.RUN_STARTUP_DDL:
+    Base.metadata.create_all(bind=engine)
+    ensure_schema_columns()
 
 
 # Create FastAPI application (API docs disabled in production unless ENABLE_API_DOCS=true)
@@ -130,10 +146,13 @@ app.add_exception_handler(
 )
 
 
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
 @app.middleware("http")
 async def record_request_metrics(request: Request, call_next):
     incoming_id = (request.headers.get("X-Request-ID") or "").strip()
-    req_id = incoming_id[:64] if incoming_id else str(uuid4())
+    req_id = incoming_id if _SAFE_REQUEST_ID_RE.fullmatch(incoming_id) else str(uuid4())
     request.state.request_id = req_id
     t0 = time.perf_counter()
     try:
@@ -141,6 +160,15 @@ async def record_request_metrics(request: Request, call_next):
         duration_ms = (time.perf_counter() - t0) * 1000.0
         record_api_request(duration_ms, response.status_code)
         response.headers["X-Request-ID"] = req_id
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if request.url.path.startswith("/api/v1/auth/"):
+            response.headers.setdefault("Cache-Control", "no-store, private")
+            response.headers.setdefault("Pragma", "no-cache")
+        forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+        if request.url.scheme == "https" or forwarded_proto == "https":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response
     except Exception:
         duration_ms = (time.perf_counter() - t0) * 1000.0
@@ -211,11 +239,11 @@ def health(db: Session = Depends(get_db)):
         }
 
 
-# Protected users endpoint (Admin / Super Admin only)
+# Protected users endpoint (Super Admin only)
 @app.get("/users")
 def get_users(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_admin)
+    current_user: User = Depends(get_current_super_admin)
 ):
     logger.info(
         "Users endpoint accessed by user ID: %s",

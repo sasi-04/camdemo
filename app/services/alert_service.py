@@ -52,9 +52,9 @@ def evaluate_alerts(db: Session) -> dict[str, Any]:
         raw_alerts.append({
             "alert_id": "mqtt-disconnected",
             "severity": "critical",
-            "title": "EMQX MQTT subscriber disconnected",
+            "title": "MQTT subscriber disconnected",
             "description": f"Broker {mqtt_status.get('broker_host')}:{mqtt_status.get('broker_port')} is disconnected.",
-            "source": "EMQX / MQTT",
+            "source": "MQTT Broker",
             "timestamp": now_iso,
         })
 

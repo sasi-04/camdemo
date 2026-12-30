@@ -1,9 +1,12 @@
+export { AccessDeniedView } from './AccessDeniedView'
 export { Badge } from './Badge'
+export { BrandLogo } from './BrandLogo'
 export { Button } from './Button'
 export { DataTable } from './DataTable'
 export { Dialog } from './Dialog'
 export { Input } from './Input'
 export { MetricCard } from './MetricCard'
+export { ModulePlaceholder } from './ModulePlaceholder'
 export { PageHeader } from './PageHeader'
 export { SectionHeading } from './SectionHeading'
 export { Select } from './Select'
@@ -23,4 +26,3 @@ export {
   getTimeRangeCutoff,
 } from './TimeRangeFilter'
 export { Tooltip } from './Tooltip'
-export { BrandLogo } from './BrandLogo'

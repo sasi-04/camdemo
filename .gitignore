@@ -5,6 +5,7 @@ venv/
 .venv/
 .demo-venv/
 .demo-backup/
+.demo-local-credentials.json
 demo_frames/
 __pycache__/
 *.py[cod]

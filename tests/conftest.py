@@ -39,6 +39,7 @@ def _configure_test_env() -> tuple[str, str, str]:
     os.environ["JWT_SECRET"] = jwt_secret
     os.environ.setdefault("REDIS_SOCKET_CONNECT_TIMEOUT", "0.2")
     os.environ.setdefault("REDIS_SOCKET_TIMEOUT", "0.5")
+    os.environ.setdefault("RUN_STARTUP_DDL", "false")
     return pg_user, pg_pass, test_db_url
 
 

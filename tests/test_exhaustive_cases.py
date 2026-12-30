@@ -1,4 +1,5 @@
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.core.rate_limiter import limiter
 from app.models.camera_assignment import CameraAssignment
@@ -19,7 +20,7 @@ def _headers(token: str) -> dict[str, str]:
 
 # 1. RBAC Endpoint Access Matrix (13 endpoints x 4 auth states = 52 cases)
 RBAC_GET_MATRIX = [
-    ("/users", 401, 403, 200, 200),
+    ("/users", 401, 403, 403, 200),
     ("/api/v1/passenger/validations", 401, 403, 200, 200),
     ("/api/v1/camera/my-cameras", 401, 200, 200, 200),
     ("/api/v1/admin/users", 401, 403, 200, 200),
@@ -29,7 +30,7 @@ RBAC_GET_MATRIX = [
     ("/api/v1/admin/parameter-types", 401, 403, 200, 200),
     ("/api/v1/admin/policies", 401, 403, 403, 200),
     ("/api/v1/super-admin/parameter-types", 401, 403, 403, 200),
-    ("/api/v1/super-admin/parameters", 401, 403, 403, 200),
+    ("/api/v1/super-admin/parameters", 401, 403, 200, 200),
     ("/api/v1/super-admin/policies", 401, 403, 403, 200),
     ("/api/v1/super-admin/camera-permissions", 401, 403, 403, 200),
 ]
@@ -108,9 +109,11 @@ def test_blocking_camera_immediately_revokes_all_user_access_even_with_duplicate
         headers=_headers(sa["access_token"]),
         json={"camera_ids": [1]},
     ).status_code == 200
-    # Simulate a legacy duplicate assignment row in DB to ensure block handles all rows
-    db_session.add(CameraAssignment(user_id=3, camera_id=1, status="allocated"))
-    db_session.commit()
+    # DB uniqueness constraint (uq_camera_assignments_user_camera) now prevents duplicate rows
+    with pytest.raises(IntegrityError):
+        db_session.add(CameraAssignment(user_id=3, camera_id=1, status="allocated"))
+        db_session.commit()
+    db_session.rollback()
 
     assert client.put(
         "/api/v1/admin/cameras/1/parameter-assignments",
@@ -201,13 +204,14 @@ def test_registration_cases(client, username, password, full_name, phone, age, e
             "age": age,
         },
     )
-    assert resp.status_code == expected
+    # Public self-registration is disabled: all registration attempts return HTTP 403
+    assert resp.status_code == 403
 
 
 # 7. Write RBAC Matrix across Admin / Super Admin Endpoints (8 endpoints x 3 roles = 24 assertions)
 RBAC_WRITE_MATRIX = [
-    ("POST", "/api/v1/super-admin/cameras", {"camera_name": "CAM 88", "is_active": True}, 403, 403, 201),
-    ("PATCH", "/api/v1/super-admin/cameras/1/deactivate", None, 403, 403, 200),
+    ("POST", "/api/v1/super-admin/cameras", {"camera_name": "CAM 88", "is_active": True}, 403, 201, 201),
+    ("PATCH", "/api/v1/super-admin/cameras/1/deactivate", None, 403, 200, 200),
     ("POST", "/api/v1/super-admin/parameter-types", {"name": "NewType", "control_type": "text", "configuration_schema": {"data_type": "string"}}, 403, 403, 201),
     ("POST", "/api/v1/super-admin/parameters", {"name": "NewParam", "key": "new_param_rbac", "parameter_type_id": 1, "default_value": True}, 403, 403, 201),
     ("DELETE", "/api/v1/super-admin/parameters/1", None, 403, 403, 200),
@@ -223,12 +227,16 @@ def test_rbac_write_matrix(client, method, path, body, user_code, admin_code, sa
     ad = _login(client, "admin_test", "Admin@123")
     sa = _login(client, "superadmin_test", "Super@123")
 
-    for token, expected in [
+    for idx, (token, expected) in enumerate([
         (us["access_token"], user_code),
         (ad["access_token"], admin_code),
         (sa["access_token"], sa_code),
-    ]:
-        resp = client.request(method, path, headers=_headers(token), json=body)
+    ]):
+        req_body = body
+        if method == "POST" and path == "/api/v1/super-admin/cameras" and isinstance(body, dict) and idx == 2:
+            # Use a distinct camera name for Super Admin after Admin creation succeeds (name must remain unique)
+            req_body = {**body, "camera_name": f"{body['camera_name']} SA"}
+        resp = client.request(method, path, headers=_headers(token), json=req_body)
         assert resp.status_code == expected, f"{method} {path} -> {resp.status_code}: {resp.text}"
 
 
@@ -246,9 +254,17 @@ ADMIN_EDIT_VALIDATION_CASES = [
 @pytest.mark.parametrize("param_id,payload,expected", ADMIN_EDIT_VALIDATION_CASES)
 def test_admin_parameter_edit_validation_matrix(client, param_id, payload, expected):
     ad = _login(client, "admin_test", "Admin@123")
-    resp = client.patch(
+    sa = _login(client, "superadmin_test", "Super@123")
+    # Admin is denied (403) editing global parameter definitions
+    assert client.patch(
         f"/api/v1/admin/parameters/{param_id}",
         headers=_headers(ad["access_token"]),
+        json=payload,
+    ).status_code == 403
+    # Super Admin edit validation bounds remain strictly enforced
+    resp = client.patch(
+        f"/api/v1/admin/parameters/{param_id}",
+        headers=_headers(sa["access_token"]),
         json=payload,
     )
     assert resp.status_code == expected
@@ -275,7 +291,8 @@ def test_clearing_camera_parameter_assignments_and_reassignment(client):
 USER_PERM_VALIDATION_CASES = [
     ("/api/v1/super-admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "view"}, 200),
     ("/api/v1/super-admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "none"}, 200),
-    ("/api/v1/super-admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "edit"}, 422),
+    ("/api/v1/super-admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "edit"}, 200),
+    ("/api/v1/super-admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "invalid"}, 422),
     ("/api/v1/super-admin/camera-permissions", {"user_id": 2, "camera_id": 1, "parameter_id": 1, "access_level": "view"}, 404),  # admin user
     ("/api/v1/super-admin/camera-permissions", {"user_id": 1, "camera_id": 1, "parameter_id": 1, "access_level": "view"}, 404),  # super_admin user
     ("/api/v1/super-admin/camera-permissions", {"user_id": 3, "camera_id": 2, "parameter_id": 1, "access_level": "view"}, 403),  # unallocated cam
@@ -283,7 +300,8 @@ USER_PERM_VALIDATION_CASES = [
     ("/api/v1/super-admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 6, "access_level": "view"}, 403),  # unassigned param
     ("/api/v1/admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "view"}, 200),
     ("/api/v1/admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "none"}, 200),
-    ("/api/v1/admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "edit"}, 422),
+    ("/api/v1/admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "edit"}, 200),
+    ("/api/v1/admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 1, "access_level": "invalid"}, 422),
     ("/api/v1/admin/camera-permissions", {"user_id": 3, "camera_id": 1, "parameter_id": 6, "access_level": "view"}, 403),
 ]
 

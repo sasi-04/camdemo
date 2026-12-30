@@ -31,10 +31,17 @@ def _authenticate_ws_user(token: str) -> tuple[User | None, int]:
     if not token:
         return None, 4401
     try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=["HS256"])
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET,
+            algorithms=["HS256"],
+            options={"require": ["sub", "type", "exp", "iat", "jti"]},
+        )
         if payload.get("type") != "access":
             return None, 4401
         user_id = int(payload.get("sub"))
+        if user_id <= 0:
+            return None, 4401
     except (jwt.InvalidTokenError, TypeError, ValueError):
         return None, 4401
 

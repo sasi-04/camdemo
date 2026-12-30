@@ -28,55 +28,12 @@ password_hash = PasswordHash.recommended()
 # ==========================================
 
 @router.post("/register")
-def register(
-    request: Request,
-    data: UserRegister,
-    db: Session = Depends(get_db)
-):
-    existing_user = db.query(User).filter(
-        User.username == data.username
-    ).first()
-
-    if existing_user:
-        raise HTTPException(
-            status_code=409,
-            detail="Username already exists"
-        )
-
-    existing_phone = db.query(User).filter(
-        User.phone_number == data.phone_number
-    ).first()
-
-    if existing_phone:
-        raise HTTPException(
-            status_code=409,
-            detail="Phone number already registered"
-        )
-
-    new_user = User(
-        username=data.username,
-        password_hash=password_hash.hash(data.password),
-        full_name=data.full_name,
-        phone_number=data.phone_number,
-        age=data.age,
-        role="user"
+def register(request: Request):
+    """Public self-registration is disabled; accounts must be provisioned via authorized admin invitation."""
+    raise HTTPException(
+        status_code=403,
+        detail="Public self-registration is disabled. Contact an administrator for an invitation.",
     )
-
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-
-    return {
-        "message": "Registration successful",
-        "user": {
-            "id": new_user.id,
-            "username": new_user.username,
-            "full_name": new_user.full_name,
-            "phone_number": new_user.phone_number,
-            "age": new_user.age,
-            "role": new_user.role
-        }
-    }
 
 
 # ==========================================
@@ -127,7 +84,7 @@ def login(
             refresh_token,
             settings.JWT_SECRET,
             algorithms=["HS256"],
-            options={"require": ["sub", "jti", "exp", "type"]}
+            options={"require": ["sub", "jti", "exp", "iat", "type"]}
         )
 
         token_record = RefreshToken(
@@ -151,6 +108,9 @@ def login(
         "user_id": user.id,
         "username": user.username,
         "role": user.role,
+        "can_create_inspectors": bool(getattr(user, "can_create_inspectors", False))
+        if user.role == "admin"
+        else False,
         "token_type": "bearer",
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -174,7 +134,7 @@ def refresh(
             data.refresh_token,
             settings.JWT_SECRET,
             algorithms=["HS256"],
-            options={"require": ["sub", "jti", "exp", "type"]}
+            options={"require": ["sub", "jti", "exp", "iat", "type"]}
         )
 
     except jwt.ExpiredSignatureError:
@@ -218,9 +178,33 @@ def refresh(
         )
 
     if old_token.revoked_at is not None:
+        # RFC 9700 refresh-token reuse detection: revoke the user's remaining active sessions.
+        now_reuse = datetime.now(timezone.utc)
+        revoked_count = (
+            db.query(RefreshToken)
+            .filter(
+                RefreshToken.user_id == user_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .update({"revoked_at": now_reuse})
+        )
+        from app.services.audit_service import record_assignment_audit
+
+        record_assignment_audit(
+            db,
+            actor_user_id=user_id,
+            target_user_id=user_id,
+            action="refresh_token_reuse_detected",
+            details={
+                "reused_jti_prefix": str(token_id)[:8],
+                "revoked_active_sessions": int(revoked_count or 0),
+            },
+        )
+        db.commit()
+        stream_token_store.revoke(user_id=user_id)
         raise HTTPException(
             status_code=401,
-            detail="Refresh token already used or revoked."
+            detail="Refresh token reuse detected. All active sessions have been revoked.",
         )
 
     now = datetime.now(timezone.utc)
@@ -247,6 +231,13 @@ def refresh(
         )
 
     if getattr(user, "is_active", True) is False:
+        (
+            db.query(RefreshToken)
+            .filter(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
+            .update({"revoked_at": now})
+        )
+        db.commit()
+        stream_token_store.revoke(user_id=user_id)
         raise HTTPException(
             status_code=403,
             detail="User account is deactivated."
@@ -262,7 +253,8 @@ def refresh(
     new_payload = jwt.decode(
         new_refresh_token,
         settings.JWT_SECRET,
-        algorithms=["HS256"]
+        algorithms=["HS256"],
+        options={"require": ["sub", "jti", "exp", "iat", "type"]},
     )
 
     new_token_record = RefreshToken(
@@ -297,6 +289,38 @@ def refresh(
 
 from app.services.camera_relay import camera_relay_hub
 from app.services.cloudflare_stream import stream_token_store
+from app.services import admin_operations_service
+from pydantic import BaseModel, Field
+
+
+from app.core.password_policy import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+
+
+class AcceptInvitationRequest(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+    new_password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+
+
+@router.post("/accept-invitation")
+def accept_invitation(
+    request: Request,
+    data: AcceptInvitationRequest,
+    db: Session = Depends(get_db),
+):
+    client_ip = get_verified_client_ip(request)
+    allowed, retry_after = check_rate_limit(
+        "accept_invitation",
+        hash_identity(client_ip),
+        settings.RATE_LIMIT_LOGIN_IP_PER_MIN,
+        60,
+    )
+    if not allowed:
+        return rate_limit_response(retry_after)
+    return admin_operations_service.accept_inspector_invitation(
+        db,
+        raw_token=data.token,
+        new_password=data.new_password,
+    )
 
 @router.post("/logout")
 async def logout(

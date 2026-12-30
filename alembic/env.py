@@ -18,11 +18,26 @@ from app.models.parameter_type import ParameterType  # noqa: F401
 from app.models.camera_parameter import CameraParameter  # noqa: F401
 from app.models.camera_parameter_assignment import CameraParameterAssignment  # noqa: F401
 from app.models.camera_parameter_value import CameraParameterValue  # noqa: F401
+from app.models.user_camera_parameter_value import UserCameraParameterValue  # noqa: F401
 from app.models.parameter_access_policy import ParameterAccessPolicy  # noqa: F401
 from app.models.camera_parameter_permission import CameraParameterPermission  # noqa: F401
 from app.models.configuration_log import ConfigurationLog  # noqa: F401
 from app.models.assignment_audit_log import AssignmentAuditLog  # noqa: F401
 from app.models.test_camera import TestCameraSessionRecord, TestCameraFrameRecord  # noqa: F401
+from app.models.route import Route  # noqa: F401
+from app.models.bus import Bus, BusRouteAssignment  # noqa: F401
+from app.models.validator_device import ValidatorDevice  # noqa: F401
+from app.models.jetson_device import JetsonDevice  # noqa: F401
+from app.models.camera_bus_assignment import CameraBusAssignment  # noqa: F401
+from app.models.feds_camera_selection import (  # noqa: F401
+    FedsCameraSelection,
+    FedsCameraSelectionHistory,
+)
+from app.models.inspector_fleet_assignment import (  # noqa: F401
+    InspectorBusAssignment,
+    InspectorRouteAssignment,
+)
+from app.models.inspector_invitation import InspectorInvitation  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:

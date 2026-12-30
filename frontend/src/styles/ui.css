@@ -345,6 +345,30 @@
   color: var(--status-error);
 }
 
+.ui-kpi-link {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-kpi-link:hover .ui-metric-card {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
+}
+
+.ui-kpi-link:focus-visible {
+  outline: 2px solid var(--focus-outline);
+  outline-offset: 2px;
+}
+
 /* Form fields */
 .ui-field {
   display: flex;

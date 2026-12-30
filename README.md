@@ -1,6 +1,6 @@
 # Camera Control & Passenger Detection System
 
-Enterprise camera parameter control, passenger MQTT validation, Redis Streams buffering, sequential worker processing, live WebSocket observability, and audit-logged monitoring platform built with **FastAPI**, **PostgreSQL 18**, **EMQX (`paho-mqtt`)**, **Redis Streams + Pub/Sub**, **Docker Compose**, and **React + Vite**.
+Enterprise camera parameter control, passenger MQTT validation, Redis Streams buffering, sequential worker processing, live WebSocket observability, and audit-logged monitoring platform built with **FastAPI**, **PostgreSQL 18**, **Eclipse Mosquitto 2.0.20 (`paho-mqtt`)**, **Redis Streams + Pub/Sub**, **Docker Compose**, and **React + Vite**.
 
 ---
 
@@ -11,7 +11,7 @@ Camera / Bus Devices
       |
       | MQTT Publish (QoS 1)
       v
-EMQX Broker (external: emqx-edge:1883)
+Mosquitto Broker (TLS: mqtt-broker:8883)
       |
       | MQTT Subscribe (QoS 1, no DB writes in callback)
       v
@@ -204,12 +204,12 @@ app/
 ## 7. Docker Compose Services & Environment Variables
 
 - **Managed Services (`docker-compose.yml`):**
-  - `api` (`login_api`, port `8000`) — FastAPI REST + WebSocket server + Paho MQTT subscriber
+  - `mqtt-broker` (`mqtt_broker` locally / `prod_mqtt_broker` on EC2, port `8883` TLS-only) — Eclipse Mosquitto `2.0.20` with PBKDF2-SHA512 passwords, per-role ACLs, and persistent QoS 1 sessions (`mqtt_data` / `prod_mqtt_data`)
+  - `api` (`login_api`, port `8000`) — FastAPI REST + WebSocket server + Paho MQTT subscriber (`clean_session=False`, `manual_ack=True`)
   - `worker` (`login_worker`) — Standalone sequential Redis consumer (`python -m app.services.message_worker`) with `--healthcheck`
   - `redis` (`login_redis`, internal `6379`) — Persistent Redis Streams & Pub/Sub (`redis_data` volume)
   - `db` (`login_database`, host port `5433` -> `5432`) — PostgreSQL 18 (`postgres_data` volume)
-- **External Service:** `emqx-edge` (`emqx-edge:1883`) attached on the `logindockerdemo_default` Docker network.
-- **Configuration:** Defined in `.env` (see `.env.example` for safe template keys covering PostgreSQL, JWT, CORS, EMQX MQTT, Redis Streams, batch size, and retry backoff).
+- **Configuration & MQTT Documentation:** Defined in `.env` (see `.env.example` and `.env.prod.validate`). Complete MQTT rebuild guides live in [docs/mqtt/](file:///D:/login%20docker%20demo/docs/mqtt/MQTT_ARCHITECTURE.md).
 
 ---
 
@@ -242,8 +242,7 @@ Verified against running `login_api`, `login_worker`, `login_redis`, `login_data
 
 1. **Sequential Throughput Cap:** With `REDIS_BATCH_SIZE=1`, single-worker sequential DB commits average ~`8–12 msg/s` end-to-end (~`50–62 ms/message` including Pub/Sub publishing). Horizontal scaling via additional consumer group workers (`worker-2`, ...) can increase throughput once per-camera ordering is factored in.
 2. **Legacy Payload Identity:** Camera payloads formatted strictly as `201001#Name#username` lack a device-generated UUID, so deduplication after MQTT QoS 1 broker redelivery relies on adding JSON/structured `message_id` at the publisher if strict cross-redelivery deduplication is needed.
-3. **External EMQX Edge Limit:** The local `emqx/emqx-edge:1.5.0` trial image caps concurrent MQTT connections at `10`.
-4. **Frontend Dev vs. Production Hosting:** Docker Compose runs `api`, `worker`, `redis`, and `db`; `frontend` is served by Vite (`npm run dev` on port `5173`) or compiled via `npm run build` (`frontend/dist/`).
+3. **Frontend Dev vs. Production Hosting:** Docker Compose runs `mqtt-broker`, `api`, `worker`, `redis`, and `db`; `frontend` is served by Vite (`npm run dev` on port `5173`) or compiled via `npm run build` (`frontend/dist/`) behind Apache `:8080` in production.
 
 ---
 
@@ -251,7 +250,7 @@ Verified against running `login_api`, `login_worker`, `login_redis`, `login_data
 
 ### Deployment Checklist
 - [ ] Confirm `.env` exists and uses strong unique secrets (never overwrite production `.env`).
-- [ ] Verify external `emqx-edge` broker is running on `logindockerdemo_default`.
+- [ ] Verify `mqtt-broker` TLS port `8883` (`eclipse-mosquitto:2.0.20`) is healthy on the Compose network.
 - [ ] Pull/build images and restart cleanly with `docker compose up -d --build`.
 - [ ] Apply database migrations forward-only: `docker compose exec -T api alembic upgrade head`.
 - [ ] Verify `/health`, `docker compose ps`, Redis `noeviction` + AOF, and Frontend `npm run build`.

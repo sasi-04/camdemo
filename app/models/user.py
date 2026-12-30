@@ -49,3 +49,12 @@ class User(Base):
         default=True,
         server_default="true"
     )
+
+    # Super Admin-controlled capability allowing an Admin account to create Inspector ('user') accounts.
+    # Defaults to False (fail-closed) so existing Admins do not silently gain creation privilege.
+    can_create_inspectors = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false"
+    )

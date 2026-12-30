@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from redis.exceptions import RedisError
 
-from app.dependencies import get_current_admin
+from app.dependencies import get_current_admin, get_current_super_admin
 from app.models.user import User
 from app.services import event_bus, mqtt_client, redis_queue
 from app.services.time_filter import TimeRangeValue
@@ -113,7 +113,7 @@ def reprocess_dlq_entry(
 
 @router.post("/worker/pause")
 def pause_worker_processing(
-    current_user: User = Depends(get_current_admin),
+    current_user: User = Depends(get_current_super_admin),
 ):
     """Pause background worker consumption (incoming MQTT messages remain safely buffered in Redis)."""
     try:
@@ -139,7 +139,7 @@ def pause_worker_processing(
 
 @router.post("/worker/resume")
 def resume_worker_processing(
-    current_user: User = Depends(get_current_admin),
+    current_user: User = Depends(get_current_super_admin),
 ):
     """Resume background worker consumption of queued Redis messages."""
     try:

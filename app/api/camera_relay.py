@@ -12,7 +12,7 @@ Security invariants:
   token (`?st=<token>`) issued via `POST /camera/{id}/stream-url`, AND always re-verify
   live DB authorization + lifecycle status:
     * super_admin: allowed
-    * admin: fail-closed (explicit `admin_camera_assignments` row required)
+    * admin: operational access to all active cameras
     * user: `is_active == True`, `lifecycle_status IN ('ACTIVE', 'ASSIGNED')`, AND
             explicit `camera_assignments.status == 'allocated'`
 """
@@ -244,6 +244,7 @@ def _authenticate_stream_request(
             ok, _reason = user_can_access_camera(db, user, camera_id, for_viewing_only=True)
             if not ok:
                 return None, 4403
+            db.expunge(user)
             return user, 0
         finally:
             db.close()

@@ -1,4 +1,45 @@
 services:
+  mqtt-broker:
+    image: eclipse-mosquitto:2.0.20
+
+    container_name: mqtt_broker
+
+    ports:
+      - "8883:8883"
+
+    volumes:
+      - ./mqtt/local/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mqtt/local/passwd:/mosquitto/config/passwd:ro
+      - ./mqtt/local/acl:/mosquitto/config/acl:ro
+      - ./mqtt/local/certs/ca.crt:/mosquitto/certs/ca.crt:ro
+      - ./mqtt/local/certs/server.crt:/mosquitto/certs/server.crt:ro
+      - ./mqtt/local/certs/server.key:/mosquitto/certs/server.key:ro
+      - mqtt_data:/mosquitto/data
+
+    networks:
+      default:
+        aliases:
+          - mqtt-broker
+          - emqx-edge
+
+    restart: unless-stopped
+    init: true
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "pgrep mosquitto >/dev/null && grep -q ':22B3 ' /proc/net/tcp"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   api:
     build:
       context: .
@@ -15,13 +56,16 @@ services:
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
 
-      # External EMQX MQTT Configuration
-      MQTT_BROKER_HOST: ${MQTT_BROKER_HOST:-emqx-edge}
-      MQTT_BROKER_PORT: ${MQTT_BROKER_PORT:-1883}
-      MQTT_USERNAME: ${MQTT_USERNAME:-mqtt_test}
+      # Local Mosquitto MQTT Configuration (TLS over port 8883)
+      MQTT_BROKER_HOST: ${MQTT_BROKER_HOST:-mqtt-broker}
+      MQTT_BROKER_PORT: ${MQTT_BROKER_PORT:-8883}
+      MQTT_TLS_ENABLED: ${MQTT_TLS_ENABLED:-true}
+      MQTT_CA_CERTS: ${MQTT_CA_CERTS:-/etc/mqtt/ca.crt}
+      MQTT_TLS_INSECURE: ${MQTT_TLS_INSECURE:-false}
+      MQTT_USERNAME: ${MQTT_USERNAME:-mqtt_api_local}
       MQTT_PASSWORD: ${MQTT_PASSWORD}
       MQTT_TOPIC: ${MQTT_TOPIC:-bus/+/passenger/validation}
-      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-passenger-validation-api}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-cam-api-local}
       MQTT_QOS: ${MQTT_QOS:-1}
 
       # Redis Queue Configuration
@@ -38,6 +82,11 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      mqtt-broker:
+        condition: service_healthy
+
+    volumes:
+      - ./mqtt/local/certs/ca.crt:/etc/mqtt/ca.crt:ro
 
     restart: unless-stopped
     init: true
@@ -99,6 +148,11 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      mqtt-broker:
+        condition: service_healthy
+
+    volumes:
+      - ./mqtt/local/certs/ca.crt:/etc/mqtt/ca.crt:ro
 
     restart: unless-stopped
     init: true
@@ -204,3 +258,4 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  mqtt_data:

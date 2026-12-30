@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -29,8 +29,19 @@ CAMERA_CONNECTION_METHODS = ("agent_relay", "onvif", "rtsp", "http")
 
 class Camera(Base):
     __tablename__ = "cameras"
+    __table_args__ = (
+        UniqueConstraint("id", "bus_id", name="uq_cameras_id_bus"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
+
+    # Nullable fleet bus owner; existing unmapped cameras remain NULL until client mapping is confirmed
+    bus_id = Column(
+        Integer,
+        ForeignKey("buses.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
 
     camera_name = Column(
         String(80),

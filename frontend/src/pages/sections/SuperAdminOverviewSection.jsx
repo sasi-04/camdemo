@@ -1,0 +1,194 @@
+import { useCallback, useEffect, useState } from 'react'
+import { AlertTriangle, Bus, Camera, Cpu, RefreshCw, Route, ScanEye, ShieldCheck, Users, Wifi } from 'lucide-react'
+import { Badge, Button, DataTable, EmptyState, ErrorState, LoadingState, MetricCard, SectionHeading } from '../../components/ui'
+import { getSuperAdminDashboard } from '../../services/apiService'
+import { usePreferences } from '../../context/PreferencesContext'
+import { OverviewSection } from './OverviewSection'
+
+/**
+ * Super Admin Platform & Fleet Dashboard.
+ * Combines live fleet governance KPIs (routes, buses, validators, Jetsons,
+ * FEDS selections, Admins/Inspectors, attention panels, recent audit trail)
+ * with the existing live camera preview & system health overview.
+ */
+export function SuperAdminOverviewSection(props) {
+  const { onNavigate } = props
+  const { formatTimestamp } = usePreferences()
+  const [summary, setSummary] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const fetchSummary = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true)
+    try {
+      const data = await getSuperAdminDashboard()
+      setSummary(data)
+      setError('')
+    } catch (err) {
+      if (!silent) setError(err?.message || 'Unable to load fleet dashboard metrics.')
+    } finally {
+      if (!silent) setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      try {
+        const data = await getSuperAdminDashboard()
+        if (active) {
+          setSummary(data)
+          setError('')
+        }
+      } catch (err) {
+        if (active) setError(err?.message || 'Unable to load fleet dashboard metrics.')
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
+    return () => { active = false }
+  }, [])
+
+  const m = summary?.metrics || {}
+  const fleetCards = [
+    { label: 'Total Buses', value: m.total_buses ?? 0, icon: Bus, nav: 'buses' },
+    { label: 'Ready Buses', value: m.ready_buses ?? 0, icon: ShieldCheck, tone: (m.ready_buses ?? 0) > 0 ? 'success' : 'default', nav: 'buses' },
+    { label: 'Configuring Buses', value: m.configuring_buses ?? 0, icon: Bus, tone: (m.configuring_buses ?? 0) > 0 ? 'warning' : 'default', nav: 'buses' },
+    { label: 'Active Buses', value: m.active_buses ?? 0, icon: Bus, tone: (m.active_buses ?? 0) > 0 ? 'success' : 'default', nav: 'buses' },
+    { label: 'Total Routes', value: m.total_routes ?? 0, icon: Route, nav: 'routes' },
+    { label: 'Active Routes', value: m.active_routes ?? 0, icon: Route, tone: (m.active_routes ?? 0) > 0 ? 'success' : 'default', nav: 'routes' },
+    { label: 'Total Validators', value: m.total_validators ?? 0, icon: Wifi, nav: 'validators' },
+    { label: 'Active Validators', value: m.active_validators ?? 0, icon: Wifi, nav: 'validators' },
+    { label: 'Total Jetson Devices', value: m.total_jetson_devices ?? 0, icon: Cpu, nav: 'jetsons' },
+    { label: 'Active Jetson Devices', value: m.active_jetson_devices ?? 0, icon: Cpu, nav: 'jetsons' },
+    { label: 'Total Cameras', value: m.total_cameras ?? 0, icon: Camera, nav: 'cameras' },
+    { label: 'Online Cameras', value: m.online_cameras ?? 0, icon: Camera, tone: (m.online_cameras ?? 0) > 0 ? 'success' : 'default', nav: 'live-cameras' },
+    { label: 'Offline Cameras', value: m.offline_cameras ?? 0, icon: Camera, tone: (m.offline_cameras ?? 0) > 0 ? 'warning' : 'default', nav: 'live-cameras' },
+    { label: 'Verified Cameras', value: m.verified_cameras ?? 0, icon: ShieldCheck, nav: 'cameras' },
+    { label: 'FEDS Selected Cameras', value: m.feds_selected_cameras ?? 0, icon: ScanEye, tone: (m.feds_selected_cameras ?? 0) > 0 ? 'success' : 'default', nav: 'feds-selections' },
+    { label: 'Total Admins', value: m.total_admins ?? 0, icon: Users, nav: 'users' },
+    { label: 'Total Inspectors', value: m.total_inspectors ?? 0, icon: Users, nav: 'inspector-assignments' },
+  ]
+
+  return (
+    <div className="ui-section-stack">
+      <OverviewSection
+        {...props}
+        onRefresh={() => {
+          props.onRefresh?.()
+          void fetchSummary({ silent: false })
+        }}
+      />
+
+      <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <SectionHeading
+          title="Fleet Governance Overview"
+          subtitle="Live database statistics across Route Master, buses, validators, Jetson devices, FEDS selections and accounts."
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void fetchSummary({ silent: false })}>
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Refresh Fleet</span>
+            </Button>
+          }
+        />
+
+        {error && <ErrorState title="Fleet metrics unavailable" description={error} />}
+        {loading && !summary ? (
+          <LoadingState message="Loading live fleet metrics..." />
+        ) : summary ? (
+          <div className="ui-kpi-grid">
+            {fleetCards.map((card) => (
+              <button
+                key={card.label}
+                type="button"
+                className="ui-kpi-link"
+                onClick={() => onNavigate?.(card.nav)}
+              >
+                <MetricCard
+                  label={card.label}
+                  value={card.value}
+                  icon={card.icon}
+                  tone={card.tone || 'default'}
+                />
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </section>
+
+      {summary && (
+        <div className="ui-overview-grid-bottom">
+          <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <SectionHeading
+              title="Buses Requiring Attention"
+              subtitle="Active or configuring buses missing required route, device, camera or FEDS selection setup."
+              action={<Button variant="ghost" size="sm" onClick={() => onNavigate?.('buses')}>Open Buses</Button>}
+            />
+            {(summary.buses_requiring_attention || []).length === 0 ? (
+              <EmptyState title="No buses missing configuration" description="All registered buses meet readiness requirements." />
+            ) : (
+              <DataTable
+                columns={[
+                  { key: 'bus_id', header: 'Bus ID', mono: true },
+                  { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status === 'configuring' ? 'warning' : 'error'}>{r.status}</Badge> },
+                  { key: 'missing', header: 'Missing Requirements', render: (r) => (r.missing || []).join(', ') },
+                ]}
+                rows={summary.buses_requiring_attention}
+              />
+            )}
+          </section>
+
+          <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <SectionHeading
+              title="Device & Camera Connectivity Issues"
+              subtitle="Active validators, Jetsons or cameras reporting offline or error states."
+            />
+            {(summary.device_connection_issues || []).length === 0 && (summary.camera_connectivity_issues || []).length === 0 ? (
+              <EmptyState title="No connectivity faults detected" description="All active devices and cameras report normal status." />
+            ) : (
+              <div className="ui-status-list">
+                {(summary.device_connection_issues || []).map((d) => (
+                  <div className="ui-status-row" key={`${d.device_type}-${d.id}`}>
+                    <div className="ui-status-row-info">
+                      <strong>{d.device_type.toUpperCase()} {d.identifier}</strong>
+                      <small>Bus: {d.bus_id || 'Unassigned'}</small>
+                    </div>
+                    <Badge tone="warning" icon={AlertTriangle}>{d.status}</Badge>
+                  </div>
+                ))}
+                {(summary.camera_connectivity_issues || []).map((c) => (
+                  <div className="ui-status-row" key={`cam-${c.id}`}>
+                    <div className="ui-status-row-info">
+                      <strong>{c.camera_name}</strong>
+                      <small>Bus: {c.bus_id || 'Unassigned'} · {c.last_error || c.lifecycle_status}</small>
+                    </div>
+                    <Badge tone="error" icon={AlertTriangle}>{c.lifecycle_status}</Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {summary && (
+        <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <SectionHeading
+            title="Recent Platform Activity"
+            subtitle="Latest immutable audit log entries across fleet, cameras, parameters and accounts."
+            action={<Button variant="ghost" size="sm" onClick={() => onNavigate?.('audit-logs')}>View Audit Logs</Button>}
+          />
+          <DataTable
+            columns={[
+              { key: 'action', header: 'Action', mono: true },
+              { key: 'actor_username', header: 'Actor', render: (r) => r.actor_username || '-' },
+              { key: 'created_at', header: 'Timestamp', render: (r) => formatTimestamp(r.created_at) },
+            ]}
+            rows={summary.recent_activity || []}
+            emptyTitle="No recorded platform activity yet"
+          />
+        </section>
+      )}
+    </div>
+  )
+}

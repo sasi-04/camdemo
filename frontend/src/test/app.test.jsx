@@ -23,39 +23,21 @@ function jsonResponse(body, status = 200) {
 }
 
 describe('Auth & apiService token refresh', () => {
-  it('renders login page by default and toggles to register mode', () => {
+  it('renders login page without public Register tab and links to invitation password setup', () => {
     render(<App />)
     expect(screen.getByRole('heading', { name: 'Welcome Back' })).toBeInTheDocument()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Register' })[0])
-    expect(screen.getByRole('heading', { name: 'Create Account' })).toBeInTheDocument()
-    expect(screen.getByLabelText('Full Name')).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Register' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Full Name')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Set up password' })).toBeInTheDocument()
   })
 
-  it('switches automatically to the login page after successful registration', async () => {
-    mockFetchJson((url, opts) => {
-      if (url === '/api/v1/auth/register' && opts.method === 'POST') {
-        return jsonResponse({ message: 'User registered successfully' }, 201)
-      }
-      return jsonResponse({}, 200)
-    })
-
+  it('navigates from login page to /accept-invitation password setup screen', () => {
+    window.history.replaceState({}, '', '/')
     render(<App />)
-    fireEvent.click(screen.getAllByRole('button', { name: 'Register' })[0])
-    expect(screen.getByRole('heading', { name: 'Create Account' })).toBeInTheDocument()
-
-    fireEvent.change(screen.getByLabelText('Full Name'), { target: { value: 'New User' } })
-    fireEvent.change(screen.getByLabelText('Phone Number'), { target: { value: '9876543210' } })
-    fireEvent.change(screen.getByLabelText('Age'), { target: { value: '24' } })
-    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'newuser01' } })
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Pass@123' } })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Create Account' }))
-
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome Back' })).toBeInTheDocument())
-    expect(screen.getByText('User registered successfully')).toBeInTheDocument()
-    expect(screen.queryByLabelText('Full Name')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Username')).toHaveValue('newuser01')
-    expect(screen.getByLabelText('Password')).toHaveValue('')
+    fireEvent.click(screen.getByRole('button', { name: 'Set up password' }))
+    expect(window.location.pathname).toBe('/accept-invitation')
+    expect(screen.getByRole('heading', { name: 'Set Up Your Password' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Invitation Token')).toBeInTheDocument()
   })
 
   it('automatically refreshes expired access token on 401 and retries request', async () => {
@@ -1247,9 +1229,9 @@ describe('Design System & Theme Foundation', () => {
     unmountAdmin()
 
     render(<UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByRole('group', { name: 'OPERATIONS' })).toBeInTheDocument())
-    expect(within(screen.getByRole('group', { name: 'OPERATIONS' })).getByRole('button', { name: 'My Cameras' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'PREFERENCES' })).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).toBeInTheDocument())
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'My Cameras' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ACCOUNT' })).getByRole('button', { name: 'Account & Security' })).toBeInTheDocument()
   })
 
   it('protects CSV exports against formula injection and renders Tamil/Unicode safely with accessible Dialog Escape handling', () => {
@@ -1299,7 +1281,7 @@ describe('Design System & Theme Foundation', () => {
     localStorage.setItem('cc_theme', 'dark')
     const { unmount: unmountAuth } = render(<App />)
     const authLogo = screen.getByAltText('Fare Evasion Detection System')
-    expect(authLogo).toHaveAttribute('src', '/logo.png')
+    expect(authLogo).toHaveAttribute('src', '/logo-mark.png')
     unmountAuth()
 
     vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({ cameras: [] })
@@ -1345,9 +1327,13 @@ describe('Design System & Theme Foundation', () => {
     localStorage.removeItem('cc_theme')
   })
 
-  it('supports admin manual MQTT disconnect and reconnect controls with status and notifications', async () => {
+  it('allows only Super Admin manual MQTT disconnect/reconnect controls and hides them from Admin and User', async () => {
     vi.spyOn(apiService, 'getAdminUsers').mockResolvedValue({ users: [] })
     vi.spyOn(apiService, 'getAdminCameras').mockResolvedValue({ cameras: [] })
+    vi.spyOn(apiService, 'getSuperAdminParameters').mockResolvedValue({ parameters: [] })
+    vi.spyOn(apiService, 'getParameterTypes').mockResolvedValue({ parameter_types: [] })
+    vi.spyOn(apiService, 'getParameterPolicies').mockResolvedValue({ policies: [] })
+    vi.spyOn(apiService, 'getCameraPermissions').mockResolvedValue({ permissions: [] })
     vi.spyOn(apiService, 'getAdminParameterCatalog').mockResolvedValue({ parameters: [] })
     vi.spyOn(apiService, 'getAdminParameterLibrary').mockResolvedValue({ parameters: [] })
     vi.spyOn(apiService, 'getAdminParameterTypes').mockResolvedValue({ parameter_types: [] })
@@ -1395,8 +1381,9 @@ describe('Design System & Theme Foundation', () => {
       return { message: 'MQTT client reconnect initiated', mqtt: mqttState }
     })
 
+    // Super Admin can disconnect & reconnect MQTT
     const { unmount } = render(
-      <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
+      <ManagementDashboard session={{ username: 'superadmin', user_id: '15', role: 'super_admin' }} onLogout={vi.fn()} superAdmin />,
     )
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'System Health' }).length).toBeGreaterThan(0))
     fireEvent.click(screen.getAllByRole('button', { name: 'System Health' })[0])
@@ -1421,6 +1408,20 @@ describe('Design System & Theme Foundation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect MQTT' }))
     await waitFor(() => expect(screen.getByText('Broker control unavailable')).toBeInTheDocument())
     unmount()
+
+    // Admin must NOT see global MQTT disconnect/reconnect or Worker pause controls
+    const { unmount: unmountAdmin } = render(
+      <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
+    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'System Health' }).length).toBeGreaterThan(0))
+    fireEvent.click(screen.getAllByRole('button', { name: 'System Health' })[0])
+    await waitFor(() => expect(screen.getByText('A. Application Health')).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Disconnect MQTT' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reconnect MQTT' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Queue Management' })[0])
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Queue Management', level: 2 })).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Pause Processing' })).not.toBeInTheDocument()
+    unmountAdmin()
 
     // Normal user dashboard must not expose MQTT manual control buttons
     vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({ cameras: [] })

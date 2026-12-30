@@ -118,8 +118,9 @@ def test_wb_01_api_rest_contracts_tracing_sorting_pagination(client, db_session)
     assert r_auto_trace.status_code == 200
     assert len(r_auto_trace.headers.get("X-Request-ID", "")) >= 16
 
-    assert client.get("/openapi.json").status_code == 200
-    assert client.get("/docs").status_code == 200
+    expected_docs_status = 200 if settings.ENABLE_API_DOCS else 404
+    assert client.get("/openapi.json").status_code == expected_docs_status
+    assert client.get("/docs").status_code == expected_docs_status
     assert client.delete("/health").status_code == 405
 
     store = _RedisBackingStore()
@@ -231,11 +232,14 @@ def test_wb_02_auth_rbac_jwt_and_security(client, db_session):
     assert client.post("/api/v1/auth/login", json={"username": "wb_disabled", "password": "UserPass!123"}).status_code == 403
     assert client.post("/api/v1/auth/login", json={"username": "wb_user01", "password": "wrong"}).status_code == 401
     assert client.post("/api/v1/auth/login", json={"username": "no_such_user", "password": "wrong"}).status_code == 401
-    # 5th and 6th login attempts -> triggers 429 rate limiting on repeated login failure
-    assert client.post("/api/v1/auth/login", json={"username": "wb_user01", "password": "wrong"}).status_code in (401, 429)
-    assert client.post("/api/v1/auth/login", json={"username": "wb_user01", "password": "wrong"}).status_code == 429
+    # Repeated failures for the same user trigger per-user 429 rate limiting (>5/min)
+    statuses = [
+        client.post("/api/v1/auth/login", json={"username": "wb_user01", "password": "wrong"}).status_code
+        for _ in range(settings.RATE_LIMIT_LOGIN_USER_PER_MIN)
+    ]
+    assert 429 in statuses, f"Expected 429 rate limit for wb_user01, got {statuses}"
 
-    # Privilege escalation ignored on public /register -> role stays 'user'
+    # Public self-registration is disabled (403); even with role=super_admin it cannot create accounts
     reg_resp = client.post(
         "/api/v1/auth/register",
         json={
@@ -247,8 +251,7 @@ def test_wb_02_auth_rbac_jwt_and_security(client, db_session):
             "role": "super_admin",
         },
     )
-    assert reg_resp.status_code == 200, reg_resp.text
-    assert reg_resp.json()["user"]["role"] == "user"
+    assert reg_resp.status_code == 403, reg_resp.text
 
     # Tampered & expired JWT rejected
     bad_sig = seeded["sa"]["tokens"]["access_token"][:-4] + "xxxx"
@@ -285,9 +288,17 @@ def test_wb_02_auth_rbac_jwt_and_security(client, db_session):
         assert client.get(path, headers=usr_hdr).status_code == 403, f"Expected 403 on {path}"
     assert client.post("/api/v1/super-admin/cameras", headers=usr_hdr, json={"camera_name": "CAM X"}).status_code == 403
 
-    # Admin cannot access Super Admin camera creation or policy endpoints
+    # Admin has operational camera creation (201) but cannot revoke cameras, edit global params, or change SA thresholds (403)
     adm_hdr = _auth_header(seeded["admin"]["tokens"])
-    assert client.post("/api/v1/super-admin/cameras", headers=adm_hdr, json={"camera_name": "CAM X"}).status_code == 403
+    cam_resp = client.post("/api/v1/super-admin/cameras", headers=adm_hdr, json={"camera_name": "CAM X"})
+    assert cam_resp.status_code == 201
+    cam_x_id = cam_resp.json()["camera"]["id"]
+    assert client.patch(
+        f"/api/v1/super-admin/cameras/{cam_x_id}/lifecycle",
+        headers=adm_hdr,
+        json={"lifecycle_status": "REVOKED"},
+    ).status_code == 403
+    assert client.delete(f"/api/v1/super-admin/cameras/{cam_x_id}", headers=adm_hdr).status_code == 403
     assert client.put(
         "/api/v1/monitoring/thresholds",
         headers=adm_hdr,

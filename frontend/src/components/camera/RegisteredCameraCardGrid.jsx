@@ -67,6 +67,8 @@ export function RegisteredCameraCardGrid({
   onRefresh,
   setSuccess,
   setError,
+  canDeleteCamera = true,
+  canRevokeCamera = true,
 }) {
   const manager = useCameraStreamManager()
   const streamMap = useAllCameraStreams()
@@ -297,14 +299,6 @@ export function RegisteredCameraCardGrid({
                       type="button"
                       className="cc-secondary-button"
                       disabled={busy}
-                      onClick={() => setVerifyTarget(camera)}
-                    >
-                      Preview
-                    </button>
-                    <button
-                      type="button"
-                      className="cc-secondary-button"
-                      disabled={busy}
                       onClick={() => (editingCameraId === camera.id ? setEditingCameraId(null) : beginEditCamera(camera))}
                     >
                       {editingCameraId === camera.id ? 'Close Edit' : 'Edit'}
@@ -353,7 +347,7 @@ export function RegisteredCameraCardGrid({
                     >
                       {isOnline ? 'Set Non-Stream' : 'Set Stream'}
                     </button>
-                    {lifecycle !== 'REVOKED' && (
+                    {canRevokeCamera && lifecycle !== 'REVOKED' && (
                       <button
                         type="button"
                         className="cc-danger-button"
@@ -363,30 +357,27 @@ export function RegisteredCameraCardGrid({
                         Revoke
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="cc-danger-button"
-                      disabled={busy}
-                      onClick={() => {
-                        if (!window.confirm(`Permanently delete camera "${camera.camera_name}" (ID ${camera.id})?`)) return
-                        setActiveStreams((p) => {
-                          const next = { ...p }
-                          delete next[camera.id]
-                          return next
-                        })
-                        void runAction(
-                          camera,
-                          async () => {
-                            const res = await deleteCamera(camera.id)
-                            if (typeof onCameraDeleted === 'function') onCameraDeleted(camera.id)
-                            return res
-                          },
-                          `Deleted "${camera.camera_name}" and cleaned up tokens/routes.`,
-                        )
-                      }}
-                    >
-                      Delete
-                    </button>
+                    {canDeleteCamera && (
+                      <button
+                        type="button"
+                        className="cc-danger-button"
+                        disabled={busy}
+                        onClick={() => {
+                          if (!window.confirm(`Permanently delete camera "${camera.camera_name}" (ID ${camera.id})?`)) return
+                          void runAction(
+                            camera,
+                            async () => {
+                              const res = await deleteCamera(camera.id)
+                              if (typeof onCameraDeleted === 'function') onCameraDeleted(camera.id)
+                              return res
+                            },
+                            `Deleted "${camera.camera_name}" and cleaned up tokens/routes.`,
+                          )
+                        }}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
                 </details>
               </div>

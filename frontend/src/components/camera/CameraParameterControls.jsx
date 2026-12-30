@@ -80,14 +80,14 @@ export function CameraParameterControls({
     if (statusObj.status === 'pending') {
       return (
         <span className="up-chip pending">
-          <Loader2 size={11} aria-hidden="true" /> Pending hardware ACK
+          <Loader2 size={11} aria-hidden="true" /> Pending ACK
         </span>
       )
     }
     if (statusObj.status === 'applied') {
       return (
         <span className="up-chip applied">
-          <Check size={11} aria-hidden="true" /> Applied
+          <Check size={11} aria-hidden="true" /> {statusObj.simulated ? 'SIMULATED ACK — DEMO ONLY' : 'Applied'}
         </span>
       )
     }
@@ -113,7 +113,9 @@ export function CameraParameterControls({
           </h3>
           <p style={{ marginBottom: 0 }}>
             {camera
-              ? `Camera ID ${camera.camera_id} · Visual adjustments save privately to your personal profile and stream — shared hardware settings are Admin-controlled.`
+              ? camera.simulated || camera.transport_mode === 'simulation'
+                ? `Camera ID ${camera.camera_id} · SIMULATION ONLY — updates return an explicit simulated acknowledgement (no physical camera connected).`
+                : `Camera ID ${camera.camera_id} · Visual adjustments save privately to your personal profile and stream — shared hardware settings are Admin-controlled.`
               : 'Select an assigned camera to view and adjust its permitted parameters.'}
           </p>
         </div>
@@ -242,7 +244,9 @@ export function CameraParameterControls({
                     <small>{param.description || param.key}</small>
                   </div>
                   <div className="up-badge-row">
+                    {param.simulated && <span className="up-chip pending">SIMULATED</span>}
                     {unsupported && <span className="up-chip error">UNSUPPORTED</span>}
+                    {!unsupported && !hw.reported && !param.simulated && <span className="up-chip">UNKNOWN</span>}
                     {isSharedHardware && <span className="up-chip view">Admin Controlled</span>}
                     {isOverridden && <span className="up-chip stream">Personal</span>}
                     <span className={`up-chip ${isEdit ? 'edit' : 'view'}`}>
@@ -261,7 +265,9 @@ export function CameraParameterControls({
                       ? 'Shared hardware (read-only)'
                       : isOverridden
                         ? `Default: ${param.camera_default_value ?? '-'}`
-                        : (hw.reported ? (hw.supported ? 'HW Supported' : 'Unsupported') : 'Pending report')}
+                        : param.simulated
+                          ? 'Simulated range (Demo)'
+                          : (hw.reported ? (hw.supported ? 'HW Supported' : 'Unsupported') : 'Unknown compatibility')}
                   </span>
                 </div>
 

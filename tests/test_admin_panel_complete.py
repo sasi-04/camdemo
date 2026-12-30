@@ -73,19 +73,28 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     assert client.post(
         "/api/v1/admin/users",
         headers=_hdr(adm),
-        json={"username": "evil_admin", "password": "Password1!", "full_name": "Evil Admin", "phone_number": "9999999999", "age": 30, "role": "admin"},
+        json={"username": "evil_admin", "password": "StrongPassword123!", "full_name": "Evil Admin", "phone_number": "9999999999", "age": 30, "role": "admin"},
     ).status_code == 403
     assert client.post(
         "/api/v1/admin/users",
         headers=_hdr(adm),
-        json={"username": "evil_sa", "password": "Password1!", "full_name": "Evil SA", "phone_number": "9999999999", "age": 30, "role": "super_admin"},
+        json={"username": "evil_sa", "password": "StrongPassword123!", "full_name": "Evil SA", "phone_number": "9999999999", "age": 30, "role": "super_admin"},
     ).status_code == 403
 
-    # 4. Admin CAN create, edit, deactivate, reactivate a Normal User & view activity
+    # 4. Default fail-closed: Admin CANNOT create Inspector accounts until Super Admin enables `can_create_inspectors`
+    assert client.post(
+        "/api/v1/admin/users",
+        headers=_hdr(adm),
+        json={"username": "ops_blocked", "password": "StrongUserPass123!", "full_name": "Blocked", "phone_number": "9876543219", "age": 27, "role": "user"},
+    ).status_code == 403
+    adm_id = _login(client, "admin_test", "Admin@123")["user_id"]
+    assert client.patch(f"/api/v1/super-admin/users/{adm_id}", headers=_hdr(sa), json={"can_create_inspectors": True}).status_code == 200
+
+    # Once authorized by Super Admin, Admin CAN create, edit, deactivate, reactivate a Normal User & view activity
     created = client.post(
         "/api/v1/admin/users",
         headers=_hdr(adm),
-        json={"username": "ops_user_99", "password": "UserPass1!", "full_name": "Ops User", "phone_number": "9876543211", "age": 27, "role": "user"},
+        json={"username": "ops_user_99", "password": "StrongUserPass123!", "full_name": "Ops User", "phone_number": "9876543211", "age": 27, "role": "user"},
     )
     assert created.status_code == 201, created.text
     new_uid = created.json()["user"]["id"]
@@ -106,8 +115,9 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     react = client.patch(f"/api/v1/admin/users/{new_uid}/active", headers=_hdr(adm), json={"is_active": True})
     assert react.status_code == 200 and react.json()["is_active"] is True
 
-    # Admin CAN delete a Normal User account (audit preserved)
-    del_resp = client.delete(f"/api/v1/admin/users/{new_uid}", headers=_hdr(adm))
+    # Admin CANNOT permanently delete Inspector accounts (HTTP 403); Super Admin retains permanent deletion
+    assert client.delete(f"/api/v1/admin/users/{new_uid}", headers=_hdr(adm)).status_code == 403
+    del_resp = client.delete(f"/api/v1/admin/users/{new_uid}", headers=_hdr(sa))
     assert del_resp.status_code == 200 and del_resp.json()["deleted_user_id"] == new_uid
     assert all(u["id"] != new_uid for u in client.get("/api/v1/admin/users", headers=_hdr(adm)).json()["users"])
 
@@ -119,12 +129,15 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     # Admin CAN edit, verify, and manage operational cameras by default
     assert client.patch(f"/api/v1/admin/cameras/{c_unassigned.id}", headers=_hdr(adm), json={"camera_name": "Updated Operational Cam"}).status_code == 200
 
-    # 6. Admin CAN manage global Parameter Library definitions, but CANNOT change global Role Access Policies or thresholds (403)
+    # 6. Admin CANNOT modify global Parameter Library definitions, Role Access Policies, or thresholds (403); Super Admin CAN
     orig_name = params["brightness"].name
-    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(adm), json={"name": "Brightness Updated"}).status_code == 200
-    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/deactivate", headers=_hdr(adm)).status_code == 200
-    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/activate", headers=_hdr(adm)).status_code == 200
-    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(adm), json={"name": orig_name}).status_code == 200
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(adm), json={"name": "Brightness Updated"}).status_code == 403
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/deactivate", headers=_hdr(adm)).status_code == 403
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/activate", headers=_hdr(adm)).status_code == 403
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(sa), json={"name": "Brightness Updated"}).status_code == 200
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/deactivate", headers=_hdr(sa)).status_code == 200
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}/activate", headers=_hdr(sa)).status_code == 200
+    assert client.patch(f"/api/v1/admin/parameters/{brightness_id}", headers=_hdr(sa), json={"name": orig_name}).status_code == 200
     assert client.get("/api/v1/admin/policies", headers=_hdr(adm)).status_code == 403
     assert client.put("/api/v1/monitoring/thresholds", headers=_hdr(adm), json={"warning": 100, "critical": 200}).status_code == 403
 
@@ -163,7 +176,7 @@ def test_complete_admin_panel_crud_scope_rbac_and_audit(client, db_session):
     # Normal User CANNOT access Admin endpoints (403)
     assert client.get("/api/v1/admin/overview", headers=_hdr(usr)).status_code == 403
     assert client.get("/api/v1/admin/audit/history", headers=_hdr(usr)).status_code == 403
-    assert client.post("/api/v1/admin/users", headers=_hdr(usr), json={"username": "x", "password": "Password1!", "full_name": "XX", "phone_number": "9999999999", "age": 20}).status_code == 403
+    assert client.post("/api/v1/admin/users", headers=_hdr(usr), json={"username": "x", "password": "StrongPassword123!", "full_name": "XX", "phone_number": "9999999999", "age": 20}).status_code == 403
 
     # 8. Admin immutable audit history excludes private user overrides
     audit = client.get("/api/v1/admin/audit/history", headers=_hdr(adm)).json()

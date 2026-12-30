@@ -35,7 +35,9 @@ async function sendAuthRequest(endpoint, userData) {
           ? data.detail
           : 'Request failed. Please check your input.'
 
-      throw new Error(errorMessage)
+      const err = new Error(errorMessage)
+      err.status = response.status
+      throw err
     }
 
     return data
@@ -50,8 +52,11 @@ async function sendAuthRequest(endpoint, userData) {
   }
 }
 
-export function registerUser(userData) {
-  return sendAuthRequest('register', userData)
+export function acceptInvitation(token, newPassword) {
+  return sendAuthRequest('accept-invitation', {
+    token,
+    new_password: newPassword,
+  })
 }
 
 export function loginUser(userData) {

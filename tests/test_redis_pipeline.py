@@ -349,16 +349,16 @@ def test_01_mqtt_message_enqueued_without_direct_db_write(db_session, fake_redis
 
 
 def test_02_and_03_burst_messages_queued_and_processed_sequentially(db_session, fake_redis):
-    # Burst of 12 MQTT messages arrives quickly
+    # Burst of 12 MQTT messages arrives quickly across buses 001..009 using valid code 201001
     for i in range(12):
-        payload = f"20100{i % 9 + 1}#Sasi Kumar#sasi_test".encode("utf-8")
+        payload = f"201001#Passenger {i}#sasi_test".encode("utf-8")
         mqtt_client.on_message(None, None, _mqtt_msg(payload, topic=f"bus/00{i % 9 + 1}/passenger/validation"))
 
     assert fake_redis.xlen(settings.REDIS_STREAM_NAME) == 12
     assert db_session.query(PassengerValidation).count() == 0
 
     # Worker processes strictly one message at a time (batch_size=1) in FIFO order
-    processed_order = []
+    processed_names = []
     for _ in range(12):
         outcomes = message_worker.run_worker_iteration(
             batch_size=1,
@@ -370,9 +370,9 @@ def test_02_and_03_burst_messages_queued_and_processed_sequentially(db_session, 
         assert len(outcomes) == 1
         assert outcomes[0] == "stored"
         latest = db_session.query(PassengerValidation).order_by(PassengerValidation.id.desc()).first()
-        processed_order.append(latest.bus_id)
+        processed_names.append(latest.passenger_name)
 
-    assert processed_order == [f"00{i % 9 + 1}" for i in range(12)]
+    assert processed_names == [f"Passenger {i}" for i in range(12)]
     assert fake_redis.xpending(settings.REDIS_STREAM_NAME, settings.REDIS_CONSUMER_GROUP)["pending"] == 0
 
 
@@ -787,13 +787,17 @@ def test_21_worker_pause_resume_audit_explorer_monitoring_alerts_and_ws(client, 
     assert client.get("/api/v1/monitoring/alerts", headers=us_h).status_code == 403
     assert client.put("/api/v1/monitoring/thresholds", headers=ad_h, json={"warning": 100, "critical": 200}).status_code == 403
 
-    # Admin can pause & resume worker with audit trail
-    p_res = client.post("/api/v1/queue/worker/pause", headers=ad_h)
+    # Admin cannot pause & resume global worker (Super Admin only)
+    assert client.post("/api/v1/queue/worker/pause", headers=ad_h).status_code == 403
+    assert client.post("/api/v1/queue/worker/resume", headers=ad_h).status_code == 403
+
+    # Super Admin can pause & resume worker with audit trail
+    p_res = client.post("/api/v1/queue/worker/pause", headers=sa_h)
     assert p_res.status_code == 200
     assert p_res.json()["paused"] is True
     assert redis_queue.is_worker_paused(client=fake_redis) is True
 
-    r_res = client.post("/api/v1/queue/worker/resume", headers=ad_h)
+    r_res = client.post("/api/v1/queue/worker/resume", headers=sa_h)
     assert r_res.status_code == 200
     assert r_res.json()["paused"] is False
 
@@ -857,36 +861,49 @@ def test_21_worker_pause_resume_audit_explorer_monitoring_alerts_and_ws(client, 
         pong = admin_ws.receive_json()
         assert pong["event"] == "pong"
 
-        # Role-based event filtering via ws_manager
-        with client.websocket_connect(f"/api/v1/ws?token={us['access_token']}") as user_ws:
-            user_hello = user_ws.receive_json()
-            assert user_hello["event"] == "system.connected"
+        # Role-based event filtering via ws_manager on a single deterministic event loop
+        # (avoids cross-loop asyncio.Lock deadlock from nested TestClient.websocket_connect portals).
+        import asyncio
+        from app.models.camera_assignment import CameraAssignment
+        from app.services import event_bus
+        from app.services.ws_manager import ws_manager
 
-            import asyncio
-            from app.services import event_bus
-            from app.services.ws_manager import ws_manager
+        db_session.add(CameraAssignment(user_id=us["user_id"], camera_id=1, status="allocated"))
+        db_session.commit()
 
-            # Admin-only event should reach admin_ws but NOT user_ws
+        admin_msgs: list[dict] = []
+        user_msgs: list[dict] = []
+
+        class _CaptureWS:
+            def __init__(self, bucket: list[dict]) -> None:
+                self._bucket = bucket
+
+            async def accept(self) -> None:
+                return None
+
+            async def send_json(self, payload: dict) -> None:
+                self._bucket.append(payload)
+
+        async def _run_broadcast_checks() -> None:
+            saved_conns = dict(ws_manager._connections)
+            ws_manager._connections.clear()
+            ws_manager._lock = asyncio.Lock()
+            a_cid = await ws_manager.connect(_CaptureWS(admin_msgs), user_id=ad["user_id"], username="admin_test", role="admin")
+            u_cid = await ws_manager.connect(_CaptureWS(user_msgs), user_id=us["user_id"], username="sasi_test", role="user")
             try:
-                _loop = asyncio.get_event_loop()
-            except RuntimeError:
-                _loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(_loop)
-            _loop.run_until_complete(
-                ws_manager.broadcast_envelope(
+                await ws_manager.broadcast_envelope(
                     event_bus.build_event("queue.updated", {"active_queue_count": 3}, roles=["admin", "super_admin"])
                 )
-            )
-            admin_ev = admin_ws.receive_json()
-            assert admin_ev["event"] == "queue.updated"
-            assert admin_ev["data"]["active_queue_count"] == 3
-
-            # Camera status event for all roles reaches both
-            _loop.run_until_complete(
-                ws_manager.broadcast_envelope(
+                await ws_manager.broadcast_envelope(
                     event_bus.build_event("camera.status", {"camera_id": 1, "is_online": False}, roles=["admin", "super_admin", "user"])
                 )
-            )
-            user_ev = user_ws.receive_json()
-            assert user_ev["event"] == "camera.status"
-            assert user_ev["data"]["camera_id"] == 1
+            finally:
+                await ws_manager.disconnect(a_cid)
+                await ws_manager.disconnect(u_cid)
+                ws_manager._connections.update(saved_conns)
+
+        asyncio.run(_run_broadcast_checks())
+        assert [m["event"] for m in admin_msgs] == ["queue.updated", "camera.status"]
+        assert admin_msgs[0]["data"]["active_queue_count"] == 3
+        assert [m["event"] for m in user_msgs] == ["camera.status"]
+        assert user_msgs[0]["data"]["camera_id"] == 1

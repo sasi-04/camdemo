@@ -119,10 +119,16 @@ def _extract_user_id_from_bearer(request: Request) -> Optional[int]:
     if not token:
         return None
     try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=["HS256"])
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET,
+            algorithms=["HS256"],
+            options={"require": ["sub", "type", "exp", "iat", "jti"]},
+        )
         if payload.get("type") != "access":
             return None
-        return int(payload.get("sub"))
+        user_id = int(payload.get("sub"))
+        return user_id if user_id > 0 else None
     except (jwt.InvalidTokenError, TypeError, ValueError):
         return None
 
