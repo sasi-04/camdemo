@@ -538,6 +538,13 @@ export const getSuperAdminAuditLogs = ({ action = 'all', search = '', page = 1, 
 
 export const getAdminOperationalDashboard = () => apiRequest('/admin/dashboard')
 export const getAdminCloudflareStatus = () => apiRequest('/admin/cloudflare/status')
+export const updateCameraCloudflareHostname = (cameraId, cfHostname) =>
+  apiRequest(`/admin/cloudflare/cameras/${encodeURIComponent(String(cameraId))}/hostname`, {
+    method: 'PUT',
+    body: JSON.stringify({ cf_hostname: cfHostname || null }),
+  })
+export const runCloudflareDiagnostics = () =>
+  apiRequest('/admin/cloudflare/diagnostics', { method: 'POST' })
 
 export const getAdminFleetRoutes = ({ search = '', status = 'all', page = 1, limit = 50 } = {}) => {
   const qs = new URLSearchParams({ page: String(page), limit: String(limit) })

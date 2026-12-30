@@ -26,8 +26,9 @@ from app.schemas.fleet import (
 )
 from app.services import admin_operations_service, fleet_service
 from app.services.cloudflare_stream import (
-    get_cloudflare_tunnel_blockers,
-    is_cloudflare_managed_streaming_ready,
+    get_cloudflare_tunnel_overview,
+    run_cloudflare_diagnostics,
+    validate_cloudflare_hostname,
 )
 
 router = APIRouter()
@@ -245,18 +246,71 @@ def admin_camera_compatibility(
     return fleet_service.get_camera_parameter_compatibility(db, camera_id)
 
 
+class CloudflareHostnameRequest(BaseModel):
+    cf_hostname: Optional[str] = Field(default=None, max_length=255)
+
+
 @router.get("/cloudflare/status")
 def admin_cloudflare_status(
+    db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    """Non-secret readiness status distinguishing local/relay preview from remote Cloudflare Tunnel."""
-    blockers = get_cloudflare_tunnel_blockers()
+    """Non-secret readiness status distinguishing Tunnel, Jetson Agent, Auth, WS, Discovery & Cameras."""
+    return get_cloudflare_tunnel_overview(db)
+
+
+@router.put("/cloudflare/cameras/{camera_id}/hostname")
+def admin_update_camera_cf_hostname(
+    camera_id: int,
+    data: CloudflareHostnameRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """Validate and save a managed Cloudflare Tunnel hostname for a camera (never accepts tunnel tokens)."""
+    from app.models.camera import Camera
+    from app.services.audit_service import record_assignment_audit
+
+    cam = db.query(Camera).filter(Camera.id == camera_id).first()
+    if not cam:
+        raise HTTPException(status_code=404, detail="Camera not found")
+
+    try:
+        validated = validate_cloudflare_hostname(data.cf_hostname)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    prev = getattr(cam, "cf_hostname", None)
+    cam.cf_hostname = validated
+    record_assignment_audit(
+        db,
+        actor_user_id=admin.id,
+        camera_id=cam.id,
+        action="camera_cf_hostname_updated",
+        details={"previous_hostname": prev, "new_hostname": validated},
+    )
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to save tunnel hostname")
     return {
-        "managed_tunnel_ready": is_cloudflare_managed_streaming_ready(),
-        "blockers": blockers,
-        "remote_contract_status": "pending_lead_topology_confirmation" if blockers else "configured",
-        "local_preview_mode": "authenticated_wss_relay",
+        "message": (
+            f"Tunnel hostname updated to '{validated}'."
+            if validated
+            else "Tunnel hostname cleared."
+        ),
+        "camera_id": cam.id,
+        "cf_hostname": cam.cf_hostname,
     }
+
+
+@router.post("/cloudflare/diagnostics")
+def admin_run_cloudflare_diagnostics(
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """Run read-only connectivity diagnostics across Tunnel, Agent Auth, WS, and Discovery."""
+    return run_cloudflare_diagnostics(db)
 
 
 # ---------------------------------------------------------------------------

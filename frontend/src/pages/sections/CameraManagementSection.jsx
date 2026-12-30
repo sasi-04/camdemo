@@ -3,12 +3,12 @@ import { Bus, Cpu, History } from 'lucide-react'
 import { Badge, Button, DataTable, Dialog, Input, Select } from '../../components/ui'
 import { DynamicAddCameraPanel } from '../../components/camera/DynamicAddCameraPanel'
 import { RegisteredCameraCardGrid } from '../../components/camera/RegisteredCameraCardGrid'
+import { CloudflareTunnelPanel } from './CloudflareTunnelPanel'
 import {
   assignAdminCameraToBus,
   assignCameraToBus,
   getAdminCameraBusHistory,
   getAdminCameraCompatibility,
-  getAdminCloudflareStatus,
   getAdminFleetBuses,
   getCameraBusHistory,
   getCameraCompatibility,
@@ -42,7 +42,6 @@ export function CameraManagementSection({
   const isAdminFleet = fleetApiMode === 'admin'
   const { formatTimestamp } = usePreferences()
   const [buses, setBuses] = useState([])
-  const [cfStatus, setCfStatus] = useState(null)
   const [selectedCamId, setSelectedCamId] = useState('')
   const [selectedBusPk, setSelectedBusPk] = useState('')
   const [moveReason, setMoveReason] = useState('')
@@ -57,10 +56,6 @@ export function CameraManagementSection({
         ? await getAdminFleetBuses({ limit: 200 })
         : await getFleetBuses({ limit: 200 })
       setBuses(res.buses || [])
-      if (isAdminFleet) {
-        const cf = await getAdminCloudflareStatus().catch(() => null)
-        setCfStatus(cf)
-      }
     } catch {
       // Non-blocking fleet selector fallback
     }
@@ -135,16 +130,12 @@ export function CameraManagementSection({
         }}
       />
 
-      {isAdminFleet && cfStatus && (
-        <div className={`ui-banner ${cfStatus.managed_tunnel_ready ? 'ui-banner-info' : 'ui-banner-warning'}`} role="status">
-          <span>
-            <strong>Cloudflare Tunnel Connectivity:</strong>{' '}
-            {cfStatus.managed_tunnel_ready
-              ? 'Managed Cloudflare Tunnel configuration is present (tokens remain backend-only).'
-              : `Not yet active — awaiting lead confirmation / configuration (${cfStatus.blockers?.length || 0} blocker(s)). Local and authenticated WSS relay previews remain separate from remote tunnel access.`}
-          </span>
-        </div>
-      )}
+      <CloudflareTunnelPanel
+        cameras={cameras}
+        onRefresh={onRefresh}
+        setSuccess={setSuccess}
+        setError={setError}
+      />
 
       {showFleetControls && cameras.length > 0 && (
         <div className="cc-card">
