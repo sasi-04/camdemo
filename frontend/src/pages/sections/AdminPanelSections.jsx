@@ -82,24 +82,21 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
 
   const m = dashboard?.metrics || {}
   const attention = dashboard?.attention_required || {}
-  const kpis = [
+  const fleetKpis = [
     { label: 'Total Buses', value: m.total_buses ?? 0, nav: 'bus-routes', tone: 'default' },
-    { label: 'Ready Buses', value: m.ready_buses ?? 0, nav: 'bus-routes', tone: (m.ready_buses ?? 0) > 0 ? 'success' : 'default' },
+    { label: 'Ready / Active Buses', value: `${m.ready_buses ?? 0} / ${m.active_buses ?? 0}`, nav: 'bus-routes', tone: (m.ready_buses ?? 0) + (m.active_buses ?? 0) > 0 ? 'success' : 'default' },
     { label: 'Configuring Buses', value: m.configuring_buses ?? 0, nav: 'bus-routes', tone: (m.configuring_buses ?? 0) > 0 ? 'warning' : 'default' },
-    { label: 'Active Buses', value: m.active_buses ?? 0, nav: 'bus-routes', tone: (m.active_buses ?? 0) > 0 ? 'success' : 'default' },
-    { label: 'Total Routes', value: m.total_routes ?? 0, nav: 'admin-routes', tone: 'default' },
-    { label: 'Active Routes', value: m.active_routes ?? 0, nav: 'admin-routes', tone: (m.active_routes ?? 0) > 0 ? 'success' : 'default' },
+    { label: 'Routes (Active / Total)', value: `${m.active_routes ?? 0} / ${m.total_routes ?? 0}`, nav: 'admin-routes', tone: 'default' },
+    { label: 'Active Validators / Jetsons', value: `${m.active_validators ?? 0} / ${m.active_jetson_devices ?? 0}`, nav: 'admin-jetsons', tone: 'default' },
+    { label: 'Buses Needing Attention', value: m.buses_requiring_attention ?? 0, nav: 'bus-routes', tone: (m.buses_requiring_attention ?? 0) > 0 ? 'error' : 'success' },
+  ]
+  const opsKpis = [
     { label: 'Total Cameras', value: m.total_cameras ?? 0, nav: 'cameras', tone: 'default' },
-    { label: 'Online Cameras', value: m.online_cameras ?? 0, nav: 'live-cameras', tone: (m.online_cameras ?? 0) > 0 ? 'success' : 'default' },
-    { label: 'Offline Cameras', value: m.offline_cameras ?? 0, nav: 'live-cameras', tone: (m.offline_cameras ?? 0) > 0 ? 'warning' : 'default' },
+    { label: 'Online / Offline Cameras', value: `${m.online_cameras ?? 0} / ${m.offline_cameras ?? 0}`, nav: 'live-cameras', tone: (m.online_cameras ?? 0) > 0 ? 'success' : ((m.offline_cameras ?? 0) > 0 ? 'warning' : 'default') },
     { label: 'Requiring Verification', value: m.cameras_requiring_verification ?? 0, nav: 'cameras', tone: (m.cameras_requiring_verification ?? 0) > 0 ? 'warning' : 'default' },
     { label: 'FEDS Selected Cameras', value: m.cameras_selected_for_feds ?? 0, nav: 'admin-feds-selections', tone: 'default' },
-    { label: 'Active Validators', value: m.active_validators ?? 0, nav: 'admin-validators', tone: 'default' },
-    { label: 'Active Jetson Devices', value: m.active_jetson_devices ?? 0, nav: 'admin-jetsons', tone: 'default' },
-    { label: 'Total Inspectors', value: m.total_inspectors ?? 0, nav: 'users', tone: 'default' },
-    { label: 'Active Inspectors', value: m.active_inspectors ?? 0, nav: 'users', tone: 'default' },
-    { label: 'Inspectors w/ Assignments', value: m.inspectors_with_assignments ?? 0, nav: 'admin-inspector-assignments', tone: 'default' },
-    { label: 'Buses Requiring Attention', value: m.buses_requiring_attention ?? 0, nav: 'bus-routes', tone: (m.buses_requiring_attention ?? 0) > 0 ? 'error' : 'success' },
+    { label: 'Active / Total Inspectors', value: `${m.active_inspectors ?? 0} / ${m.total_inspectors ?? 0}`, nav: 'users', tone: 'default' },
+    { label: 'Inspectors Assigned', value: m.inspectors_with_assignments ?? 0, nav: 'users-cameras', tone: 'default' },
   ]
 
   return (
@@ -130,35 +127,57 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
         <>
           {error && <div className="admin-alert error">{error}</div>}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <StatusIndicator
-              tone={dashboard?.agent_connected ? 'success' : 'warning'}
-              label={dashboard?.agent_connected ? 'Camera Agent Connected' : 'Camera Agent Offline'}
-            />
-            <StatusIndicator
-              tone={dashboard?.cloudflare?.managed_tunnel_ready ? 'success' : 'info'}
-              label={
-                dashboard?.cloudflare?.managed_tunnel_ready
-                  ? 'Cloudflare Tunnel Configured'
-                  : 'Cloudflare Tunnel Pending Setup (Local/Relay Active)'
-              }
-            />
+          <div className="cc-card" style={{ padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <StatusIndicator
+                tone={dashboard?.agent_connected ? 'success' : 'warning'}
+                label={dashboard?.agent_connected ? 'Camera Agent Connected' : 'Camera Agent Offline'}
+              />
+              <StatusIndicator
+                tone={dashboard?.cloudflare?.managed_tunnel_ready ? 'success' : 'info'}
+                label={
+                  dashboard?.cloudflare?.managed_tunnel_ready
+                    ? 'Cloudflare Tunnel Configured'
+                    : 'Cloudflare Tunnel Pending Setup (Local/Relay Active)'
+                }
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <Button variant="primary" size="sm" onClick={() => onNavigate?.('cameras')}>Add / Manage Cameras</Button>
+              <Button variant="secondary" size="sm" onClick={() => onNavigate?.('admin-feds-selections')}>Select FEDS Camera</Button>
+              <Button variant="secondary" size="sm" onClick={() => onNavigate?.('users-cameras')}>Allocate Inspector</Button>
+              <Button variant="secondary" size="sm" onClick={() => onNavigate?.('connectivity')}>Check Connectivity</Button>
+            </div>
           </div>
 
           {loading && !dashboard ? (
             <div className="admin-loading">Loading operational fleet metrics...</div>
           ) : (
-            <div className="ui-kpi-grid">
-              {kpis.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  className="ui-kpi-link"
-                  onClick={() => onNavigate?.(item.nav)}
-                >
-                  <MetricCard label={item.label} value={item.value} tone={item.tone} />
-                </button>
-              ))}
+            <div className="ui-section-stack">
+              <div>
+                <small style={{ display: 'block', marginBottom: 8, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
+                  FLEET &amp; READINESS
+                </small>
+                <div className="ui-kpi-grid">
+                  {fleetKpis.map((item) => (
+                    <button key={item.label} type="button" className="ui-kpi-link" onClick={() => onNavigate?.(item.nav)}>
+                      <MetricCard label={item.label} value={item.value} tone={item.tone} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <small style={{ display: 'block', marginBottom: 8, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
+                  CAMERAS &amp; INSPECTORS
+                </small>
+                <div className="ui-kpi-grid">
+                  {opsKpis.map((item) => (
+                    <button key={item.label} type="button" className="ui-kpi-link" onClick={() => onNavigate?.(item.nav)}>
+                      <MetricCard label={item.label} value={item.value} tone={item.tone} />
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
         </>

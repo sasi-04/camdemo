@@ -167,7 +167,9 @@ def get_cloudflare_tunnel_blockers() -> list[str]:
     if not (settings.CLOUDFLARE_ACCOUNT_ID or "").strip():
         blockers.append("CLOUDFLARE_ACCOUNT_ID is not configured")
     if not (settings.CLOUDFLARE_ZONE_ID or "").strip():
-        blockers.append("CLOUDFLARE_ZONE_ID is not configured (zusan.in zone is currently pending NS delegation)")
+        blockers.append(
+            "CLOUDFLARE_ZONE_ID is not configured (zusan.in NS currently resolves to ns1/ns2.zolahost.net, not Cloudflare)"
+        )
     if not (settings.CLOUDFLARE_TUNNEL_ID or "").strip():
         blockers.append("CLOUDFLARE_TUNNEL_ID is not configured (account tunnel scope argotunnel.read/write required)")
     if not (settings.CLOUDFLARE_STREAM_DOMAIN or "").strip():
@@ -389,7 +391,8 @@ def get_cloudflare_tunnel_overview(db: Any) -> dict[str, Any]:
         },
         "agent_auth": {
             "token_configured": token_configured,
-            "method": "bearer_or_query_hmac_sha256",
+            "method": "bearer_or_query_token_constant_time_compare",
+            "auth_detail": "Static CAMERA_AGENT_TOKEN compared with hmac.compare_digest (fail-closed); not per-request HMAC signing.",
             "fail_closed": True,
         },
         "websocket": {
@@ -411,7 +414,16 @@ def get_cloudflare_tunnel_overview(db: Any) -> dict[str, Any]:
         "diagnostics_guidance": {
             "credential_policy": "Store tunnel tokens and CAMERA_AGENT_TOKEN only in backend/Jetson secret stores; never in browser code or storage.",
             "agent_ws_endpoint": "/api/v1/camera-agent/ws",
-            "jetson_note": "Linux SeedJetson camera agent protocol is owned by the technical lead; no unverified commands are assumed.",
+            "prerequisites": [
+                {"key": "CLOUDFLARE_API_TOKEN", "configured": bool((settings.CLOUDFLARE_API_TOKEN or "").strip())},
+                {"key": "CLOUDFLARE_ACCOUNT_ID", "configured": bool((settings.CLOUDFLARE_ACCOUNT_ID or "").strip())},
+                {"key": "CLOUDFLARE_ZONE_ID", "configured": bool((settings.CLOUDFLARE_ZONE_ID or "").strip())},
+                {"key": "CLOUDFLARE_TUNNEL_ID", "configured": bool((settings.CLOUDFLARE_TUNNEL_ID or "").strip())},
+                {"key": "CLOUDFLARE_STREAM_DOMAIN", "configured": bool((settings.CLOUDFLARE_STREAM_DOMAIN or "").strip())},
+                {"key": "CLOUDFLARE_ACCESS_AUD", "configured": bool((settings.CLOUDFLARE_ACCESS_AUD or "").strip())},
+                {"key": "CAMERA_AGENT_TOKEN", "configured": token_configured},
+            ],
+            "jetson_note": "Apache WSS proxy for /api/v1/camera-agent/ws is configured; zero agent attempts appear while the onsite Windows or SeedJetson agent is stopped.",
         },
     }
 

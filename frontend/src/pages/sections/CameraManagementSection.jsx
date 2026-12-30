@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bus, Cpu, History } from 'lucide-react'
-import { Badge, Button, DataTable, Dialog, Input, Select } from '../../components/ui'
+import { Bus, Camera, Cloud, Cpu, History, Info, PlusCircle } from 'lucide-react'
+import { Badge, Button, DataTable, DetailDrawer, Dialog, Input, MetricCard, Select } from '../../components/ui'
 import { DynamicAddCameraPanel } from '../../components/camera/DynamicAddCameraPanel'
 import { RegisteredCameraCardGrid } from '../../components/camera/RegisteredCameraCardGrid'
 import { CloudflareTunnelPanel } from './CloudflareTunnelPanel'
@@ -36,11 +36,13 @@ export function CameraManagementSection({
   canRevokeCamera = false,
   showFleetControls = false,
   fleetApiMode = 'super_admin',
+  initialTab = 'registered',
   setSuccess,
   setError,
 }) {
   const isAdminFleet = fleetApiMode === 'admin'
   const { formatTimestamp } = usePreferences()
+  const [activeTab, setActiveTab] = useState(initialTab) // registered | add | fleet | connectivity
   const [buses, setBuses] = useState([])
   const [selectedCamId, setSelectedCamId] = useState('')
   const [selectedBusPk, setSelectedBusPk] = useState('')
@@ -48,6 +50,11 @@ export function CameraManagementSection({
   const [assignBusy, setAssignBusy] = useState(false)
   const [compatDialog, setCompatDialog] = useState(null)
   const [historyDialog, setHistoryDialog] = useState(null)
+  const [drawerCamera, setDrawerCamera] = useState(null)
+
+  useEffect(() => {
+    setActiveTab(initialTab)
+  }, [initialTab])
 
   const loadBuses = useCallback(async () => {
     if (!showFleetControls) return
@@ -68,11 +75,13 @@ export function CameraManagementSection({
   const onlineCount = cameras.filter(
     (c) => c.is_active !== false && c.is_online === true && Boolean(c.last_heartbeat_at)
   ).length
+  const offlineCount = Math.max(0, cameras.length - onlineCount)
   const pendingCount = cameras.filter((c) =>
     ['DRAFT', 'CONNECTING', 'ONLINE_PENDING_VERIFICATION'].includes(
       String(c.lifecycle_status || '').toUpperCase()
     )
   ).length
+  const busAssignedCount = cameras.filter((c) => Boolean(c.bus_pk)).length
 
   async function handleAssignBus(e) {
     e.preventDefault()
@@ -121,23 +130,63 @@ export function CameraManagementSection({
   }
 
   return (
-    <>
-      <DynamicAddCameraPanel
-        registeredCameras={cameras}
-        onCameraCreated={(cam) => {
-          if (cam) onCameraCreated?.(cam)
-          onRefresh?.()
-        }}
-      />
+    <div className="ui-section-stack">
+      {/* Compact Camera Overview KPI Strip */}
+      <div className="ui-kpi-grid">
+        <MetricCard label="Total Cameras" value={cameras.length} icon={Camera} />
+        <MetricCard label="Online" value={onlineCount} tone={onlineCount > 0 ? 'success' : 'default'} />
+        <MetricCard label="Offline" value={offlineCount} tone={offlineCount > 0 ? 'warning' : 'default'} />
+        <MetricCard label="Pending Verification" value={pendingCount} tone={pendingCount > 0 ? 'warning' : 'default'} />
+        <MetricCard label="Bus-Assigned" value={busAssignedCount} icon={Bus} />
+      </div>
 
-      <CloudflareTunnelPanel
-        cameras={cameras}
-        onRefresh={onRefresh}
-        setSuccess={setSuccess}
-        setError={setError}
-      />
+      {/* Focused Tab Bar */}
+      <div className="cc-card" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <div role="tablist" aria-label="Camera management views" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <Button role="tab" aria-selected={activeTab === 'registered'} variant={activeTab === 'registered' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('registered')}>
+            <Camera size={13} aria-hidden="true" />
+            <span>Registered Cameras ({cameras.length})</span>
+          </Button>
+          <Button role="tab" aria-selected={activeTab === 'add'} variant={activeTab === 'add' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('add')}>
+            <PlusCircle size={13} aria-hidden="true" />
+            <span>Add Camera &amp; Discovery</span>
+          </Button>
+          {showFleetControls && (
+            <Button role="tab" aria-selected={activeTab === 'fleet'} variant={activeTab === 'fleet' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('fleet')}>
+              <Bus size={13} aria-hidden="true" />
+              <span>Bus &amp; Compatibility</span>
+            </Button>
+          )}
+          <Button role="tab" aria-selected={activeTab === 'connectivity'} variant={activeTab === 'connectivity' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('connectivity')}>
+            <Cloud size={13} aria-hidden="true" />
+            <span>Cloudflare &amp; Connectivity</span>
+          </Button>
+        </div>
+        <button type="button" className="refresh-button" onClick={() => onRefresh?.()}>
+          Refresh
+        </button>
+      </div>
 
-      {showFleetControls && cameras.length > 0 && (
+      {activeTab === 'add' && (
+        <DynamicAddCameraPanel
+          registeredCameras={cameras}
+          onCameraCreated={(cam) => {
+            if (cam) onCameraCreated?.(cam)
+            onRefresh?.()
+          }}
+        />
+      )}
+
+      {activeTab === 'connectivity' && (
+        <CloudflareTunnelPanel
+          cameras={cameras}
+          onRefresh={onRefresh}
+          setSuccess={setSuccess}
+          setError={setError}
+        />
+      )}
+
+      {activeTab === 'fleet' && showFleetControls && (
         <div className="cc-card">
           <div className="cc-card-heading">
             <div>
@@ -190,37 +239,90 @@ export function CameraManagementSection({
         </div>
       )}
 
-      <div className="cc-card">
-        <div className="cc-card-heading">
-          <div>
-            <h2>Registered Cameras</h2>
-            <p>{cameras.length} total · {onlineCount} Online · {pendingCount} Pending Verification</p>
+      {activeTab === 'registered' && (
+        <div className="cc-card">
+          <div className="cc-card-heading">
+            <div>
+              <h2>Registered Cameras</h2>
+              <p>{cameras.length} total · {onlineCount} Online · {pendingCount} Pending Verification</p>
+            </div>
+            {cameras.length > 0 && (
+              <Select
+                label=""
+                aria-label="Inspect camera details"
+                value=""
+                onChange={(e) => {
+                  const found = cameras.find((c) => String(c.id) === e.target.value)
+                  if (found) setDrawerCamera(found)
+                }}
+              >
+                <option value="">Quick Details Drawer...</option>
+                {cameras.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.camera_name} (ID {c.id})
+                  </option>
+                ))}
+              </Select>
+            )}
           </div>
-          <button type="button" className="refresh-button" onClick={() => onRefresh?.()}>
-            Refresh
-          </button>
+          <RegisteredCameraCardGrid
+            cameras={cameras}
+            working={working}
+            editingCameraId={editingCameraId}
+            editCameraForm={editCameraForm}
+            setEditCameraForm={setEditCameraForm}
+            setEditingCameraId={setEditingCameraId}
+            beginEditCamera={beginEditCamera}
+            handleUpdateCamera={handleUpdateCamera}
+            onToggleStream={onToggleStream}
+            onConfirmDeactivate={onConfirmDeactivate}
+            onNavigateSection={onNavigateSection}
+            onCameraDeleted={onCameraDeleted}
+            onCameraUpdated={onCameraUpdated}
+            onRefresh={onRefresh}
+            canDeleteCamera={canDeleteCamera}
+            canRevokeCamera={canRevokeCamera}
+            setSuccess={setSuccess}
+            setError={setError}
+          />
         </div>
-        <RegisteredCameraCardGrid
-          cameras={cameras}
-          working={working}
-          editingCameraId={editingCameraId}
-          editCameraForm={editCameraForm}
-          setEditCameraForm={setEditCameraForm}
-          setEditingCameraId={setEditingCameraId}
-          beginEditCamera={beginEditCamera}
-          handleUpdateCamera={handleUpdateCamera}
-          onToggleStream={onToggleStream}
-          onConfirmDeactivate={onConfirmDeactivate}
-          onNavigateSection={onNavigateSection}
-          onCameraDeleted={onCameraDeleted}
-          onCameraUpdated={onCameraUpdated}
-          onRefresh={onRefresh}
-          canDeleteCamera={canDeleteCamera}
-          canRevokeCamera={canRevokeCamera}
-          setSuccess={setSuccess}
-          setError={setError}
-        />
-      </div>
+      )}
+
+      <DetailDrawer
+        open={Boolean(drawerCamera)}
+        title={drawerCamera ? `${drawerCamera.camera_name}` : 'Camera Details'}
+        subtitle={drawerCamera ? `Camera ID ${drawerCamera.id} · ${drawerCamera.source_type || 'usb'}` : ''}
+        onClose={() => setDrawerCamera(null)}
+        footer={
+          <Button variant="secondary" size="sm" onClick={() => setDrawerCamera(null)}>
+            Close
+          </Button>
+        }
+      >
+        {drawerCamera && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <Badge tone={drawerCamera.is_online ? 'success' : 'warning'}>{drawerCamera.is_online ? 'Online' : 'Offline'}</Badge>
+              <Badge tone="neutral">{drawerCamera.lifecycle_status || 'ACTIVE'}</Badge>
+              <Badge tone={drawerCamera.has_credentials ? 'success' : 'neutral'}>
+                {drawerCamera.has_credentials ? 'Credentials Encrypted' : 'No Credentials'}
+              </Badge>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <div><small style={{ color: 'var(--text-muted)' }}>Device Identifier</small><div className="mono">{drawerCamera.device_identifier || '-'}</div></div>
+              <div><small style={{ color: 'var(--text-muted)' }}>Bus PK</small><div className="mono">{drawerCamera.bus_pk ?? 'Unassigned'}</div></div>
+              <div><small style={{ color: 'var(--text-muted)' }}>IP Address</small><div className="mono">{drawerCamera.ip_address || '-'}</div></div>
+              <div><small style={{ color: 'var(--text-muted)' }}>ONVIF / RTSP Port</small><div className="mono">{drawerCamera.onvif_port || '-'} / {drawerCamera.network_port || '-'}</div></div>
+              <div><small style={{ color: 'var(--text-muted)' }}>Cloudflare Hostname</small><div className="mono">{drawerCamera.cf_hostname || 'Not mapped'}</div></div>
+              <div><small style={{ color: 'var(--text-muted)' }}>Last Heartbeat</small><div className="mono">{drawerCamera.last_heartbeat_at ? formatTimestamp(drawerCamera.last_heartbeat_at) : 'Never'}</div></div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)', fontSize: 12 }}>
+              <Info size={14} aria-hidden="true" />
+              <span>Use Bus &amp; Compatibility tab to reassign buses, inspect hardware support, or view movement history.</span>
+            </div>
+          </div>
+        )}
+      </DetailDrawer>
 
       <Dialog open={Boolean(compatDialog)} title={compatDialog ? `Parameter Compatibility — ${compatDialog.camera_name}` : 'Compatibility'} onClose={() => setCompatDialog(null)} cancelLabel="Close">
         {compatDialog && (
@@ -271,6 +373,6 @@ export function CameraManagementSection({
           />
         )}
       </Dialog>
-    </>
+    </div>
   )
 }

@@ -431,6 +431,7 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Camera Management' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Add Camera & Discovery' }))
     fireEvent.click(screen.getByRole('button', { name: 'Manual IP / RTSP' }))
     fireEvent.change(screen.getByPlaceholderText('e.g. Gate North IP Cam'), { target: { value: 'Gate North IP Cam' } })
     fireEvent.change(screen.getByPlaceholderText('192.168.1.100'), { target: { value: '192.168.1.50' } })

@@ -3,6 +3,7 @@ import {
   Bell,
   Bus,
   Camera,
+  Cloud,
   Cpu,
   Database,
   FileBarChart2,
@@ -70,6 +71,8 @@ export const SECTION_URL_ALIASES = {
   'reports-audit': 'reports',
   'live-camera-status': 'live-cameras',
   'queue-monitoring': 'queue-monitor',
+  'cloudflare': 'connectivity',
+  'cloudflare-connectivity': 'connectivity',
 }
 
 export const SUPER_ADMIN_NAV_GROUPS = [
@@ -116,6 +119,7 @@ export const SUPER_ADMIN_NAV_GROUPS = [
     label: 'CONFIGURATION',
     items: [
       ['cameras', 'Camera Management', Camera],
+      ['connectivity', 'Cloudflare & Connectivity', Cloud],
       ['parameter-library', 'Parameter Library', Database],
       ['parameter-allocation', 'Camera Parameter Allocation', ListChecks],
       ['configuration', 'Camera Configuration', Sliders],
@@ -178,6 +182,7 @@ export const ADMIN_NAV_GROUPS = [
     label: 'CONFIGURATION',
     items: [
       ['cameras', 'Camera Management', Camera],
+      ['connectivity', 'Cloudflare & Connectivity', Cloud],
       ['parameter-library', 'Parameter Library', Database],
       ['parameter-allocation', 'Camera Parameter Allocation', ListChecks],
       ['configuration', 'Camera Configuration', Sliders],

@@ -285,8 +285,9 @@ function AdminDashboard({ session, onLogout }) {
             />
           )}
 
-          {section === 'cameras' && (
+          {(section === 'cameras' || section === 'connectivity') && (
             <CameraManagementSection
+              initialTab={section === 'connectivity' ? 'connectivity' : 'registered'}
               cameras={data.cameras}
               working={data.working}
               editingCameraId={data.editingCameraId}

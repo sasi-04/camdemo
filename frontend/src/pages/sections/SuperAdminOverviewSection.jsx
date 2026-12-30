@@ -52,22 +52,19 @@ export function SuperAdminOverviewSection(props) {
   const m = summary?.metrics || {}
   const fleetCards = [
     { label: 'Total Buses', value: m.total_buses ?? 0, icon: Bus, nav: 'buses' },
-    { label: 'Ready Buses', value: m.ready_buses ?? 0, icon: ShieldCheck, tone: (m.ready_buses ?? 0) > 0 ? 'success' : 'default', nav: 'buses' },
+    { label: 'Ready / Active Buses', value: `${m.ready_buses ?? 0} / ${m.active_buses ?? 0}`, icon: ShieldCheck, tone: (m.ready_buses ?? 0) + (m.active_buses ?? 0) > 0 ? 'success' : 'default', nav: 'buses' },
     { label: 'Configuring Buses', value: m.configuring_buses ?? 0, icon: Bus, tone: (m.configuring_buses ?? 0) > 0 ? 'warning' : 'default', nav: 'buses' },
-    { label: 'Active Buses', value: m.active_buses ?? 0, icon: Bus, tone: (m.active_buses ?? 0) > 0 ? 'success' : 'default', nav: 'buses' },
-    { label: 'Total Routes', value: m.total_routes ?? 0, icon: Route, nav: 'routes' },
-    { label: 'Active Routes', value: m.active_routes ?? 0, icon: Route, tone: (m.active_routes ?? 0) > 0 ? 'success' : 'default', nav: 'routes' },
-    { label: 'Total Validators', value: m.total_validators ?? 0, icon: Wifi, nav: 'validators' },
-    { label: 'Active Validators', value: m.active_validators ?? 0, icon: Wifi, nav: 'validators' },
-    { label: 'Total Jetson Devices', value: m.total_jetson_devices ?? 0, icon: Cpu, nav: 'jetsons' },
-    { label: 'Active Jetson Devices', value: m.active_jetson_devices ?? 0, icon: Cpu, nav: 'jetsons' },
-    { label: 'Total Cameras', value: m.total_cameras ?? 0, icon: Camera, nav: 'cameras' },
-    { label: 'Online Cameras', value: m.online_cameras ?? 0, icon: Camera, tone: (m.online_cameras ?? 0) > 0 ? 'success' : 'default', nav: 'live-cameras' },
-    { label: 'Offline Cameras', value: m.offline_cameras ?? 0, icon: Camera, tone: (m.offline_cameras ?? 0) > 0 ? 'warning' : 'default', nav: 'live-cameras' },
+    { label: 'Routes (Active / Total)', value: `${m.active_routes ?? 0} / ${m.total_routes ?? 0}`, icon: Route, nav: 'routes' },
+    { label: 'Validators (Active / Total)', value: `${m.active_validators ?? 0} / ${m.total_validators ?? 0}`, icon: Wifi, nav: 'validators' },
+    { label: 'Jetson Devices (Active / Total)', value: `${m.active_jetson_devices ?? 0} / ${m.total_jetson_devices ?? 0}`, icon: Cpu, nav: 'jetsons' },
+  ]
+  const cameraAndAccountCards = [
+    { label: 'Registered Cameras', value: m.total_cameras ?? 0, icon: Camera, nav: 'cameras' },
+    { label: 'Online / Offline Cameras', value: `${m.online_cameras ?? 0} / ${m.offline_cameras ?? 0}`, icon: Camera, tone: (m.online_cameras ?? 0) > 0 ? 'success' : ((m.offline_cameras ?? 0) > 0 ? 'warning' : 'default'), nav: 'live-cameras' },
     { label: 'Verified Cameras', value: m.verified_cameras ?? 0, icon: ShieldCheck, nav: 'cameras' },
     { label: 'FEDS Selected Cameras', value: m.feds_selected_cameras ?? 0, icon: ScanEye, tone: (m.feds_selected_cameras ?? 0) > 0 ? 'success' : 'default', nav: 'feds-selections' },
-    { label: 'Total Admins', value: m.total_admins ?? 0, icon: Users, nav: 'users' },
-    { label: 'Total Inspectors', value: m.total_inspectors ?? 0, icon: Users, nav: 'inspector-assignments' },
+    { label: 'Active Admins', value: m.total_admins ?? 0, icon: Users, nav: 'users' },
+    { label: 'Total Inspectors', value: m.total_inspectors ?? 0, icon: Users, nav: 'users-cameras' },
   ]
 
   return (
@@ -80,15 +77,20 @@ export function SuperAdminOverviewSection(props) {
         }}
       />
 
-      <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <SectionHeading
           title="Fleet Governance Overview"
-          subtitle="Live database statistics across Route Master, buses, validators, Jetson devices, FEDS selections and accounts."
+          subtitle="Live database statistics organized into Fleet & Devices and Cameras & Governance."
           action={
-            <Button variant="secondary" size="sm" onClick={() => void fetchSummary({ silent: false })}>
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>Refresh Fleet</span>
-            </Button>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <Button variant="secondary" size="sm" onClick={() => onNavigate?.('connectivity')}>
+                Connectivity &amp; Tunnel
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => void fetchSummary({ silent: false })}>
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>Refresh Fleet</span>
+              </Button>
+            </div>
           }
         />
 
@@ -96,23 +98,32 @@ export function SuperAdminOverviewSection(props) {
         {loading && !summary ? (
           <LoadingState message="Loading live fleet metrics..." />
         ) : summary ? (
-          <div className="ui-kpi-grid">
-            {fleetCards.map((card) => (
-              <button
-                key={card.label}
-                type="button"
-                className="ui-kpi-link"
-                onClick={() => onNavigate?.(card.nav)}
-              >
-                <MetricCard
-                  label={card.label}
-                  value={card.value}
-                  icon={card.icon}
-                  tone={card.tone || 'default'}
-                />
-              </button>
-            ))}
-          </div>
+          <>
+            <div>
+              <small style={{ display: 'block', marginBottom: 8, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
+                FLEET &amp; DEVICES
+              </small>
+              <div className="ui-kpi-grid">
+                {fleetCards.map((card) => (
+                  <button key={card.label} type="button" className="ui-kpi-link" onClick={() => onNavigate?.(card.nav)}>
+                    <MetricCard label={card.label} value={card.value} icon={card.icon} tone={card.tone || 'default'} />
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <small style={{ display: 'block', marginBottom: 8, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
+                CAMERAS &amp; GOVERNANCE
+              </small>
+              <div className="ui-kpi-grid">
+                {cameraAndAccountCards.map((card) => (
+                  <button key={card.label} type="button" className="ui-kpi-link" onClick={() => onNavigate?.(card.nav)}>
+                    <MetricCard label={card.label} value={card.value} icon={card.icon} tone={card.tone || 'default'} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
         ) : null}
       </section>
 
