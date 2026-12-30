@@ -468,6 +468,11 @@ def unblock_user_camera(
     if not camera.is_active:
         raise HTTPException(status_code=400, detail="Inactive cameras cannot be unblocked")
 
+    if getattr(camera, "bus_id", None) is not None:
+        ok, reason = admin_operations_service.check_inspector_camera_fleet_scope(db, user_id, camera_id)
+        if not ok:
+            raise HTTPException(status_code=409, detail=f"Cannot unblock camera '{camera.camera_name}': {reason}")
+
     assignments = db.query(CameraAssignment).filter(
         CameraAssignment.user_id == user_id,
         CameraAssignment.camera_id == camera_id

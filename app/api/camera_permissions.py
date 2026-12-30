@@ -57,6 +57,15 @@ def upsert_user_camera_permissions(
     if not camera_allocation:
         raise HTTPException(403, "This camera is not allocated to the selected user")
 
+    if getattr(camera, "bus_id", None) is not None:
+        from app.services import admin_operations_service
+
+        scope_ok, scope_reason = admin_operations_service.check_inspector_camera_fleet_scope(
+            db, user_id, camera_id
+        )
+        if not scope_ok:
+            raise HTTPException(403, scope_reason or "Camera is outside the user's assigned route/bus hierarchy")
+
     # Deduplicate parameter entries, keeping the last supplied access_level.
     deduped: dict[int, str] = {}
     for item in items:

@@ -582,16 +582,82 @@ def revoke_inspector_route(
     if not row:
         raise HTTPException(status_code=404, detail="Inspector route assignment not found")
     route_code = db.query(Route.route_id).filter(Route.id == route_pk).scalar()
+
+    # Cascade revoke dependent bus, camera, and parameter permissions atomically
+    route_bus_pks = [
+        b_id for (b_id,) in db.query(Bus.id).filter(Bus.current_route_id == route_pk).all()
+    ]
+    revoked_bus_pks: list[int] = []
+    revoked_camera_ids: list[int] = []
+    cleared_permissions = 0
+
+    if route_bus_pks:
+        assigned_bus_rows = (
+            db.query(InspectorBusAssignment)
+            .filter(
+                InspectorBusAssignment.user_id == inspector.id,
+                InspectorBusAssignment.bus_id.in_(route_bus_pks),
+            )
+            .all()
+        )
+        revoked_bus_pks = [r.bus_id for r in assigned_bus_rows]
+        for bus_row in assigned_bus_rows:
+            db.delete(bus_row)
+
+        bus_cam_ids = [
+            c_id for (c_id,) in db.query(Camera.id).filter(Camera.bus_id.in_(route_bus_pks)).all()
+        ]
+        if bus_cam_ids:
+            cam_assign_rows = (
+                db.query(CameraAssignment)
+                .filter(
+                    CameraAssignment.user_id == inspector.id,
+                    CameraAssignment.camera_id.in_(bus_cam_ids),
+                )
+                .all()
+            )
+            revoked_camera_ids = [r.camera_id for r in cam_assign_rows]
+            for ca in cam_assign_rows:
+                db.delete(ca)
+            cleared_permissions = (
+                db.query(CameraParameterPermission)
+                .filter(
+                    CameraParameterPermission.user_id == inspector.id,
+                    CameraParameterPermission.camera_id.in_(bus_cam_ids),
+                )
+                .delete(synchronize_session=False)
+            )
+
     db.delete(row)
     record_assignment_audit(
         db,
         actor_user_id=actor_user_id,
         target_user_id=inspector.id,
         action="inspector_route_revoked",
-        details={"resource_type": "inspector_route", "user_id": inspector.id, "username": inspector.username, "route_pk": route_pk, "route_id": route_code},
+        details={
+            "resource_type": "inspector_route",
+            "user_id": inspector.id,
+            "username": inspector.username,
+            "route_pk": route_pk,
+            "route_id": route_code,
+            "revoked_bus_pks": revoked_bus_pks,
+            "revoked_camera_ids": revoked_camera_ids,
+            "cleared_permissions": int(cleared_permissions or 0),
+        },
     )
-    db.commit()
-    return {"message": f"Route '{route_code or route_pk}' removed from '{inspector.username}'", "user_id": inspector.id, "route_pk": route_pk}
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {
+        "message": f"Route '{route_code or route_pk}' removed from '{inspector.username}'",
+        "user_id": inspector.id,
+        "route_pk": route_pk,
+        "revoked_bus_pks": revoked_bus_pks,
+        "revoked_camera_ids": revoked_camera_ids,
+        "cleared_permissions": int(cleared_permissions or 0),
+    }
 
 
 def assign_inspector_bus(
@@ -605,22 +671,26 @@ def assign_inspector_bus(
     bus = db.query(Bus).filter(Bus.id == bus_pk).first()
     if not bus:
         raise HTTPException(status_code=404, detail="Bus not found")
-    if bus.current_route_id is not None:
-        route_assign = (
-            db.query(InspectorRouteAssignment.id)
-            .filter(
-                InspectorRouteAssignment.user_id == inspector.id,
-                InspectorRouteAssignment.route_id == bus.current_route_id,
-                InspectorRouteAssignment.status == "allocated",
-            )
-            .first()
+    if bus.current_route_id is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Bus '{bus.bus_id}' has no active route assigned. Assign a route to the bus first.",
         )
-        if route_assign is None:
-            route_code = db.query(Route.route_id).filter(Route.id == bus.current_route_id).scalar()
-            raise HTTPException(
-                status_code=409,
-                detail=f"Assign route '{route_code or bus.current_route_id}' to '{inspector.username}' before assigning bus '{bus.bus_id}'.",
-            )
+    route_assign = (
+        db.query(InspectorRouteAssignment.id)
+        .filter(
+            InspectorRouteAssignment.user_id == inspector.id,
+            InspectorRouteAssignment.route_id == bus.current_route_id,
+            InspectorRouteAssignment.status == "allocated",
+        )
+        .first()
+    )
+    if route_assign is None:
+        route_code = db.query(Route.route_id).filter(Route.id == bus.current_route_id).scalar()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Assign route '{route_code or bus.current_route_id}' to '{inspector.username}' before assigning bus '{bus.bus_id}'.",
+        )
 
     existing = (
         db.query(InspectorBusAssignment)
@@ -675,16 +745,276 @@ def revoke_inspector_bus(
     if not row:
         raise HTTPException(status_code=404, detail="Inspector bus assignment not found")
     bus_code = db.query(Bus.bus_id).filter(Bus.id == bus_pk).scalar()
+
+    # Cascade revoke dependent camera assignments and parameter permissions atomically
+    bus_cam_ids = [c_id for (c_id,) in db.query(Camera.id).filter(Camera.bus_id == bus_pk).all()]
+    revoked_camera_ids: list[int] = []
+    cleared_permissions = 0
+    if bus_cam_ids:
+        cam_assign_rows = (
+            db.query(CameraAssignment)
+            .filter(
+                CameraAssignment.user_id == inspector.id,
+                CameraAssignment.camera_id.in_(bus_cam_ids),
+            )
+            .all()
+        )
+        revoked_camera_ids = [r.camera_id for r in cam_assign_rows]
+        for ca in cam_assign_rows:
+            db.delete(ca)
+        cleared_permissions = (
+            db.query(CameraParameterPermission)
+            .filter(
+                CameraParameterPermission.user_id == inspector.id,
+                CameraParameterPermission.camera_id.in_(bus_cam_ids),
+            )
+            .delete(synchronize_session=False)
+        )
+
     db.delete(row)
     record_assignment_audit(
         db,
         actor_user_id=actor_user_id,
         target_user_id=inspector.id,
         action="inspector_bus_revoked",
-        details={"resource_type": "inspector_bus", "user_id": inspector.id, "username": inspector.username, "bus_pk": bus_pk, "bus_id": bus_code},
+        details={
+            "resource_type": "inspector_bus",
+            "user_id": inspector.id,
+            "username": inspector.username,
+            "bus_pk": bus_pk,
+            "bus_id": bus_code,
+            "revoked_camera_ids": revoked_camera_ids,
+            "cleared_permissions": int(cleared_permissions or 0),
+        },
     )
-    db.commit()
-    return {"message": f"Bus '{bus_code or bus_pk}' removed from '{inspector.username}'", "user_id": inspector.id, "bus_pk": bus_pk}
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {
+        "message": f"Bus '{bus_code or bus_pk}' removed from '{inspector.username}'",
+        "user_id": inspector.id,
+        "bus_pk": bus_pk,
+        "revoked_camera_ids": revoked_camera_ids,
+        "cleared_permissions": int(cleared_permissions or 0),
+    }
+
+
+def get_user_resource_hierarchy(db: Session, user_id: int) -> dict[str, Any]:
+    """
+    Return the complete hierarchical resource allocation snapshot for a normal user ('user'):
+    USER -> ASSIGNED ROUTES -> ASSIGNED BUSES -> ASSIGNED CAMERAS -> SUPPORTED PARAMETER PERMISSIONS.
+    Legacy unmapped cameras (`bus_id IS NULL`) are returned separately so existing accounts
+    such as `user01` remain fully manageable without breaking hierarchy checks.
+    """
+    from app.models.camera_parameter_assignment import CameraParameterAssignment
+    from app.models.parameter_type import ParameterType
+
+    target = _require_inspector(db, user_id, require_active=False)
+
+    all_routes = db.query(Route).order_by(Route.route_id.asc()).all()
+    route_by_pk = {r.id: r for r in all_routes}
+
+    assigned_route_rows = (
+        db.query(InspectorRouteAssignment)
+        .filter(
+            InspectorRouteAssignment.user_id == target.id,
+            InspectorRouteAssignment.status == "allocated",
+        )
+        .all()
+    )
+    assigned_route_pks = {r.route_id for r in assigned_route_rows}
+    assigned_routes = [
+        {
+            "route_pk": r.route_id,
+            "route_id": route_by_pk[r.route_id].route_id,
+            "route_name": route_by_pk[r.route_id].route_name,
+            "status": route_by_pk[r.route_id].status,
+            "assigned_by": r.assigned_by,
+            "assigned_at": _iso(r.assigned_at),
+        }
+        for r in assigned_route_rows
+        if r.route_id in route_by_pk
+    ]
+    available_routes = [
+        {
+            "route_pk": r.id,
+            "route_id": r.route_id,
+            "route_name": r.route_name,
+            "status": r.status,
+        }
+        for r in all_routes
+        if r.status == "active" and r.id not in assigned_route_pks
+    ]
+
+    all_buses = db.query(Bus).order_by(Bus.bus_id.asc()).all()
+    bus_by_pk = {b.id: b for b in all_buses}
+    assigned_bus_rows = (
+        db.query(InspectorBusAssignment)
+        .filter(
+            InspectorBusAssignment.user_id == target.id,
+            InspectorBusAssignment.status == "allocated",
+        )
+        .all()
+    )
+    assigned_bus_pks = {b.bus_id for b in assigned_bus_rows}
+    assigned_buses = [
+        {
+            "bus_pk": b.bus_id,
+            "bus_id": bus_by_pk[b.bus_id].bus_id,
+            "registration_number": bus_by_pk[b.bus_id].registration_number,
+            "status": bus_by_pk[b.bus_id].status,
+            "route_pk": bus_by_pk[b.bus_id].current_route_id,
+            "route_id": route_by_pk[bus_by_pk[b.bus_id].current_route_id].route_id
+            if bus_by_pk[b.bus_id].current_route_id in route_by_pk
+            else None,
+            "assigned_by": b.assigned_by,
+            "assigned_at": _iso(b.assigned_at),
+        }
+        for b in assigned_bus_rows
+        if b.bus_id in bus_by_pk
+    ]
+    # Strictly only buses belonging to the user's assigned routes
+    available_buses = [
+        {
+            "bus_pk": b.id,
+            "bus_id": b.bus_id,
+            "registration_number": b.registration_number,
+            "status": b.status,
+            "route_pk": b.current_route_id,
+            "route_id": route_by_pk[b.current_route_id].route_id
+            if b.current_route_id in route_by_pk
+            else None,
+        }
+        for b in all_buses
+        if b.current_route_id in assigned_route_pks and b.id not in assigned_bus_pks
+    ]
+
+    feds_map = {
+        s.bus_id: s.camera_id
+        for s in db.query(FedsCameraSelection).all()
+    }
+    all_cams = db.query(Camera).order_by(Camera.id.asc()).all()
+    cam_by_id = {c.id: c for c in all_cams}
+
+    cam_assign_rows = (
+        db.query(CameraAssignment)
+        .filter(CameraAssignment.user_id == target.id)
+        .order_by(CameraAssignment.camera_id.asc())
+        .all()
+    )
+    assigned_cam_ids = [ca.camera_id for ca in cam_assign_rows]
+
+    # Supported parameters per camera (strictly from camera_parameter_assignments + active parameter/type)
+    supported_params_by_cam: dict[int, list[dict[str, Any]]] = {}
+    if assigned_cam_ids:
+        pa_rows = (
+            db.query(CameraParameterAssignment.camera_id, CameraParameter, ParameterType.control_type)
+            .join(CameraParameter, CameraParameter.id == CameraParameterAssignment.parameter_id)
+            .join(ParameterType, ParameterType.id == CameraParameter.parameter_type_id)
+            .filter(
+                CameraParameterAssignment.camera_id.in_(assigned_cam_ids),
+                CameraParameter.is_active.is_(True),
+                ParameterType.is_active.is_(True),
+            )
+            .order_by(CameraParameter.name.asc())
+            .all()
+        )
+        for cid, param, ctrl_type in pa_rows:
+            supported_params_by_cam.setdefault(cid, []).append({
+                "parameter_id": param.id,
+                "name": param.name,
+                "key": param.key,
+                "control_type": ctrl_type,
+            })
+
+    perm_rows = (
+        db.query(CameraParameterPermission)
+        .filter(CameraParameterPermission.user_id == target.id)
+        .all()
+    )
+    perm_map = {(p.camera_id, p.parameter_id): p.access_level for p in perm_rows}
+
+    assigned_cameras = []
+    for ca in cam_assign_rows:
+        cam = cam_by_id.get(ca.camera_id)
+        if not cam:
+            continue
+        bus_obj = bus_by_pk.get(cam.bus_id) if cam.bus_id else None
+        params = [
+            {
+                **p,
+                "access_level": perm_map.get((cam.id, p["parameter_id"]), "none"),
+            }
+            for p in supported_params_by_cam.get(cam.id, [])
+        ]
+        assigned_cameras.append({
+            "assignment_id": ca.id,
+            "camera_id": cam.id,
+            "camera_name": cam.camera_name,
+            "is_active": bool(cam.is_active),
+            "is_online": bool(cam.is_online),
+            "lifecycle_status": getattr(cam, "lifecycle_status", "ACTIVE"),
+            "status": ca.status,
+            "bus_pk": cam.bus_id,
+            "bus_id": bus_obj.bus_id if bus_obj else None,
+            "route_pk": bus_obj.current_route_id if bus_obj else None,
+            "route_id": route_by_pk[bus_obj.current_route_id].route_id
+            if bus_obj and bus_obj.current_route_id in route_by_pk
+            else None,
+            "is_feds_selected": bool(cam.bus_id and feds_map.get(cam.bus_id) == cam.id),
+            "is_legacy_unmapped": cam.bus_id is None,
+            "parameters": params,
+            "assigned_at": _iso(ca.assigned_at),
+            "updated_at": _iso(ca.updated_at),
+        })
+
+    assigned_cam_id_set = {ca.camera_id for ca in cam_assign_rows}
+    available_cameras_by_bus: dict[str, list[dict[str, Any]]] = {}
+    for b_pk in assigned_bus_pks:
+        cams_for_bus = [
+            {
+                "camera_id": c.id,
+                "camera_name": c.camera_name,
+                "bus_pk": c.bus_id,
+                "bus_id": bus_by_pk[c.bus_id].bus_id if c.bus_id in bus_by_pk else None,
+                "is_online": bool(c.is_online),
+                "lifecycle_status": getattr(c, "lifecycle_status", "ACTIVE"),
+                "is_feds_selected": bool(feds_map.get(c.bus_id) == c.id),
+            }
+            for c in all_cams
+            if c.bus_id == b_pk and c.is_active and c.id not in assigned_cam_id_set
+        ]
+        available_cameras_by_bus[str(b_pk)] = cams_for_bus
+
+    legacy_unmapped_available = [
+        {
+            "camera_id": c.id,
+            "camera_name": c.camera_name,
+            "is_online": bool(c.is_online),
+            "lifecycle_status": getattr(c, "lifecycle_status", "ACTIVE"),
+        }
+        for c in all_cams
+        if c.bus_id is None and c.is_active and c.id not in assigned_cam_id_set
+    ]
+
+    return {
+        "user": {
+            "id": target.id,
+            "username": target.username,
+            "full_name": target.full_name,
+            "role": target.role,
+            "is_active": bool(target.is_active),
+        },
+        "assigned_routes": assigned_routes,
+        "available_routes": available_routes,
+        "assigned_buses": assigned_buses,
+        "available_buses": available_buses,
+        "assigned_cameras": assigned_cameras,
+        "available_cameras_by_bus": available_cameras_by_bus,
+        "legacy_unmapped_available": legacy_unmapped_available,
+    }
 
 
 # ---------------------------------------------------------------------------

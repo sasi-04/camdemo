@@ -625,6 +625,8 @@ export const getAdminInspectorAssignments = (search = '') => {
   const qs = search ? `?search=${encodeURIComponent(search)}` : ''
   return apiRequest(`/admin/inspector-assignments${qs}`)
 }
+export const getUserResourceHierarchy = (userId) =>
+  apiRequest(`/admin/users/${encodeURIComponent(String(userId))}/resource-hierarchy`)
 export const assignAdminInspectorRoute = (userId, routePk) =>
   apiRequest('/admin/inspector-assignments/routes', {
     method: 'POST',

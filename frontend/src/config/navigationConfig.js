@@ -126,7 +126,7 @@ export const SUPER_ADMIN_NAV_GROUPS = [
     label: 'ADMINISTRATION',
     items: [
       ['users', 'User Management', Users],
-      ['users-cameras', 'User & Camera Allocation', UserCog],
+      ['users-cameras', 'User Resource Allocation', UserCog],
       ['user-permissions', 'User Parameter Permissions', KeyRound],
       ['access-policies', 'Role Access Policies', ShieldCheck],
       ['settings', 'Settings', Settings],
@@ -188,7 +188,7 @@ export const ADMIN_NAV_GROUPS = [
     label: 'ADMINISTRATION',
     items: [
       ['users', 'User Management', Users],
-      ['users-cameras', 'User & Camera Allocation', UserCog],
+      ['users-cameras', 'User Resource Allocation', UserCog],
       ['user-permissions', 'User Parameter Permissions', KeyRound],
       ['settings', 'Settings', Settings],
     ],

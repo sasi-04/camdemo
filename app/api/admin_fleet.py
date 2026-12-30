@@ -384,19 +384,43 @@ def admin_assign_inspector_route(
     )
 
 
+@router.get("/users/{user_id}/resource-hierarchy")
+def admin_get_user_resource_hierarchy(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """Return full USER -> ROUTES -> BUSES -> CAMERAS -> PARAMETER PERMISSIONS hierarchy."""
+    return admin_operations_service.get_user_resource_hierarchy(db, user_id)
+
+
 @router.delete("/inspector-assignments/routes/{user_id}/{route_pk}")
-def admin_revoke_inspector_route(
+async def admin_revoke_inspector_route(
     user_id: int,
     route_pk: int,
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    return admin_operations_service.revoke_inspector_route(
+    from app.services import event_bus
+    from app.services.camera_relay import camera_relay_hub
+    from app.services.cloudflare_stream import stream_token_store
+
+    res = admin_operations_service.revoke_inspector_route(
         db,
         user_id=user_id,
         route_pk=route_pk,
         actor_user_id=admin.id,
     )
+    for cid in res.get("revoked_camera_ids") or []:
+        await camera_relay_hub.disconnect_user_camera_viewers(user_id, cid)
+        stream_token_store.revoke(camera_id=cid, user_id=user_id)
+        event_bus.publish_event(
+            "camera.assignment_changed",
+            {"camera_id": cid, "user_id": user_id, "status": "revoked"},
+            roles=["super_admin", "admin", "user"],
+            target_user_id=user_id,
+        )
+    return res
 
 
 @router.post("/inspector-assignments/buses", status_code=status.HTTP_201_CREATED)
@@ -414,18 +438,32 @@ def admin_assign_inspector_bus(
 
 
 @router.delete("/inspector-assignments/buses/{user_id}/{bus_pk}")
-def admin_revoke_inspector_bus(
+async def admin_revoke_inspector_bus(
     user_id: int,
     bus_pk: int,
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    return admin_operations_service.revoke_inspector_bus(
+    from app.services import event_bus
+    from app.services.camera_relay import camera_relay_hub
+    from app.services.cloudflare_stream import stream_token_store
+
+    res = admin_operations_service.revoke_inspector_bus(
         db,
         user_id=user_id,
         bus_pk=bus_pk,
         actor_user_id=admin.id,
     )
+    for cid in res.get("revoked_camera_ids") or []:
+        await camera_relay_hub.disconnect_user_camera_viewers(user_id, cid)
+        stream_token_store.revoke(camera_id=cid, user_id=user_id)
+        event_bus.publish_event(
+            "camera.assignment_changed",
+            {"camera_id": cid, "user_id": user_id, "status": "revoked"},
+            roles=["super_admin", "admin", "user"],
+            target_user_id=user_id,
+        )
+    return res
 
 
 # ---------------------------------------------------------------------------
