@@ -28,32 +28,47 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.ws import _authenticate_ws_user, _extract_ws_token
 from app.core.config import settings
-from app.core.crypto import build_rtsp_url, decrypt_camera_credentials
+from app.core.crypto import (
+    build_rtsp_url,
+    decrypt_camera_credentials,
+    encrypt_camera_credentials,
+    redact_rtsp_url,
+    redact_secrets_in_text,
+    validate_rtsp_url,
+)
 from app.core.origins import is_ws_origin_allowed
 from app.core.rate_limiter import check_rate_limit, get_verified_client_ip
 from app.db.database import SessionLocal
 from app.dependencies import get_current_admin, get_current_super_admin, get_current_user, get_db
 from app.models.admin_camera_assignment import AdminCameraAssignment
+from app.models.bus import Bus
 from app.models.camera import Camera, USER_VISIBLE_LIFECYCLE_STATUSES
 from app.models.camera_assignment import CameraAssignment
 from app.models.camera_parameter import CameraParameter
+from app.models.jetson_device import JetsonDevice
 from app.models.user_camera_parameter_value import UserCameraParameterValue
 from app.models.user import User
-from app.services import event_bus
+from app.services import event_bus, fleet_service
 from app.services.audit_service import record_assignment_audit
 from app.services.camera_relay import camera_relay_hub
+from app.services.camera_service import serialize_camera
 from app.services.frame_processor import USER_OVERRIDABLE_VISUAL_KEYS
 from app.services.cloudflare_stream import (
     ensure_cloudflare_camera_route,
     get_cloudflare_tunnel_blockers,
     stream_token_store,
 )
-from app.services.ip_camera import discover_onvif_devices
+from app.services.ip_camera import (
+    discover_onvif_devices,
+    validate_onvif_target_ip,
+    validate_onvif_xaddr,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -61,6 +76,180 @@ router = APIRouter()
 
 class StreamControlRequest(BaseModel):
     action: Literal["start", "stop", "auto"]
+
+
+class OnvifDiscoverRequest(BaseModel):
+    jetson_id: int | None = Field(default=None, ge=1)
+    timeout_seconds: float = Field(default=3.0, ge=0.5, le=6.0)
+
+
+class OnvifInspectRequest(BaseModel):
+    ip_address: str = Field(..., min_length=3, max_length=64)
+    onvif_port: int = Field(default=80, ge=1, le=65535)
+    xaddr: str | None = Field(default=None, max_length=255)
+    username: str | None = Field(default=None, max_length=128)
+    password: str | None = Field(default=None, max_length=256)
+    jetson_id: int | None = Field(default=None, ge=1)
+    timeout_seconds: float = Field(default=4.0, ge=1.0, le=10.0)
+
+
+class OnvifRegisterRequest(BaseModel):
+    camera_name: str = Field(..., min_length=2, max_length=80)
+    device_identifier: str | None = Field(default=None, max_length=255)
+    ip_address: str = Field(..., min_length=3, max_length=64)
+    onvif_port: int = Field(default=80, ge=1, le=65535)
+    network_port: int = Field(default=554, ge=1, le=65535)
+    rtsp_path: str = Field(default="/stream1", max_length=255)
+    username: str | None = Field(default=None, max_length=128)
+    password: str | None = Field(default=None, max_length=256)
+    bus_pk: int | None = Field(default=None, ge=1)
+    jetson_id: int | None = Field(default=None, ge=1)
+    manufacturer: str | None = Field(default=None, max_length=128)
+    model: str | None = Field(default=None, max_length=128)
+    firmware_version: str | None = Field(default=None, max_length=128)
+    serial_number: str | None = Field(default=None, max_length=128)
+    selected_profile_token: str | None = Field(default=None, max_length=128)
+    auth_status: str | None = Field(default=None, max_length=40)
+    media_profiles: list[dict[str, Any]] = Field(default_factory=list, max_length=12)
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+
+
+_FORBIDDEN_ONVIF_META_KEYS = {
+    "password",
+    "username",
+    "rtsp_url",
+    "stream_url",
+    "token",
+    "secret",
+    "authorization",
+    "encrypted_credentials",
+}
+
+
+def _strip_onvif_secrets(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if kl in _FORBIDDEN_ONVIF_META_KEYS:
+                continue
+            if kl == "redacted_rtsp_url" and isinstance(v, str):
+                cleaned[k] = redact_rtsp_url(v)
+            else:
+                cleaned[k] = _strip_onvif_secrets(v)
+        return cleaned
+    if isinstance(obj, list):
+        return [_strip_onvif_secrets(item) for item in obj[:12]]
+    if isinstance(obj, str):
+        return redact_secrets_in_text(obj)[:255]
+    return obj
+
+
+def _resolve_optional_jetson(db: Session, jetson_id: int | None) -> JetsonDevice | None:
+    if jetson_id is None:
+        return None
+    jet = db.query(JetsonDevice).filter(JetsonDevice.id == jetson_id).first()
+    if jet is None:
+        raise HTTPException(status_code=404, detail="Jetson device not found")
+    return jet
+
+
+def _reconcile_onvif_list(db: Session, devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = (
+        db.query(Camera.id, Camera.camera_name, Camera.device_identifier, Camera.ip_address, Camera.bus_id, Camera.source_type)
+        .filter(Camera.device_identifier.isnot(None) | (Camera.source_type == "ip_onvif"))
+        .all()
+    )
+    by_dev = {
+        str(r.device_identifier).strip().lower(): r
+        for r in rows
+        if r.device_identifier
+    }
+    by_ip = {
+        str(r.ip_address).strip(): r
+        for r in rows
+        if r.ip_address and r.source_type == "ip_onvif"
+    }
+    out: list[dict[str, Any]] = []
+    for raw in devices:
+        dev = _strip_onvif_secrets(raw)
+        dev_id = str(dev.get("device_identifier") or "").strip().lower()
+        ip = str(dev.get("ip_address") or "").strip()
+        match = by_dev.get(dev_id) or by_ip.get(ip)
+        out.append({
+            **dev,
+            "registered_camera_id": int(match.id) if match else None,
+            "registered_camera_name": match.camera_name if match else None,
+            "registered_bus_pk": int(match.bus_id) if (match and match.bus_id is not None) else None,
+        })
+    return out
+
+
+async def _run_onvif_discovery(
+    *,
+    db: Session,
+    jetson_id: int | None,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    jet = _resolve_optional_jetson(db, jetson_id)
+    found: dict[str, dict[str, Any]] = {}
+    agent_error: str | None = None
+    backend_disabled = not bool(settings.ONVIF_ALLOW_BACKEND_LAN_DISCOVERY)
+
+    if camera_relay_hub.agent_connected:
+        res = await camera_relay_hub.send_agent_rpc(
+            "discover_onvif",
+            {
+                "timeout_seconds": float(timeout_seconds),
+                "allow_cidrs": settings.ONVIF_ALLOWED_CIDRS or "",
+                "jetson_device_id": jet.jetson_device_id if jet else None,
+            },
+            timeout=max(8.0, float(timeout_seconds) + 5.0),
+        )
+        if res.get("ok"):
+            for dev in res.get("devices") or []:
+                dev_id = str(dev.get("device_identifier") or "").strip().lower()
+                if dev_id:
+                    found[dev_id] = {**_strip_onvif_secrets(dev), "device_identifier": dev_id, "discovered_via": "camera_agent"}
+        else:
+            agent_error = redact_secrets_in_text(str(res.get("error") or "Agent ONVIF discovery failed"))[:220]
+    else:
+        agent_error = "No authenticated onsite camera/Jetson agent is currently connected."
+
+    if settings.ONVIF_ALLOW_BACKEND_LAN_DISCOVERY:
+        for dev in discover_onvif_devices(
+            timeout_seconds=min(3.0, float(timeout_seconds)),
+            allow_cidrs=settings.ONVIF_ALLOWED_CIDRS or "",
+        ):
+            dev_id = str(dev.get("device_identifier") or "").strip().lower()
+            if dev_id:
+                found.setdefault(dev_id, {**_strip_onvif_secrets(dev), "device_identifier": dev_id, "discovered_via": "backend_lan"})
+
+    camera_relay_hub.set_discovered_onvif_devices(
+        list(found.values()),
+        jetson_id=jet.jetson_device_id if jet else None,
+        error=agent_error if not found else None,
+    )
+    reconciled = _reconcile_onvif_list(db, list(found.values()))
+    state = camera_relay_hub.get_discovered_onvif_state()
+    return {
+        "count": len(reconciled),
+        "devices": reconciled,
+        "agent_connected": camera_relay_hub.agent_connected,
+        "agent_error": agent_error,
+        "backend_lan_discovery_disabled": backend_disabled,
+        "jetson": (
+            {
+                "id": jet.id,
+                "jetson_device_id": jet.jetson_device_id,
+                "connectivity_status": jet.connectivity_status,
+                "bus_pk": jet.bus_id,
+            }
+            if jet
+            else None
+        ),
+        "last_discovery_at": state.get("last_discovery_at"),
+    }
 
 
 def _verify_agent_token(websocket: WebSocket) -> bool:
@@ -703,24 +892,265 @@ async def get_discovered_agent_devices(
 
 @router.post("/camera-agent/discover-onvif")
 async def discover_onvif_cameras(
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_admin),
 ):
-    """Discover ONVIF cameras via connected agent (preferred) plus backend LAN multicast."""
-    found: dict[str, dict[str, Any]] = {}
-    agent_error = None
-    if camera_relay_hub.agent_connected:
-        res = await camera_relay_hub.send_agent_rpc("discover_onvif", {"timeout_seconds": 3.0}, timeout=8.0)
-        if res.get("ok"):
-            for dev in res.get("devices") or []:
-                if dev.get("device_identifier"):
-                    found[dev["device_identifier"]] = {**dev, "discovered_via": "camera_agent"}
-        else:
-            agent_error = res.get("error")
-    for dev in discover_onvif_devices(timeout_seconds=2.0):
-        found.setdefault(dev["device_identifier"], {**dev, "discovered_via": "backend_lan"})
+    """Discover ONVIF cameras strictly via authenticated onsite agent (EC2 direct LAN scan disabled by default)."""
+    allowed, _retry = check_rate_limit("admin_mutation", str(current_user.id), settings.RATE_LIMIT_ADMIN_MUTATION_PER_MIN, 60)
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many ONVIF discovery requests")
+    return await _run_onvif_discovery(db=db, jetson_id=None, timeout_seconds=3.0)
+
+
+@router.post("/camera-agent/onvif/discover")
+async def discover_onvif_via_jetson(
+    payload: OnvifDiscoverRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    """Trigger rate-limited ONVIF WS-Discovery via the connected onsite agent (never scans private LANs from EC2)."""
+    allowed, _retry = check_rate_limit("admin_mutation", str(current_user.id), settings.RATE_LIMIT_ADMIN_MUTATION_PER_MIN, 60)
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many ONVIF discovery requests")
+    return await _run_onvif_discovery(
+        db=db,
+        jetson_id=payload.jetson_id,
+        timeout_seconds=payload.timeout_seconds,
+    )
+
+
+@router.get("/camera-agent/onvif/discovered")
+def get_discovered_onvif_cameras(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    """Return latest ONVIF discovery results reconciled against live PostgreSQL cameras."""
+    state = camera_relay_hub.get_discovered_onvif_state()
+    devices = _reconcile_onvif_list(db, state.get("devices") or [])
     return {
-        "count": len(found),
-        "devices": list(found.values()),
+        "count": len(devices),
+        "devices": devices,
         "agent_connected": camera_relay_hub.agent_connected,
-        "agent_error": agent_error,
+        "last_discovery_at": state.get("last_discovery_at"),
+        "last_discovery_error": state.get("last_error"),
+        "last_jetson_id": state.get("last_jetson_id"),
+        "backend_lan_discovery_disabled": not bool(settings.ONVIF_ALLOW_BACKEND_LAN_DISCOVERY),
+    }
+
+
+@router.post("/camera-agent/onvif/inspect")
+async def inspect_onvif_camera_endpoint(
+    payload: OnvifInspectRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    """
+    Validate private-LAN IP/XAddr and dispatch ONVIF SOAP inspection (`GetDeviceInformation`,
+    `GetCapabilities`, `GetProfiles`, `GetStreamUri`) through the connected onsite agent.
+    Passwords and credential-bearing RTSP URIs are NEVER returned or logged.
+    """
+    allowed, _retry = check_rate_limit("admin_mutation", str(current_user.id), settings.RATE_LIMIT_ADMIN_MUTATION_PER_MIN, 60)
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many ONVIF inspect requests")
+
+    jet = _resolve_optional_jetson(db, payload.jetson_id)
+    try:
+        target_ip = validate_onvif_target_ip(payload.ip_address, allow_cidrs=settings.ONVIF_ALLOWED_CIDRS or "")
+        safe_xaddr = None
+        eff_port = int(payload.onvif_port)
+        if payload.xaddr:
+            safe_xaddr, target_ip, eff_port = validate_onvif_xaddr(
+                payload.xaddr,
+                expected_ip=target_ip,
+                allow_cidrs=settings.ONVIF_ALLOWED_CIDRS or "",
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    if not camera_relay_hub.agent_connected:
+        return {
+            "ok": False,
+            "reachable": False,
+            "onvif_compatible": False,
+            "agent_connected": False,
+            "ip_address": target_ip,
+            "onvif_port": eff_port,
+            "auth_status": "unknown",
+            "device_info": {},
+            "capabilities": {},
+            "media_profiles": [],
+            "rtsp_available": False,
+            "selected_profile_token": None,
+            "redacted_rtsp_url": None,
+            "error": "No authenticated onsite camera/Jetson agent is connected. EC2 backend does not probe private LAN IPs directly.",
+        }
+
+    res = await camera_relay_hub.send_agent_rpc(
+        "inspect_onvif",
+        {
+            "ip_address": target_ip,
+            "onvif_port": eff_port,
+            "xaddr": safe_xaddr,
+            "username": payload.username,
+            "password": payload.password,
+            "timeout_seconds": float(payload.timeout_seconds),
+            "allow_cidrs": settings.ONVIF_ALLOWED_CIDRS or "",
+            "jetson_device_id": jet.jetson_device_id if jet else None,
+        },
+        timeout=max(10.0, float(payload.timeout_seconds) + 6.0),
+    )
+    sanitized = _strip_onvif_secrets(res)
+    sanitized["ip_address"] = target_ip
+    sanitized["onvif_port"] = eff_port
+    sanitized["agent_connected"] = camera_relay_hub.agent_connected
+    if isinstance(sanitized.get("media_profiles"), list):
+        for prof in sanitized["media_profiles"]:
+            if isinstance(prof, dict) and prof.get("redacted_rtsp_url"):
+                prof["redacted_rtsp_url"] = redact_rtsp_url(str(prof["redacted_rtsp_url"]))
+    if sanitized.get("redacted_rtsp_url"):
+        sanitized["redacted_rtsp_url"] = redact_rtsp_url(str(sanitized["redacted_rtsp_url"]))
+    sanitized.pop("type", None)
+    sanitized.pop("request_id", None)
+    if sanitized.get("reachable"):
+        camera_relay_hub.merge_onvif_inspection(sanitized)
+    return sanitized
+
+
+@router.post("/camera-agent/onvif/register", status_code=status.HTTP_201_CREATED)
+def register_onvif_camera_endpoint(
+    payload: OnvifRegisterRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    """
+    Register a discovered or manually validated ONVIF PoE IP camera safely:
+    - Validates private-LAN IP (blocks loopback/metadata/public SSRF targets).
+    - Prevents duplicate camera_name or device_identifier (HTTP 409).
+    - Encrypts camera credentials at rest using Fernet (`encrypted_credentials`).
+    - Stores non-secret ONVIF capabilities & media profile metadata in `hardware_capabilities`.
+    - Starts in `DRAFT` with `is_online=False` until real heartbeat/verification arrives.
+    - Optionally assigns the camera to a bus via `fleet_service.assign_camera_to_bus`.
+    - NEVER auto-selects the camera for FEDS processing.
+    """
+    clean_name = payload.camera_name.strip()
+    if len(clean_name) < 2:
+        raise HTTPException(status_code=422, detail="Camera name must be at least 2 characters")
+
+    try:
+        target_ip = validate_onvif_target_ip(payload.ip_address, allow_cidrs=settings.ONVIF_ALLOWED_CIDRS or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    clean_path = (payload.rtsp_path or "/stream1").strip()
+    if not clean_path.startswith("/"):
+        clean_path = f"/{clean_path}"
+
+    try:
+        built_rtsp = build_rtsp_url(
+            ip_address=target_ip,
+            port=int(payload.network_port),
+            rtsp_path=clean_path,
+            username=payload.username or "",
+            password=payload.password or "",
+        )
+        validate_rtsp_url(built_rtsp)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    dev_id = (payload.device_identifier or f"onvif:ip:{target_ip}:{payload.onvif_port}").strip().lower()[:255]
+    if db.query(Camera.id).filter(func.lower(Camera.camera_name) == clean_name.lower()).first():
+        raise HTTPException(status_code=409, detail="Camera name already exists")
+    if db.query(Camera.id).filter(Camera.device_identifier == dev_id).first():
+        raise HTTPException(status_code=409, detail="This ONVIF camera device identifier is already registered")
+
+    jet = _resolve_optional_jetson(db, payload.jetson_id)
+    bus: Bus | None = None
+    if payload.bus_pk is not None:
+        bus = db.query(Bus).filter(Bus.id == payload.bus_pk).first()
+        if bus is None:
+            raise HTTPException(status_code=404, detail="Bus not found")
+
+    cred_payload: dict[str, Any] = {"rtsp_url": built_rtsp}
+    if payload.username:
+        cred_payload["username"] = payload.username
+    if payload.password:
+        cred_payload["password"] = payload.password
+    encrypted = encrypt_camera_credentials(cred_payload)
+
+    sanitized_profiles = _strip_onvif_secrets(payload.media_profiles or [])
+    sanitized_caps = _strip_onvif_secrets(payload.capabilities or {})
+    hw_caps: dict[str, Any] = {
+        "onvif": {
+            "manufacturer": payload.manufacturer,
+            "model": payload.model,
+            "firmware_version": payload.firmware_version,
+            "serial_number": payload.serial_number,
+            "auth_status": payload.auth_status or ("authenticated" if payload.username else "unauthenticated"),
+            "selected_profile_token": payload.selected_profile_token,
+            "media_profiles": sanitized_profiles,
+            "capabilities": sanitized_caps,
+            "registered_via_jetson_id": jet.jetson_device_id if jet else None,
+            "redacted_rtsp_url": redact_rtsp_url(built_rtsp),
+        }
+    }
+
+    cam = Camera(
+        camera_name=clean_name,
+        ip_address=target_ip,
+        device_identifier=dev_id,
+        device_type="poe_onvif",
+        source_type="ip_onvif",
+        connection_method="onvif",
+        transport_mode="relay",
+        lifecycle_status="DRAFT",
+        network_port=int(payload.network_port),
+        rtsp_path=clean_path,
+        onvif_port=int(payload.onvif_port),
+        encrypted_credentials=encrypted,
+        hardware_capabilities=hw_caps,
+        is_active=True,
+        is_online=False,
+    )
+    db.add(cam)
+    db.commit()
+    db.refresh(cam)
+
+    if bus is not None:
+        fleet_service.assign_camera_to_bus(
+            db,
+            cam.id,
+            bus.id,
+            reason="Assigned during ONVIF camera registration",
+            actor_user_id=current_user.id,
+        )
+        db.refresh(cam)
+
+    record_assignment_audit(
+        db,
+        actor_user_id=current_user.id,
+        camera_id=cam.id,
+        action="onvif_camera_registered",
+        details={
+            "ip_address": target_ip,
+            "onvif_port": int(payload.onvif_port),
+            "network_port": int(payload.network_port),
+            "bus_pk": bus.id if bus else None,
+            "jetson_device_id": jet.jetson_device_id if jet else None,
+            "selected_profile_token": payload.selected_profile_token,
+            "manufacturer": payload.manufacturer,
+            "model": payload.model,
+            "feds_auto_selected": False,
+        },
+    )
+    db.commit()
+
+    serialized = serialize_camera(cam)
+    event_bus.publish_event(
+        "camera.updated",
+        {"camera_id": cam.id, "camera": serialized},
+        roles=["super_admin", "admin"],
+    )
+    return {
+        "message": f"Registered ONVIF camera '{cam.camera_name}' in DRAFT (credentials encrypted at rest; not auto-selected for FEDS).",
+        "camera": serialized,
     }

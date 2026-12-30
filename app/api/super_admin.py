@@ -38,7 +38,8 @@ from app.services.camera_service import (
     verify_camera_record,
 )
 from app.services.cloudflare_stream import stream_token_store
-from app.services.ip_camera import probe_rtsp_tcp
+from app.core.config import settings
+from app.services.ip_camera import probe_rtsp_tcp, validate_onvif_target_ip
 from app.services.user_service import (
     apply_user_updates,
     create_user_record,
@@ -508,6 +509,11 @@ async def test_rtsp_camera_connection(
         raise HTTPException(status_code=422, detail="Provide rtsp_url, ip_address, or camera_id")
     try:
         rtsp_url = validate_rtsp_url(rtsp_url)
+        from urllib.parse import urlsplit
+        validate_onvif_target_ip(
+            urlsplit(rtsp_url).hostname or "",
+            allow_cidrs=settings.ONVIF_ALLOWED_CIDRS or "",
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -519,7 +525,15 @@ async def test_rtsp_camera_connection(
             "redacted_url": redacted,
             "tested_via": "camera_agent",
         }
-    tcp = probe_rtsp_tcp(rtsp_url, timeout_seconds=3.0)
+    if not settings.ONVIF_ALLOW_BACKEND_LAN_DISCOVERY:
+        return {
+            "ok": False,
+            "reachable": False,
+            "redacted_url": redacted,
+            "tested_via": "agent_required",
+            "error": "No authenticated onsite camera/Jetson agent is connected. EC2 backend does not probe private LAN RTSP cameras directly.",
+        }
+    tcp = probe_rtsp_tcp(rtsp_url, timeout_seconds=3.0, allow_cidrs=settings.ONVIF_ALLOWED_CIDRS or "")
     return {**tcp, "tested_via": "backend_tcp_only"}
 
 

@@ -184,6 +184,30 @@ export const getDiscoveredAgentDevices = ({ refresh = false } = {}) =>
 export const discoverOnvifCameras = () =>
   apiRequest('/camera-agent/discover-onvif', { method: 'POST' })
 
+export const discoverOnvifViaAgent = ({ jetson_id = null, timeout_seconds = 3.0 } = {}) =>
+  apiRequest('/camera-agent/onvif/discover', {
+    method: 'POST',
+    body: JSON.stringify({
+      jetson_id: jetson_id ? Number(jetson_id) : null,
+      timeout_seconds: Number(timeout_seconds || 3.0),
+    }),
+  })
+
+export const getDiscoveredOnvifCameras = () =>
+  apiRequest('/camera-agent/onvif/discovered')
+
+export const inspectOnvifCamera = (body) =>
+  apiRequest('/camera-agent/onvif/inspect', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const registerOnvifCamera = (body) =>
+  apiRequest('/camera-agent/onvif/register', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
 export const registerDiscoveredCamera = (body) =>
   apiRequest('/super-admin/cameras/register-discovered', {
     method: 'POST',

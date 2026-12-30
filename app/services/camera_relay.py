@@ -68,11 +68,15 @@ class CameraRelayHub:
         self._agent_last_heartbeat_at: Optional[str] = None
         self._agent_last_error: Optional[str] = None
         self._last_discovery_at: Optional[str] = None
+        self._last_onvif_discovery_at: Optional[str] = None
+        self._last_onvif_discovery_error: Optional[str] = None
+        self._last_onvif_discovery_jetson_id: Optional[str] = None
         self._cameras: dict[int, RelayCameraState] = {}
         self._device_to_camera_id: dict[str, int] = {}
         self._viewers: dict[int, dict[str, dict[str, Any]]] = {}
         self._pending_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._discovered_devices: dict[str, dict[str, Any]] = {}
+        self._discovered_onvif_devices: dict[str, dict[str, Any]] = {}
         self._rtsp_configs: dict[int, dict[str, Any]] = {}
         # Isolated per-(user_id, camera_id) visual override profiles (never touch hardware!)
         self._user_visual_profiles: dict[tuple[int, int], dict[str, Any]] = {}
@@ -173,6 +177,7 @@ class CameraRelayHub:
                     fut.set_result({"ok": False, "status": "agent_disconnected", "error": "Camera agent disconnected"})
             self._pending_acks.clear()
             self._discovered_devices.clear()
+            self._discovered_onvif_devices.clear()
         logger.warning("Camera agent disconnected; marked %d relay camera(s) offline", len(affected))
         return affected
 
@@ -215,6 +220,64 @@ class CameraRelayHub:
                 "registered_camera_id": self._device_to_camera_id.get(dev_id),
             })
         return result
+
+    def set_discovered_onvif_devices(
+        self,
+        devices: list[dict[str, Any]],
+        *,
+        jetson_id: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        self._last_onvif_discovery_at = _utc_now_iso()
+        self._last_onvif_discovery_jetson_id = str(jetson_id)[:128] if jetson_id else None
+        self._last_onvif_discovery_error = str(error)[:255] if error else None
+        if error and not devices:
+            return
+        fresh: dict[str, dict[str, Any]] = {}
+        for dev in devices or []:
+            dev_id = str(dev.get("device_identifier") or "").strip().lower()
+            if not dev_id:
+                continue
+            existing = self._discovered_onvif_devices.get(dev_id) or {}
+            fresh[dev_id] = {
+                **existing,
+                **dev,
+                "device_identifier": dev_id,
+                "discovered_at": _utc_now_iso(),
+            }
+        self._discovered_onvif_devices = fresh
+
+    def merge_onvif_inspection(self, inspection: dict[str, Any]) -> None:
+        ip = str(inspection.get("ip_address") or "").strip()
+        if not ip:
+            return
+        for dev_id, info in list(self._discovered_onvif_devices.items()):
+            if str(info.get("ip_address") or "").strip() == ip:
+                self._discovered_onvif_devices[dev_id] = {
+                    **info,
+                    "onvif_compatible": inspection.get("onvif_compatible"),
+                    "auth_status": inspection.get("auth_status"),
+                    "device_info": inspection.get("device_info"),
+                    "manufacturer": (inspection.get("device_info") or {}).get("manufacturer") or info.get("manufacturer"),
+                    "model": (inspection.get("device_info") or {}).get("model") or info.get("model"),
+                    "firmware_version": (inspection.get("device_info") or {}).get("firmware_version"),
+                    "serial_number": (inspection.get("device_info") or {}).get("serial_number"),
+                    "capabilities": inspection.get("capabilities"),
+                    "media_profiles": inspection.get("media_profiles") or [],
+                    "rtsp_available": bool(inspection.get("rtsp_available")),
+                    "selected_profile_token": inspection.get("selected_profile_token"),
+                    "redacted_rtsp_url": inspection.get("redacted_rtsp_url"),
+                    "last_inspected_at": _utc_now_iso(),
+                    "last_error": inspection.get("error"),
+                }
+
+    def get_discovered_onvif_state(self) -> dict[str, Any]:
+        return {
+            "last_discovery_at": self._last_onvif_discovery_at,
+            "last_error": self._last_onvif_discovery_error,
+            "last_jetson_id": self._last_onvif_discovery_jetson_id,
+            "devices": list(self._discovered_onvif_devices.values()),
+        }
 
     def set_rtsp_stream_config(self, camera_id: int, rtsp_config: Optional[dict[str, Any]]) -> None:
         if rtsp_config is None:

@@ -40,13 +40,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from directshow_control import DirectShowBridge
 try:
-    from app.services.ip_camera import discover_onvif_devices
+    from app.services.ip_camera import discover_onvif_devices, inspect_onvif_camera
 except Exception:
     discover_onvif_devices = None
+    inspect_onvif_camera = None
 try:
-    from app.core.crypto import redact_rtsp_url
+    from app.core.crypto import redact_rtsp_url, redact_secrets_in_text
 except Exception:
     def redact_rtsp_url(u): return "[redacted]"
+    def redact_secrets_in_text(t): return "[redacted]"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -814,8 +816,48 @@ async def run_agent() -> None:
                                 if discover_onvif_devices is None:
                                     ack = {"type": "rpc_ack", "request_id": req_id, "ok": False, "error": "ONVIF module unavailable"}
                                 else:
-                                    devs = await loop.run_in_executor(None, discover_onvif_devices, float(msg.get("timeout_seconds") or 2.5))
-                                    ack = {"type": "rpc_ack", "request_id": req_id, "ok": True, "devices": devs}
+                                    try:
+                                        timeout_s = max(0.5, min(6.0, float(msg.get("timeout_seconds") or 2.5)))
+                                        allow_cidrs = str(msg.get("allow_cidrs") or "")
+                                        devs = await loop.run_in_executor(
+                                            None,
+                                            lambda: discover_onvif_devices(timeout_seconds=timeout_s, allow_cidrs=allow_cidrs),
+                                        )
+                                        ack = {"type": "rpc_ack", "request_id": req_id, "ok": True, "devices": devs}
+                                    except Exception as exc:
+                                        ack = {
+                                            "type": "rpc_ack",
+                                            "request_id": req_id,
+                                            "ok": False,
+                                            "error": redact_secrets_in_text(str(exc))[:220],
+                                        }
+                                await ws.send(json.dumps(ack))
+                            elif mtype == "inspect_onvif":
+                                req_id = str(msg.get("request_id") or "")
+                                if inspect_onvif_camera is None:
+                                    ack = {"type": "rpc_ack", "request_id": req_id, "ok": False, "error": "ONVIF inspection module unavailable"}
+                                else:
+                                    try:
+                                        res = await loop.run_in_executor(
+                                            None,
+                                            lambda: inspect_onvif_camera(
+                                                ip_address=str(msg.get("ip_address") or ""),
+                                                onvif_port=int(msg.get("onvif_port") or 80),
+                                                xaddr=msg.get("xaddr"),
+                                                username=msg.get("username"),
+                                                password=msg.get("password"),
+                                                timeout_seconds=max(1.0, min(10.0, float(msg.get("timeout_seconds") or 4.0))),
+                                                allow_cidrs=str(msg.get("allow_cidrs") or ""),
+                                            ),
+                                        )
+                                        ack = {"type": "rpc_ack", "request_id": req_id, **res}
+                                    except Exception as exc:
+                                        ack = {
+                                            "type": "rpc_ack",
+                                            "request_id": req_id,
+                                            "ok": False,
+                                            "error": redact_secrets_in_text(str(exc))[:220],
+                                        }
                                 await ws.send(json.dumps(ack))
                             elif mtype == "probe_rtsp":
                                 req_id = str(msg.get("request_id") or "")

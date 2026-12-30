@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     # Dynamic IP/ONVIF/RTSP credential encryption key (Fernet base64 key; falls back to derived JWT_SECRET in dev)
     CAMERA_CREDENTIAL_KEY: str = ""
 
+    # ONVIF PoE IP camera discovery & SSRF protection:
+    # - Private RFC1918 IPv4 LAN ranges are allowed by default; optional comma-separated CIDRs extend allowlist.
+    # - Keep backend direct LAN multicast OFF in cloud/EC2 deployments (discovery must run on onsite agent).
+    ONVIF_ALLOWED_CIDRS: str = ""
+    ONVIF_ALLOW_BACKEND_LAN_DISCOVERY: bool = False
+
     # Short-lived revocable camera-scoped stream authorization token TTL (seconds)
     STREAM_TOKEN_TTL_SECONDS: int = 300
 
