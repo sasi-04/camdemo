@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from app.core.config import settings
-from app.core.rate_limiter import clear_fallback_buckets, limiter
+from tests.conftest import clear_test_rate_limits
 from app.models.bus import Bus
 from app.models.camera import Camera
 from app.models.camera_parameter import CameraParameter
@@ -31,8 +31,7 @@ def _hdr(tok: str) -> dict[str, str]:
 
 
 def _login(client, username: str, password: str) -> dict:
-    limiter.reset()
-    clear_fallback_buckets()
+    clear_test_rate_limits()
     resp = client.post("/api/v1/auth/login", json={"username": username, "password": password})
     assert resp.status_code == 200, resp.text
     return resp.json()

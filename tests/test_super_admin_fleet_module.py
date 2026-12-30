@@ -16,7 +16,7 @@ Covers:
 
 import pytest
 
-from app.core.rate_limiter import clear_fallback_buckets, limiter
+from tests.conftest import clear_test_rate_limits
 from app.models.camera import Camera
 from app.models.camera_assignment import CameraAssignment
 from app.models.camera_parameter import CameraParameter
@@ -192,10 +192,9 @@ def test_complete_super_admin_fleet_workflow_and_audit(client, db_session):
         json={"jetson_device_id": "JET-100-DUP", "bus_pk": b1_pk},
     ).status_code == 409
 
-    # Reset bounded fallback bucket halfway through this single multi-phase workflow test
+    # Reset rate-limit buckets halfway through this single multi-phase workflow test
     # so we keep the real 30/min admin mutation limit intact without failing on test volume.
-    limiter.reset()
-    clear_fallback_buckets()
+    clear_test_rate_limits()
 
     # 6. Camera-to-Bus assignment, compatibility & FEDS selection lifecycle
     cam1 = db_session.query(Camera).filter(Camera.camera_name == "CAM 1").first()

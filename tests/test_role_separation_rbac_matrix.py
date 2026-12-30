@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.rate_limiter import clear_fallback_buckets, limiter
+from app.core.config import settings
 from app.models.bus import Bus
 from app.models.camera import Camera
 from app.models.jetson_device import JetsonDevice
 from app.models.route import Route
 from app.models.validator_device import ValidatorDevice
+from app.services import redis_queue
+from tests.conftest import clear_test_rate_limits
 
 
 def _login(client, username: str, password: str) -> str:
@@ -23,12 +25,13 @@ def _hdr(tok: str) -> dict[str, str]:
 
 
 def test_complete_rbac_matrix_and_dashboard_consistency(client, db_session):
-    limiter.reset()
-    clear_fallback_buckets()
+    clear_test_rate_limits()
 
     sa = _login(client, "superadmin_test", "Super@123")
     adm = _login(client, "admin_test", "Admin@123")
     usr = _login(client, "sasi_test", "User@123")
+    redis_up = bool(redis_queue.check_redis_health().get("connected"))
+    redis_sa_status = 200 if redis_up else 503
 
     # (method, path, payload, anon, user, admin, super_admin)
     matrix = [
@@ -56,8 +59,8 @@ def test_complete_rbac_matrix_and_dashboard_consistency(client, db_session):
         ("DELETE", "/api/v1/super-admin/cameras/99999", None, 401, 403, 403, 404),
         ("POST", "/api/v1/super-admin/users", {"username": "rbac_admin_new", "password": "StrongPassword123!", "full_name": "X One", "phone_number": "9999911111", "age": 30, "role": "admin"}, 401, 403, 403, 201),
         ("POST", "/api/v1/admin/mqtt/disconnect", None, 401, 403, 403, 200),
-        ("POST", "/api/v1/queue/worker/pause", None, 401, 403, 403, 503),
-        ("PUT", "/api/v1/monitoring/thresholds", {"warning": 100, "critical": 200}, 401, 403, 403, 503),
+        ("POST", "/api/v1/queue/worker/pause", None, 401, 403, 403, redis_sa_status),
+        ("PUT", "/api/v1/monitoring/thresholds", {"warning": 100, "critical": 200}, 401, 403, 403, redis_sa_status),
         ("GET", "/api/v1/super-admin/test-camera/status", None, 401, 403, 403, 200),
         ("GET", "/api/v1/super-admin/cameras/1/user-profiles", None, 401, 403, 403, 200),
         # Admin operational endpoints (Super Admin & Admin allowed; Inspector & anon blocked)
@@ -92,8 +95,7 @@ def test_complete_rbac_matrix_and_dashboard_consistency(client, db_session):
     failures = []
     for idx, (method, path, payload, exp_anon, exp_usr, exp_adm, exp_sa) in enumerate(matrix):
         if idx % 5 == 0:
-            limiter.reset()
-            clear_fallback_buckets()
+            clear_test_rate_limits()
         for label, tok, exp in (
             ("anon", None, exp_anon),
             ("user", usr, exp_usr),
@@ -107,6 +109,18 @@ def test_complete_rbac_matrix_and_dashboard_consistency(client, db_session):
                     failures.append(f"{method} {path} [{label}]: got {resp.status_code}, expected {exp}")
             elif resp.status_code != exp:
                 failures.append(f"{method} {path} [{label}]: got {resp.status_code}, expected {exp} ({resp.text[:120]})")
+
+    if redis_up:
+        clear_test_rate_limits()
+        client.post("/api/v1/queue/worker/resume", headers=_hdr(sa))
+        client.put(
+            "/api/v1/monitoring/thresholds",
+            json={
+                "warning": settings.QUEUE_WARNING_THRESHOLD,
+                "critical": settings.QUEUE_CRITICAL_THRESHOLD,
+            },
+            headers=_hdr(sa),
+        )
 
     assert not failures, "\n".join(failures)
 
@@ -125,8 +139,7 @@ def test_complete_rbac_matrix_and_dashboard_consistency(client, db_session):
     db_session.add(stale_cam)
     db_session.commit()
 
-    limiter.reset()
-    clear_fallback_buckets()
+    clear_test_rate_limits()
     sa_dash = client.get("/api/v1/super-admin/dashboard", headers=_hdr(sa)).json()["metrics"]
     adm_dash = client.get("/api/v1/admin/dashboard", headers=_hdr(adm)).json()["metrics"]
 

@@ -224,7 +224,7 @@ describe('Phase 1B Dedicated Super Admin & Admin Dashboards', () => {
 
     fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Jetson Devices' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Jetson Devices', level: 2 })).toBeInTheDocument())
-    expect(screen.getByText(/Connectivity Integration Pending/i)).toBeInTheDocument()
+    expect(screen.getByText(/Linux agent package ready \(hardware test pending\)/i)).toBeInTheDocument()
   })
 
   it('renders dedicated Admin Dashboard with operational Fleet views and omits Super Admin-only groups', async () => {

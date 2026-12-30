@@ -59,17 +59,42 @@ with psycopg.connect(
         if not cur.fetchone():
             cur.execute(f'CREATE DATABASE "{TEST_DB_NAME}"')
 
+from urllib.parse import urlparse
+
 from app.core.rate_limiter import clear_fallback_buckets, limiter  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from app.db.database import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.camera import Camera  # noqa: E402
 from app.models.parameter_type import ParameterType  # noqa: E402
 from app.models.camera_parameter import CameraParameter  # noqa: E402
 from app.models.user import User  # noqa: E402
+from app.services import redis_queue  # noqa: E402
 
 assert engine.url.database == TEST_DB_NAME
 
 password_hash = PasswordHash.recommended()
+
+
+def clear_test_rate_limits() -> None:
+    """Clear slowapi, in-memory fallback, and isolated local test Redis `rl:*` keys."""
+    limiter.reset()
+    clear_fallback_buckets()
+    redis_url = os.environ.get("REDIS_URL", "")
+    if not redis_url:
+        return
+    parsed = urlparse(redis_url)
+    # Never flush non-local hosts or the separate local demo Redis (port 6391).
+    if parsed.hostname not in ("127.0.0.1", "localhost") or parsed.port == 6391:
+        return
+    try:
+        rc = redis_queue.get_redis_client()
+        prefix = getattr(settings, "RATE_LIMIT_KEY_PREFIX", "rl:") or "rl:"
+        keys = list(rc.scan_iter(match=f"{prefix}*", count=200))
+        if keys:
+            rc.delete(*keys)
+    except Exception:
+        pass
 
 
 @pytest.fixture()
@@ -162,8 +187,7 @@ def db_session():
 
 @pytest.fixture()
 def client(db_session):
-    limiter.reset()
-    clear_fallback_buckets()
+    clear_test_rate_limits()
     with patch("app.main.start_mqtt"), patch("app.main.stop_mqtt"):
         with TestClient(app) as test_client:
             yield test_client

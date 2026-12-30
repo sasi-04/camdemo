@@ -154,7 +154,7 @@ export function JetsonManagementSection({ readOnly = false, setMessage, setError
 
       <div className="ui-banner ui-banner-info" role="status">
         <span>
-          <strong>Connectivity integration pending lead contract:</strong> Registration and bus ownership are active. Direct SeedJetson Linux camera agent protocol, heartbeat, and auth integration await the technical lead&apos;s agent contract.
+          <strong>Linux agent package ready (hardware test pending):</strong> Registration and bus ownership are active. The standalone Linux SeedJetson agent (<code>camera-streamer/jetson/</code>) speaks the existing WSS relay protocol; onsite hardware verification and FEDS processing-config push await lead deployment.
         </span>
       </div>
 

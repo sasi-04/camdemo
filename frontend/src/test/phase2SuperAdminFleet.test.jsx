@@ -118,7 +118,7 @@ describe('Complete Super Admin Fleet Module UI', () => {
 
     const { unmount: u2 } = renderWithProviders(<JetsonManagementSection setMessage={vi.fn()} setError={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('JET-UI-1')).toBeInTheDocument())
-    expect(screen.getByText(/Connectivity Integration Pending/i)).toBeInTheDocument()
+    expect(screen.getByText(/Linux agent package ready \(hardware test pending\)/i)).toBeInTheDocument()
     u2()
 
     const { unmount: u3 } = renderWithProviders(<FedsCameraSelectionSection setMessage={vi.fn()} setError={vi.fn()} />)

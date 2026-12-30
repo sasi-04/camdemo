@@ -199,7 +199,7 @@ describe('Complete Admin Module UI', () => {
 
     fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Jetson Devices' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Jetson Devices', level: 2 })).toBeInTheDocument())
-    expect(screen.getByText(/Connectivity integration pending lead contract/i)).toBeInTheDocument()
+    expect(screen.getByText(/Linux agent package ready \(hardware test pending\)/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Register Jetson' })).not.toBeInTheDocument()
   })
 

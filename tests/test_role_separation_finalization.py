@@ -6,7 +6,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from app.core.rate_limiter import clear_fallback_buckets, limiter
+from tests.conftest import clear_test_rate_limits
 from app.models.camera import Camera
 from app.models.inspector_invitation import InspectorInvitation
 from app.models.user import User
@@ -41,8 +41,7 @@ def _make_user(db, username: str, password: str, phone: str, role: str, *, can_c
 
 
 def _reset():
-    limiter.reset()
-    clear_fallback_buckets()
+    clear_test_rate_limits()
 
 
 def test_inspector_management_camera_revocation_and_queue_permissions(client, db_session):

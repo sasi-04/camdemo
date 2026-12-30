@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
-from app.core.rate_limiter import clear_fallback_buckets, limiter
+from tests.conftest import clear_test_rate_limits
 from app.main import app
 from app.models.assignment_audit_log import AssignmentAuditLog
 from app.models.bus import Bus
@@ -60,8 +60,7 @@ def _create_user(db, username: str, password: str, phone: str, role: str, *, can
 
 
 def _reset_rate_limits():
-    limiter.reset()
-    clear_fallback_buckets()
+    clear_test_rate_limits()
 
 
 def test_admin_module_end_to_end_rbac_fleet_invitations_scoping_and_hw_failures(client, db_session):
