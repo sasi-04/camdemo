@@ -1,0 +1,8 @@
+# Minimal dependencies for the Linux Seed Jetson Camera Agent (no FastAPI/DB/Redis required).
+websockets>=11.0,<17.0
+python-dotenv>=1.0.0
+
+# Optional for live JPEG frame streaming & RTSP decoding:
+# Prefer JetPack/Ubuntu system package when available (`sudo apt-get install -y python3-opencv`),
+# otherwise install headless OpenCV:
+# opencv-python-headless>=4.8.0

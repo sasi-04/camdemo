@@ -1,0 +1,25 @@
+[Unit]
+Description=FEDS Linux Seed Jetson Camera Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=feds-agent
+Group=feds-agent
+SupplementaryGroups=video
+WorkingDirectory=/opt/feds-jetson-agent
+EnvironmentFile=/opt/feds-jetson-agent/.env.agent
+ExecStart=/opt/feds-jetson-agent/.venv/bin/python /opt/feds-jetson-agent/jetson_agent.py --env /opt/feds-jetson-agent/.env.agent
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/opt/feds-jetson-agent
+
+[Install]
+WantedBy=multi-user.target
