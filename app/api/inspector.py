@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from pwdlib import PasswordHash
-from sqlalchemy import text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
 from app.api.parameter_allocation import (
@@ -37,10 +37,11 @@ from app.models.inspector_fleet_assignment import (
     InspectorRouteAssignment,
 )
 from app.models.jetson_device import JetsonDevice
+from app.models.passenger_validation import PassengerValidation
 from app.models.route import Route
 from app.models.user import User
 from app.models.validator_device import ValidatorDevice
-from app.services import admin_operations_service, camera_health_service
+from app.services import admin_operations_service, camera_health_service, fleet_service
 from app.services.audit_service import record_assignment_audit
 from app.services.camera_relay import camera_relay_hub
 from app.services.cloudflare_stream import stream_token_store
@@ -194,6 +195,11 @@ def get_inspector_overview(
         val = validator_map.get(b.id)
         jet = jetson_map.get(b.id)
         feds_cid = feds_map.get(b.id)
+        ev_filter = or_(PassengerValidation.bus_ref_id == b.id, PassengerValidation.bus_id == b.bus_id)
+        ev_count = int(db.query(func.count(PassengerValidation.id)).filter(ev_filter).scalar() or 0)
+        latest_ev_at = db.query(func.max(PassengerValidation.received_at)).filter(ev_filter).scalar()
+        mqtt_bus = fleet_service._read_mqtt_device_snapshot(b.bus_id)
+        has_real_proc = ev_count > 0 or bool(mqtt_bus.get("last_camera_at"))
         assigned_buses.append({
             "bus_pk": b.id,
             "bus_id": b.bus_id,
@@ -205,6 +211,11 @@ def get_inspector_overview(
             "jetson_status": jet.connectivity_status if jet else "missing",
             "feds_camera_id": feds_cid,
             "feds_camera_name": feds_cam_names.get(feds_cid) if feds_cid else None,
+            "feds_processing_status": "processing_events_received" if has_real_proc else "awaiting_real_events",
+            "processing_events_count": ev_count,
+            "latest_event_at": _iso(latest_ev_at),
+            "mqtt_last_telemetry_at": mqtt_bus.get("last_telemetry_at"),
+            "mqtt_last_camera_at": mqtt_bus.get("last_camera_at"),
             "assigned_at": _iso(a.assigned_at),
         })
 
@@ -377,3 +388,86 @@ def get_inspector_history(
         history.append(item)
 
     return {"total": len(history), "history": history}
+
+
+@router.get("/processing-results")
+def get_inspector_processing_results(
+    bus_pk: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_inspector),
+):
+    """
+    Return real persisted FEDS/validation processing results and MQTT device telemetry
+    STRICTLY scoped to buses assigned to this Inspector within their assigned routes.
+    Never exposes unassigned buses, fake events, credentials, or raw MQTT payloads.
+    """
+    assigned_route_pks = {
+        int(r.route_id)
+        for r in db.query(InspectorRouteAssignment.route_id)
+        .filter(
+            InspectorRouteAssignment.user_id == current_user.id,
+            InspectorRouteAssignment.status == "allocated",
+        )
+        .all()
+    }
+    bus_rows = (
+        db.query(Bus)
+        .join(InspectorBusAssignment, InspectorBusAssignment.bus_id == Bus.id)
+        .filter(
+            InspectorBusAssignment.user_id == current_user.id,
+            InspectorBusAssignment.status == "allocated",
+        )
+        .order_by(Bus.bus_id.asc())
+        .all()
+    )
+    scoped_buses = [
+        b for b in bus_rows
+        if b.current_route_id is None or b.current_route_id in assigned_route_pks
+    ]
+    if bus_pk is not None:
+        matched = [b for b in scoped_buses if b.id == bus_pk]
+        if not matched:
+            raise HTTPException(status_code=403, detail="Bus is not assigned to your Inspector account")
+        scoped_buses = matched
+
+    if not scoped_buses:
+        return {"total": 0, "results": [], "bus_telemetry": []}
+
+    bus_pks = [b.id for b in scoped_buses]
+    bus_codes = [b.bus_id for b in scoped_buses]
+    ev_filter = or_(
+        PassengerValidation.bus_ref_id.in_(bus_pks),
+        PassengerValidation.bus_id.in_(bus_codes),
+    )
+    total = int(db.query(func.count(PassengerValidation.id)).filter(ev_filter).scalar() or 0)
+    rows = (
+        db.query(PassengerValidation)
+        .filter(ev_filter)
+        .order_by(PassengerValidation.received_at.desc(), PassengerValidation.id.desc())
+        .limit(limit)
+        .all()
+    )
+    bus_telemetry = [
+        {"bus_pk": b.id, "bus_id": b.bus_id, **fleet_service._read_mqtt_device_snapshot(b.bus_id)}
+        for b in scoped_buses
+    ]
+    return {
+        "total": total,
+        "results": [
+            {
+                "id": r.id,
+                "message_id": r.message_id,
+                "bus_id": r.bus_id,
+                "username": r.username,
+                "passenger_name": r.passenger_name,
+                "status_code": r.status_code,
+                "is_valid": bool(r.is_valid),
+                "validation_reason": r.validation_reason,
+                "ticket_count": fleet_service._extract_safe_ticket_count(r.raw_payload),
+                "received_at": _iso(r.received_at),
+            }
+            for r in rows
+        ],
+        "bus_telemetry": bus_telemetry,
+    }

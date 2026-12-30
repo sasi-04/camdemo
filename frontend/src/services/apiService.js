@@ -623,6 +623,10 @@ export const getAdminCameraCompatibility = (cameraId) =>
   apiRequest(`/admin/cameras/${cameraId}/compatibility`)
 
 export const getAdminFedsSelections = () => apiRequest('/admin/feds-selections')
+export const getAdminBusE2eReadiness = (busPk) =>
+  apiRequest(`/admin/buses/${encodeURIComponent(String(busPk))}/e2e-readiness`)
+export const getBusE2eReadiness = (busPk) =>
+  apiRequest(`/super-admin/buses/${encodeURIComponent(String(busPk))}/e2e-readiness`)
 export const getAdminFedsSelectionHistory = ({ bus_pk = '', page = 1, limit = 50 } = {}) => {
   const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
   if (bus_pk) qs.set('bus_pk', String(bus_pk))
@@ -700,3 +704,8 @@ export const changeInspectorPassword = (currentPassword, newPassword) =>
   })
 export const getInspectorHistory = (limit = 50) =>
   apiRequest(`/inspector/history?limit=${Number(limit)}`)
+export const getInspectorProcessingResults = ({ bus_pk = '', limit = 50 } = {}) => {
+  const qs = new URLSearchParams({ limit: String(limit) })
+  if (bus_pk) qs.set('bus_pk', String(bus_pk))
+  return apiRequest(`/inspector/processing-results?${qs.toString()}`)
+}

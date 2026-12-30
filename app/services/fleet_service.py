@@ -44,7 +44,9 @@ from app.models.route import Route
 from app.models.user import User
 from app.models.user_camera_parameter_value import UserCameraParameterValue
 from app.models.validator_device import ValidatorDevice
-from app.services import camera_health_service
+from app.core.crypto import build_rtsp_url, redact_rtsp_url
+from app.models.passenger_validation import PassengerValidation
+from app.services import camera_health_service, event_bus
 from app.services.audit_service import record_assignment_audit
 from app.services.fleet_validation import check_bus_feds_readiness, is_camera_feds_eligible
 
@@ -1496,6 +1498,18 @@ def select_feds_camera(
     )
     db.commit()
     db.refresh(bus)
+    event_bus.publish_event(
+        "feds.selection.updated",
+        {
+            "bus_pk": bus.id,
+            "bus_id": bus.bus_id,
+            "selected_camera_id": cam.id,
+            "selected_camera_name": cam.camera_name,
+            "previous_camera_id": prev_cam.id if prev_cam else None,
+            "agent_push_status": "pending_seedjetson_agent_contract",
+        },
+        roles=["super_admin", "admin", "user"],
+    )
     return _build_bus_summary_rows(db, [bus])[0]
 
 
@@ -1541,7 +1555,353 @@ def clear_feds_camera_selection(
     )
     db.commit()
     db.refresh(bus)
+    event_bus.publish_event(
+        "feds.selection.updated",
+        {
+            "bus_pk": bus.id,
+            "bus_id": bus.bus_id,
+            "selected_camera_id": None,
+            "selected_camera_name": None,
+            "previous_camera_id": prev_cam.id if prev_cam else None,
+            "agent_push_status": "pending_seedjetson_agent_contract",
+        },
+        roles=["super_admin", "admin", "user"],
+    )
     return _build_bus_summary_rows(db, [bus])[0]
+
+
+def _extract_safe_ticket_count(raw_payload: Optional[str]) -> int:
+    if not raw_payload:
+        return 1
+    parts = raw_payload.strip().split("#")
+    if len(parts) == 4:
+        try:
+            cnt = int(parts[2].strip())
+            if cnt >= 1:
+                return cnt
+        except ValueError:
+            pass
+    return 1
+
+
+def _read_mqtt_device_snapshot(bus_code: str) -> dict[str, Any]:
+    """Read real Redis MQTT device/telemetry/camera state for a bus without fabricating missing data."""
+    try:
+        from app.services import mqtt_client, redis_queue
+
+        r = redis_queue.get_redis_client()
+        data = r.hgetall(f"{mqtt_client.DEVICE_REGISTRY_PREFIX}{bus_code}") or {}
+    except Exception:
+        data = {}
+    if not data:
+        return {
+            "present": False,
+            "status": None,
+            "status_updated_at": None,
+            "last_heartbeat_at": None,
+            "last_telemetry_at": None,
+            "last_camera_at": None,
+            "last_error": None,
+            "last_error_at": None,
+            "last_topic": None,
+        }
+    return {
+        "present": True,
+        "status": data.get("status"),
+        "status_updated_at": data.get("status_updated_at"),
+        "last_heartbeat_at": data.get("last_heartbeat_at"),
+        "last_telemetry_at": data.get("last_telemetry_at"),
+        "last_camera_at": data.get("last_camera_at"),
+        "last_error": data.get("last_error"),
+        "last_error_at": data.get("last_error_at"),
+        "last_topic": data.get("last_topic"),
+    }
+
+
+def _safe_redacted_camera_rtsp(cam: Camera) -> Optional[str]:
+    if (getattr(cam, "source_type", "") or "") not in ("ip_rtsp", "ip_onvif"):
+        return None
+    if not cam.ip_address:
+        return None
+    try:
+        raw = build_rtsp_url(
+            ip_address=cam.ip_address,
+            port=int(getattr(cam, "network_port", None) or 554),
+            rtsp_path=getattr(cam, "rtsp_path", None) or "/stream1",
+        )
+        return redact_rtsp_url(raw)
+    except Exception:
+        return None
+
+
+def get_bus_e2e_readiness(db: Session, bus_pk: int) -> dict[str, Any]:
+    """
+    Build an honest, strictly non-secret single-bus End-to-End Real-Time Test snapshot
+    combining Cloudflare Tunnel, Agent Relay, Jetson/Validator, Camera streams,
+    FEDS selection, real MQTT Redis telemetry, real PostgreSQL validation events,
+    and assigned Inspectors. Never fabricates online or processing states.
+    """
+    from app.services.cloudflare_stream import get_cloudflare_tunnel_overview
+
+    bus = db.query(Bus).filter(Bus.id == bus_pk).first()
+    if not bus:
+        raise HTTPException(status_code=404, detail="Bus not found")
+
+    route = db.query(Route).filter(Route.id == bus.current_route_id).first() if bus.current_route_id else None
+    val = (
+        db.query(ValidatorDevice)
+        .filter(ValidatorDevice.bus_id == bus.id, ValidatorDevice.is_active.is_(True))
+        .first()
+    )
+    jet = (
+        db.query(JetsonDevice)
+        .filter(JetsonDevice.bus_id == bus.id, JetsonDevice.is_active.is_(True))
+        .first()
+    )
+    cams = db.query(Camera).filter(Camera.bus_id == bus.id).order_by(Camera.id.asc()).all()
+    sel = db.query(FedsCameraSelection).filter(FedsCameraSelection.bus_id == bus.id).first()
+    selected_cam_id = int(sel.camera_id) if sel else None
+
+    ev_filter = or_(
+        PassengerValidation.bus_ref_id == bus.id,
+        PassengerValidation.bus_id == bus.bus_id,
+    )
+    total_events = db.query(func.count(PassengerValidation.id)).filter(ev_filter).scalar() or 0
+    valid_events = (
+        db.query(func.count(PassengerValidation.id))
+        .filter(ev_filter, PassengerValidation.is_valid.is_(True))
+        .scalar()
+        or 0
+    )
+    recent_ev_rows = (
+        db.query(PassengerValidation)
+        .filter(ev_filter)
+        .order_by(PassengerValidation.received_at.desc(), PassengerValidation.id.desc())
+        .limit(10)
+        .all()
+    )
+    latest_event_at = _iso(recent_ev_rows[0].received_at) if recent_ev_rows else None
+
+    mqtt_snap = _read_mqtt_device_snapshot(bus.bus_id)
+    cf_overview = get_cloudflare_tunnel_overview(db)
+
+    camera_items: list[dict[str, Any]] = []
+    any_cam_connected = False
+    any_stream_accessible = False
+    processing_config: Optional[dict[str, Any]] = None
+
+    for c in cams:
+        sh = camera_health_service.get_camera_stream_health(c, db=None)
+        is_selected = selected_cam_id == c.id
+        connected = bool(sh.get("is_online"))
+        stream_ok = bool(sh.get("source_streaming"))
+        eligible = is_camera_feds_eligible(c)
+        if connected:
+            any_cam_connected = True
+        if stream_ok:
+            any_stream_accessible = True
+        hw_caps = _strip_secrets(c.hardware_capabilities or {})
+        onvif_meta = hw_caps.get("onvif") if isinstance(hw_caps.get("onvif"), dict) else {}
+        redacted_url = onvif_meta.get("redacted_rtsp_url") or _safe_redacted_camera_rtsp(c)
+        if redacted_url:
+            redacted_url = redact_rtsp_url(str(redacted_url))
+        item = {
+            "id": c.id,
+            "camera_name": c.camera_name,
+            "device_identifier": c.device_identifier,
+            "source_type": c.source_type,
+            "connection_method": c.connection_method,
+            "lifecycle_status": c.lifecycle_status,
+            "is_active": bool(c.is_active),
+            "role_in_bus": "feds_processing" if is_selected else "viewing_only",
+            "is_feds_selected": is_selected,
+            "feds_eligible": eligible,
+            "registered": True,
+            "connected": connected,
+            "stream_accessible": stream_ok,
+            "processing_active": bool(is_selected and (total_events > 0 or bool(mqtt_snap.get("last_camera_at")))),
+            "ip_address": c.ip_address,
+            "onvif_port": c.onvif_port,
+            "network_port": c.network_port,
+            "rtsp_path": c.rtsp_path,
+            "redacted_rtsp_url": redacted_url,
+            "selected_profile_token": onvif_meta.get("selected_profile_token"),
+            "cf_hostname": c.cf_hostname,
+            "has_credentials": bool(c.encrypted_credentials),
+            "capture_fps": sh.get("capture_fps"),
+            "resolution": sh.get("resolution"),
+            "last_heartbeat_at": sh.get("last_heartbeat_at") or _iso(c.last_heartbeat_at),
+            "last_frame_at": sh.get("last_frame_at"),
+            "error": sh.get("error") or c.last_error,
+        }
+        camera_items.append(item)
+        if is_selected:
+            processing_config = {
+                "bus_pk": bus.id,
+                "bus_id": bus.bus_id,
+                "route_id": route.route_id if route else None,
+                "jetson_device_id": jet.jetson_device_id if jet else None,
+                "selected_camera_id": c.id,
+                "selected_camera_name": c.camera_name,
+                "device_identifier": c.device_identifier,
+                "source_type": c.source_type,
+                "connection_method": c.connection_method,
+                "lifecycle_status": c.lifecycle_status,
+                "ip_address": c.ip_address,
+                "onvif_port": c.onvif_port,
+                "network_port": c.network_port,
+                "rtsp_path": c.rtsp_path,
+                "redacted_rtsp_url": redacted_url,
+                "selected_profile_token": onvif_meta.get("selected_profile_token"),
+                "cf_hostname": c.cf_hostname,
+                "has_credentials": bool(c.encrypted_credentials),
+                "selected_at": _iso(sel.selected_at) if sel else None,
+                "agent_push_status": "pending_seedjetson_agent_contract",
+                "note": "Credentials are encrypted at rest and never exposed here. Automatic push to SeedJetson awaits lead protocol confirmation.",
+            }
+
+    bus_assign_rows = (
+        db.query(User, InspectorBusAssignment)
+        .join(InspectorBusAssignment, InspectorBusAssignment.user_id == User.id)
+        .filter(
+            InspectorBusAssignment.bus_id == bus.id,
+            InspectorBusAssignment.status == "allocated",
+        )
+        .order_by(User.username.asc())
+        .all()
+    )
+    assigned_inspectors: list[dict[str, Any]] = []
+    cam_id_set = {c.id for c in cams}
+    for u, a in bus_assign_rows:
+        if bus.current_route_id is not None:
+            has_route = (
+                db.query(InspectorRouteAssignment.id)
+                .filter(
+                    InspectorRouteAssignment.user_id == u.id,
+                    InspectorRouteAssignment.route_id == bus.current_route_id,
+                    InspectorRouteAssignment.status == "allocated",
+                )
+                .first()
+            )
+            if not has_route:
+                continue
+        perm_cam_ids = (
+            [
+                int(r.camera_id)
+                for r in db.query(CameraAssignment.camera_id)
+                .filter(
+                    CameraAssignment.user_id == u.id,
+                    CameraAssignment.camera_id.in_(list(cam_id_set)),
+                    CameraAssignment.status == "allocated",
+                )
+                .all()
+            ]
+            if cam_id_set
+            else []
+        )
+        assigned_inspectors.append({
+            "user_id": u.id,
+            "username": u.username,
+            "full_name": u.full_name,
+            "is_active": bool(u.is_active),
+            "permitted_camera_ids": sorted(perm_cam_ids),
+            "assigned_at": _iso(a.assigned_at),
+        })
+
+    selected_cam_item = next((ci for ci in camera_items if ci["is_feds_selected"]), None)
+    pipeline_statuses = {
+        "tunnel_ready": bool(cf_overview["tunnel"]["managed_tunnel_ready"]),
+        "agent_authenticated": bool(cf_overview["agent_auth"]["token_configured"] and cf_overview["jetson_agent"]["connected"]),
+        "agent_connected": bool(cf_overview["jetson_agent"]["connected"]),
+        "jetson_registered": jet is not None,
+        "camera_registered": len(camera_items) > 0,
+        "camera_connected": any_cam_connected,
+        "stream_accessible": any_stream_accessible,
+        "feds_camera_selected": selected_cam_item is not None,
+        "inspector_assigned": len(assigned_inspectors) > 0,
+        "processing_events_received": total_events > 0,
+    }
+
+    blockers: list[str] = []
+    if not pipeline_statuses["tunnel_ready"]:
+        blockers.append(
+            f"Managed Cloudflare Tunnel incomplete ({len(cf_overview['tunnel']['blockers'])} prerequisite(s) missing; using authenticated backend WSS relay)."
+        )
+    if not pipeline_statuses["jetson_registered"]:
+        blockers.append("No active Jetson device registered for this bus.")
+    if not pipeline_statuses["agent_connected"]:
+        blockers.append("No authenticated onsite camera/Jetson agent connected to /api/v1/camera-agent/ws.")
+    if not pipeline_statuses["camera_registered"]:
+        blockers.append("No cameras assigned to this bus.")
+    elif not pipeline_statuses["camera_connected"]:
+        blockers.append("No bus camera has an active heartbeat from the connected agent.")
+    elif not pipeline_statuses["stream_accessible"]:
+        blockers.append("No recent live video frame received from any bus camera.")
+    if not pipeline_statuses["feds_camera_selected"]:
+        blockers.append("No camera selected for FEDS processing on this bus.")
+    elif not selected_cam_item["stream_accessible"]:
+        blockers.append(f"Selected FEDS camera '{selected_cam_item['camera_name']}' does not currently have a verified live frame stream.")
+    if not pipeline_statuses["inspector_assigned"]:
+        blockers.append("No Inspector user assigned to this route and bus yet.")
+    if not pipeline_statuses["processing_events_received"]:
+        blockers.append("No real processing/validation events persisted in PostgreSQL for this bus yet.")
+
+    return {
+        "checked_at": _iso(_utcnow()),
+        "bus": {
+            "id": bus.id,
+            "bus_id": bus.bus_id,
+            "registration_number": bus.registration_number,
+            "status": bus.status,
+            "current_route_pk": bus.current_route_id,
+            "current_route_id": route.route_id if route else None,
+            "current_route_name": route.route_name if route else None,
+        },
+        "jetson": _serialize_jetson(jet, bus.bus_id, route.route_id if route else None, val.mac_address if val and jet.validator_device_id == val.id else None) if jet else None,
+        "validator": _serialize_validator(val, bus.bus_id) if val else None,
+        "cloudflare_tunnel": cf_overview["tunnel"],
+        "agent_relay": {
+            **cf_overview["jetson_agent"],
+            "token_configured": cf_overview["agent_auth"]["token_configured"],
+            "agent_ws_path": cf_overview["websocket"]["agent_ws_path"],
+            "frontend_ws_connections": cf_overview["websocket"]["frontend_ws_connections"],
+        },
+        "cameras": camera_items,
+        "processing_config": processing_config,
+        "mqtt_device_telemetry": mqtt_snap,
+        "processing_events": {
+            "total_count": int(total_events),
+            "valid_count": int(valid_events),
+            "invalid_count": int(max(0, total_events - valid_events)),
+            "latest_received_at": latest_event_at,
+            "recent": [
+                {
+                    "id": ev.id,
+                    "message_id": ev.message_id,
+                    "bus_id": ev.bus_id,
+                    "username": ev.username,
+                    "passenger_name": ev.passenger_name,
+                    "status_code": ev.status_code,
+                    "is_valid": bool(ev.is_valid),
+                    "validation_reason": ev.validation_reason,
+                    "ticket_count": _extract_safe_ticket_count(ev.raw_payload),
+                    "received_at": _iso(ev.received_at),
+                }
+                for ev in recent_ev_rows
+            ],
+        },
+        "assigned_inspectors": assigned_inspectors,
+        "pipeline_statuses": pipeline_statuses,
+        "blockers": blockers,
+        "e2e_verified": all([
+            pipeline_statuses["jetson_registered"],
+            pipeline_statuses["agent_connected"],
+            pipeline_statuses["feds_camera_selected"],
+            pipeline_statuses["stream_accessible"],
+            pipeline_statuses["inspector_assigned"],
+            pipeline_statuses["processing_events_received"],
+        ]),
+    }
 
 
 def list_feds_selection_history(

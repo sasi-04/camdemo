@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { RefreshCw, ScanEye } from 'lucide-react'
+import { Activity, RefreshCw, ScanEye } from 'lucide-react'
 import {
   Badge,
   Button,
@@ -15,9 +15,11 @@ import {
 import {
   clearAdminFedsCameraForBus,
   clearFedsCameraForBus,
+  getAdminBusE2eReadiness,
   getAdminFedsSelectionHistory,
   getAdminFedsSelections,
   getAdminFleetBusDetail,
+  getBusE2eReadiness,
   getFedsSelectionHistory,
   getFedsSelections,
   getFleetBusDetail,
@@ -25,6 +27,26 @@ import {
   selectFedsCameraForBus,
 } from '../../services/apiService'
 import { usePreferences } from '../../context/PreferencesContext'
+
+function StatusPill({ label, ok, offLabel = 'Not Ready', onLabel = 'Ready' }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: '8px 10px',
+        borderRadius: 6,
+        border: '1px solid var(--border-subtle)',
+        fontSize: 12,
+        gap: 8,
+      }}
+    >
+      <span>{label}</span>
+      <Badge tone={ok ? 'success' : 'warning'}>{ok ? onLabel : offLabel}</Badge>
+    </div>
+  )
+}
 
 export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, setError }) {
   const isAdminMode = mode === 'admin'
@@ -37,6 +59,11 @@ export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, s
   const [swapTarget, setSwapTarget] = useState(null) // { bus, cameras }
   const [selectedCamId, setSelectedCamId] = useState('')
   const [reason, setReason] = useState('')
+
+  const [readinessBusPk, setReadinessBusPk] = useState(null)
+  const [readinessData, setReadinessData] = useState(null)
+  const [readinessLoading, setReadinessLoading] = useState(false)
+  const [readinessError, setReadinessError] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -59,6 +86,24 @@ export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, s
   useEffect(() => {
     void load()
   }, [load])
+
+  const loadReadiness = useCallback(async (busPk) => {
+    if (!busPk) return
+    setReadinessBusPk(busPk)
+    setReadinessLoading(true)
+    setReadinessError('')
+    try {
+      const snap = isAdminMode
+        ? await getAdminBusE2eReadiness(busPk)
+        : await getBusE2eReadiness(busPk)
+      setReadinessData(snap)
+    } catch (err) {
+      setReadinessData(null)
+      setReadinessError(err?.message || 'Unable to load bus end-to-end readiness snapshot.')
+    } finally {
+      setReadinessLoading(false)
+    }
+  }, [isAdminMode])
 
   async function openSwapDialog(bus) {
     setError?.('')
@@ -84,8 +129,12 @@ export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, s
         ? await selectAdminFedsCameraForBus(swapTarget.bus.id, selectedCamId, reason.trim())
         : await selectFedsCameraForBus(swapTarget.bus.id, selectedCamId, reason.trim())
       setMessage?.(res.message || 'FEDS camera selection updated.')
+      const updatedBusId = swapTarget.bus.id
       setSwapTarget(null)
       await load()
+      if (readinessBusPk === updatedBusId) {
+        await loadReadiness(updatedBusId)
+      }
     } catch (err) {
       setError?.(err?.message || 'Unable to update FEDS camera selection.')
     } finally {
@@ -102,6 +151,9 @@ export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, s
         : await clearFedsCameraForBus(bus.id, 'Cleared by Super Admin')
       setMessage?.(res.message || 'FEDS camera selection cleared.')
       await load()
+      if (readinessBusPk === bus.id) {
+        await loadReadiness(bus.id)
+      }
     } catch (err) {
       setError?.(err?.message || 'Unable to clear FEDS selection.')
     } finally {
@@ -155,6 +207,9 @@ export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, s
                   <Button variant="primary" size="sm" onClick={() => void openSwapDialog(b)}>
                     <ScanEye size={12} aria-hidden="true" /> {b.selected_feds_camera ? 'Switch Camera' : 'Select Camera'}
                   </Button>
+                  <Button variant="secondary" size="sm" onClick={() => void loadReadiness(b.id)}>
+                    <Activity size={12} aria-hidden="true" /> E2E Readiness
+                  </Button>
                   {b.selected_feds_camera && (
                     <Button variant="secondary" size="sm" disabled={busy} onClick={() => void handleClear(b)}>
                       Clear
@@ -168,6 +223,111 @@ export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, s
           emptyTitle="No buses registered"
           emptyDescription="Register buses and assign cameras before configuring FEDS camera selection."
         />
+      )}
+
+      {readinessBusPk !== null && (
+        <section className="cc-card" data-testid="bus-e2e-readiness-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+            <SectionHeading
+              title={readinessData ? `End-to-End Test Readiness — Bus ${readinessData.bus.bus_id}` : 'End-to-End Test Readiness'}
+              subtitle="Separate honest statuses across Cloudflare Tunnel, Agent Auth, Jetson, Cameras, Live Streams, FEDS Processing Config, MQTT Telemetry, and PostgreSQL Events."
+            />
+            <div style={{ display: 'flex', gap: 6 }}>
+              <Button variant="secondary" size="sm" disabled={readinessLoading} onClick={() => void loadReadiness(readinessBusPk)}>
+                <RefreshCw size={12} aria-hidden="true" /> Refresh Snapshot
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => { setReadinessBusPk(null); setReadinessData(null) }}>
+                Close
+              </Button>
+            </div>
+          </div>
+
+          {readinessError && <ErrorState title="Readiness check failed" description={readinessError} />}
+          {readinessLoading && <LoadingState message="Checking live bus pipeline status..." />}
+
+          {!readinessLoading && readinessData && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8 }}>
+                <StatusPill label="Cloudflare Tunnel" ok={readinessData.pipeline_statuses.tunnel_ready} onLabel="Configured" offLabel="Incomplete" />
+                <StatusPill label="Agent Authentication" ok={readinessData.pipeline_statuses.agent_authenticated} onLabel="Authenticated" offLabel="Not Connected" />
+                <StatusPill label="Jetson Registered" ok={readinessData.pipeline_statuses.jetson_registered} onLabel={readinessData.jetson?.jetson_device_id || 'Registered'} offLabel="Missing" />
+                <StatusPill label="Bus Camera Registered" ok={readinessData.pipeline_statuses.camera_registered} onLabel={`${readinessData.cameras.length} Camera(s)`} offLabel="None" />
+                <StatusPill label="Camera Connected (Heartbeat)" ok={readinessData.pipeline_statuses.camera_connected} onLabel="Connected" offLabel="Offline" />
+                <StatusPill label="Stream Accessible (Live Frame)" ok={readinessData.pipeline_statuses.stream_accessible} onLabel="Streaming" offLabel="No Live Frame" />
+                <StatusPill label="FEDS Processing Camera" ok={readinessData.pipeline_statuses.feds_camera_selected} onLabel="Selected" offLabel="Unselected" />
+                <StatusPill label="Inspector Assigned" ok={readinessData.pipeline_statuses.inspector_assigned} onLabel={`${readinessData.assigned_inspectors.length} Assigned`} offLabel="None" />
+                <StatusPill label="Real Processing Events (DB)" ok={readinessData.pipeline_statuses.processing_events_received} onLabel={`${readinessData.processing_events.total_count} Event(s)`} offLabel="0 Received" />
+              </div>
+
+              {readinessData.blockers.length > 0 && (
+                <div className="ui-error-item" role="status" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+                  <strong>Pending Real-World Test Blockers ({readinessData.blockers.length})</strong>
+                  <ul style={{ margin: '4px 0 0 18px', padding: 0, fontSize: 12 }}>
+                    {readinessData.blockers.map((b, i) => <li key={i}>{b}</li>)}
+                  </ul>
+                </div>
+              )}
+
+              <div>
+                <h3 style={{ margin: '4px 0 8px', fontSize: 14 }}>Cameras on Bus (Processing vs Viewing Only)</h3>
+                <DataTable
+                  columns={[
+                    { key: 'camera_name', header: 'Camera' },
+                    {
+                      key: 'role_in_bus',
+                      header: 'Purpose',
+                      render: (c) => (
+                        <Badge tone={c.is_feds_selected ? 'success' : 'neutral'}>
+                          {c.is_feds_selected ? 'FEDS Processing' : 'Viewing Only'}
+                        </Badge>
+                      ),
+                    },
+                    { key: 'connected', header: 'Connected', render: (c) => <Badge tone={c.connected ? 'success' : 'warning'}>{c.connected ? 'Heartbeat OK' : 'Offline'}</Badge> },
+                    { key: 'stream_accessible', header: 'Stream', render: (c) => <Badge tone={c.stream_accessible ? 'success' : 'warning'}>{c.stream_accessible ? 'Frames Active' : 'No Frames'}</Badge> },
+                    { key: 'processing_active', header: 'Processing', render: (c) => <Badge tone={c.processing_active ? 'success' : 'neutral'}>{c.processing_active ? 'Events Seen' : 'Idle'}</Badge> },
+                    { key: 'redacted_rtsp_url', header: 'Stream Endpoint (Redacted)', mono: true, render: (c) => c.redacted_rtsp_url || c.cf_hostname || '-' },
+                  ]}
+                  rows={readinessData.cameras}
+                  emptyTitle="No cameras assigned to this bus"
+                />
+              </div>
+
+              {readinessData.processing_config && (
+                <div style={{ padding: 10, borderRadius: 6, border: '1px solid var(--border-subtle)', fontSize: 12 }}>
+                  <strong>Active FEDS Processing Config (non-secret)</strong>{' '}
+                  <Badge tone="warning">{readinessData.processing_config.agent_push_status}</Badge>
+                  <div className="mono" style={{ marginTop: 6, color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
+                    Bus: {readinessData.processing_config.bus_id} · Route: {readinessData.processing_config.route_id || '-'} · Jetson: {readinessData.processing_config.jetson_device_id || '-'} · Camera: {readinessData.processing_config.selected_camera_name} (#{readinessData.processing_config.selected_camera_id}) · RTSP: {readinessData.processing_config.redacted_rtsp_url || '-'} · Creds Encrypted: {readinessData.processing_config.has_credentials ? 'Yes' : 'No'}
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, fontSize: 12 }}>
+                <div style={{ padding: 10, borderRadius: 6, border: '1px solid var(--border-subtle)' }}>
+                  <strong>MQTT Telemetry (Redis)</strong>
+                  <div style={{ marginTop: 4, color: 'var(--text-secondary)' }}>
+                    {readinessData.mqtt_device_telemetry.present ? (
+                      <>
+                        Status: <strong className="mono">{readinessData.mqtt_device_telemetry.status || '-'}</strong><br />
+                        Last heartbeat: <span className="mono">{readinessData.mqtt_device_telemetry.last_heartbeat_at ? formatTimestamp(readinessData.mqtt_device_telemetry.last_heartbeat_at) : '-'}</span><br />
+                        Last camera msg: <span className="mono">{readinessData.mqtt_device_telemetry.last_camera_at ? formatTimestamp(readinessData.mqtt_device_telemetry.last_camera_at) : '-'}</span>
+                      </>
+                    ) : (
+                      <span>No MQTT device/telemetry messages observed for this bus yet.</span>
+                    )}
+                  </div>
+                </div>
+                <div style={{ padding: 10, borderRadius: 6, border: '1px solid var(--border-subtle)' }}>
+                  <strong>Real DB Processing Events</strong>
+                  <div style={{ marginTop: 4, color: 'var(--text-secondary)' }}>
+                    Total persisted: <strong className="mono">{readinessData.processing_events.total_count}</strong> (valid: {readinessData.processing_events.valid_count}, invalid: {readinessData.processing_events.invalid_count})<br />
+                    Latest received: <span className="mono">{readinessData.processing_events.latest_received_at ? formatTimestamp(readinessData.processing_events.latest_received_at) : 'None yet'}</span>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
       )}
 
       <section className="cc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

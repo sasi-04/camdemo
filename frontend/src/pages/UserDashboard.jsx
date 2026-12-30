@@ -16,6 +16,7 @@ import {
   getAssignedCameraParameters,
   getInspectorHistory,
   getInspectorOverview,
+  getInspectorProcessingResults,
   updateAssignedCameraParameter,
   updateAssignedCameraResolution,
   resetAssignedCameraParameterOverride,
@@ -76,6 +77,7 @@ function UserDashboard({ session, onLogout }) {
   const [wsStatus, setWsStatus] = useState(() => wsService.getStatus())
   const [fleetOverview, setFleetOverview] = useState(null)
   const [inspectorHistory, setInspectorHistory] = useState([])
+  const [processingResults, setProcessingResults] = useState([])
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
   const [pwBusy, setPwBusy] = useState(false)
   const [pwNotice, setPwNotice] = useState({ type: '', text: '' })
@@ -218,10 +220,13 @@ function UserDashboard({ session, onLogout }) {
         (c) => !deletedCameraIdsRef.current.has(Number(c.camera_id))
       )
       setCameras(nextCameras)
-      const [overviewRes, histRes] = await Promise.all([
+      const [overviewRes, histRes, procRes] = await Promise.all([
         getInspectorOverview().catch(() => null),
         !silent || sectionRef.current === 'history'
           ? getInspectorHistory(50).catch(() => null)
+          : Promise.resolve(null),
+        !silent || sectionRef.current === 'fleet' || sectionRef.current === 'overview'
+          ? getInspectorProcessingResults({ limit: 50 }).catch(() => null)
           : Promise.resolve(null),
       ])
       if (overviewRes && typeof overviewRes === 'object') {
@@ -232,6 +237,9 @@ function UserDashboard({ session, onLogout }) {
       }
       if (histRes && Array.isArray(histRes.history)) {
         setInspectorHistory(histRes.history)
+      }
+      if (procRes && Array.isArray(procRes.results)) {
+        setProcessingResults(procRes.results)
       }
 
       const activeSelected = selectedCameraRef.current
@@ -1124,10 +1132,42 @@ function UserDashboard({ session, onLogout }) {
                     { key: 'validator_status', header: 'Validator', render: (b) => b.validator_status || 'missing' },
                     { key: 'jetson_device_id', header: 'Jetson Device', render: (b) => b.jetson_device_id || 'Unassigned' },
                     { key: 'feds_camera_name', header: 'FEDS Camera', render: (b) => b.feds_camera_name || 'Not selected' },
+                    {
+                      key: 'feds_processing_status',
+                      header: 'Processing Status',
+                      render: (b) => (
+                        <Badge tone={b.feds_processing_status === 'processing_events_received' ? 'success' : 'warning'}>
+                          {b.feds_processing_status === 'processing_events_received'
+                            ? `Events Received (${b.processing_events_count ?? 0})`
+                            : 'Awaiting Real Events'}
+                        </Badge>
+                      ),
+                    },
                   ]}
                   rows={fleetOverview?.assigned_buses || []}
                   emptyTitle="No buses assigned"
                   emptyDescription="Assigned buses within your authorized routes appear here."
+                />
+              </div>
+
+              <div className="cc-card">
+                <h2>Processing Results &amp; Validation Events (Assigned Buses)</h2>
+                <DataTable
+                  columns={[
+                    { key: 'received_at', header: 'Timestamp', render: (ev) => formatTimestamp(ev.received_at) },
+                    { key: 'bus_id', header: 'Bus ID', mono: true },
+                    { key: 'passenger_name', header: 'Passenger', render: (ev) => ev.passenger_name || ev.username || '-' },
+                    { key: 'status_code', header: 'Code', mono: true },
+                    {
+                      key: 'is_valid',
+                      header: 'Result',
+                      render: (ev) => <Badge tone={ev.is_valid ? 'success' : 'error'}>{ev.is_valid ? 'Valid' : 'Invalid'}</Badge>,
+                    },
+                    { key: 'validation_reason', header: 'Reason', render: (ev) => ev.validation_reason || '-' },
+                  ]}
+                  rows={processingResults}
+                  emptyTitle="No real processing events received yet"
+                  emptyDescription="Actual FEDS / MQTT validation events received from your assigned bus will appear here once transmitted and stored."
                 />
               </div>
             </div>

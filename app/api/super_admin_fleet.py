@@ -440,6 +440,32 @@ def clear_feds_camera(
     return {"message": f"FEDS camera cleared for bus '{bus['bus_id']}'", "bus": bus}
 
 
+@router.get("/buses/{bus_pk}/e2e-readiness")
+def get_bus_e2e_readiness(
+    bus_pk: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    """Honest single-bus real-time validation snapshot across tunnel, agent, Jetson, streams, MQTT, and DB."""
+    return fleet_service.get_bus_e2e_readiness(db, bus_pk)
+
+
+@router.get("/buses/{bus_pk}/feds-processing-config")
+def get_bus_feds_processing_config(
+    bus_pk: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_super_admin),
+):
+    """Non-secret active FEDS processing camera configuration assigned to a bus/Jetson."""
+    snap = fleet_service.get_bus_e2e_readiness(db, bus_pk)
+    return {
+        "bus": snap["bus"],
+        "jetson": snap["jetson"],
+        "processing_config": snap["processing_config"],
+        "pipeline_statuses": snap["pipeline_statuses"],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Inspector Fleet Assignment Overview & Unified Audit Logs
 # ---------------------------------------------------------------------------
