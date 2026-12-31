@@ -1,23 +1,18 @@
-import { RefreshCw } from 'lucide-react'
+import { ArrowRight, RefreshCw } from 'lucide-react'
 import { Badge, Button, DataTable, MetricCard, PageHeader, SectionHeading, StatusIndicator } from '../../components/ui'
-import { InspectorCameraCard } from './InspectorCameraCard'
-import { isCameraTrulyOnline, sortCamerasFedsFirst } from './inspectorHelpers'
+import { isCameraTrulyOnline } from './inspectorHelpers'
 
 export function InspectorOverviewView({
   fleetOverview,
-  cameras = [],
   availableCameras = [],
   processingResults = [],
   inspectorHistory = [],
   streamMap = {},
-  selectedCamera = null,
-  token = '',
   formatTimestamp,
   onNavigate,
   onRefresh,
-  onSelectCamera,
-  onViewParameters,
 }) {
+  const routes = fleetOverview?.assigned_routes || []
   const buses = fleetOverview?.assigned_buses || []
   const onlineCount = availableCameras.filter((c) => streamMap[Number(c.camera_id)]?.cameraOnline ?? isCameraTrulyOnline(c)).length
   const offlineCount = Math.max(0, availableCameras.length - onlineCount)
@@ -37,23 +32,29 @@ export function InspectorOverviewView({
     <div className="ui-section-stack">
       <PageHeader
         title="My Dashboard"
-        subtitle="Overview of your assigned routes, buses, cameras, and FEDS processing status."
+        subtitle="Summary of your assigned routes, buses, permitted cameras, and FEDS readiness."
         actions={
-          <Button variant="secondary" size="sm" onClick={onRefresh}>
-            <RefreshCw size={13} aria-hidden="true" />
-            <span>Refresh</span>
-          </Button>
+          <div className="cc-row-actions">
+            <Button variant="primary" size="sm" onClick={() => onNavigate?.('routes')}>
+              <span>View My Routes</span>
+              <ArrowRight size={13} aria-hidden="true" />
+            </Button>
+            <Button variant="secondary" size="sm" onClick={onRefresh}>
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Refresh</span>
+            </Button>
+          </div>
         }
       />
 
       <div className="ui-kpi-grid">
         <button type="button" className="ui-kpi-link" onClick={() => onNavigate?.('routes')}>
-          <MetricCard label="Assigned Routes" value={fleetOverview?.metrics?.assigned_routes ?? (fleetOverview?.assigned_routes?.length || 0)} />
+          <MetricCard label="Assigned Routes" value={fleetOverview?.metrics?.assigned_routes ?? routes.length} />
         </button>
         <button type="button" className="ui-kpi-link" onClick={() => onNavigate?.('buses')}>
           <MetricCard label="Assigned Buses" value={fleetOverview?.metrics?.assigned_buses ?? buses.length} />
         </button>
-        <button type="button" className="ui-kpi-link" onClick={() => onNavigate?.('cameras')}>
+        <button type="button" className="ui-kpi-link" onClick={() => onNavigate?.('routes')}>
           <MetricCard label="Permitted Cameras" value={availableCameras.length} tone={onlineCount > 0 ? 'success' : 'default'} />
         </button>
         <button type="button" className="ui-kpi-link" onClick={() => onNavigate?.('feds-status')}>
@@ -70,7 +71,7 @@ export function InspectorOverviewView({
         />
       </div>
 
-      <div className="cc-card" style={{ padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+      <div className="cc-card" style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <StatusIndicator
             tone={onlineCount > 0 ? 'success' : (availableCameras.length > 0 ? 'warning' : 'neutral')}
@@ -82,7 +83,7 @@ export function InspectorOverviewView({
           />
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <Button variant="secondary" size="sm" onClick={() => onNavigate?.('routes')}>My Routes</Button>
+          <Button variant="primary" size="sm" onClick={() => onNavigate?.('routes')}>My Routes</Button>
           <Button variant="secondary" size="sm" onClick={() => onNavigate?.('buses')}>My Buses</Button>
           <Button variant="secondary" size="sm" onClick={() => onNavigate?.('feds-status')}>FEDS Status</Button>
         </div>
@@ -96,36 +97,17 @@ export function InspectorOverviewView({
         </div>
       )}
 
-      <div className="cc-card">
-        <div className="cc-card-heading">
-          <div>
-            <h2>My available cameras</h2>
-            <p>
-              {cameras.length} total assigned · Select a camera to view or tune permitted parameters.
-            </p>
-          </div>
-          <Button variant="secondary" size="sm" onClick={() => onNavigate?.('cameras')}>
-            Open My Cameras
-          </Button>
+      <div className="cc-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h2 style={{ margin: '0 0 4px', fontSize: 16 }}>Browse Fleet Hierarchy</h2>
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
+            Open <strong>My Routes</strong> → select a route → select a bus to inspect its <strong>FEDS Camera</strong> and other assigned cameras.
+          </p>
         </div>
-
-        <div className="up-camera-grid">
-          {sortCamerasFedsFirst(availableCameras).map((camera) => (
-            <InspectorCameraCard
-              key={camera.assignment_id || camera.camera_id}
-              camera={camera}
-              streamMap={streamMap}
-              isSelected={Number(selectedCamera?.camera_id) === Number(camera.camera_id)}
-              token={token}
-              onSelect={onSelectCamera}
-              onViewParameters={onViewParameters}
-            />
-          ))}
-        </div>
-
-        {availableCameras.length === 0 && (
-          <p className="empty-message">No cameras have been assigned to your account.</p>
-        )}
+        <Button variant="primary" size="sm" onClick={() => onNavigate?.('routes')}>
+          <span>View My Routes</span>
+          <ArrowRight size={13} aria-hidden="true" />
+        </Button>
       </div>
 
       <SectionHeading

@@ -7,6 +7,7 @@ export function DataTable({
   emptyTitle = 'No records',
   emptyDescription = 'No matching entries are available.',
   loading = false,
+  onRowClick = null,
 }) {
   const { tableDensity } = usePreferences()
   if (loading) {
@@ -40,7 +41,18 @@ export function DataTable({
         </thead>
         <tbody>
           {rows.map((row, idx) => (
-            <tr key={row[keyField] ?? idx}>
+            <tr
+              key={row[keyField] ?? idx}
+              onClick={
+                onRowClick
+                  ? (e) => {
+                      if (e.target?.closest?.('button, a, input, select')) return
+                      onRowClick(row)
+                    }
+                  : undefined
+              }
+              style={onRowClick ? { cursor: 'pointer' } : undefined}
+            >
               {columns.map((col) => (
                 <td
                   key={col.key}

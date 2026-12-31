@@ -117,6 +117,7 @@ describe('Auth & apiService token refresh', () => {
       return jsonResponse({}, 200)
     })
 
+    window.history.replaceState({}, '', '/my-cameras')
     render(<App />)
     await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
 
@@ -149,6 +150,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       ],
     })
 
+    window.history.replaceState({}, '', '/my-cameras')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
@@ -212,6 +214,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
     })
     vi.spyOn(apiService, 'getCameraConfigurationHistory').mockResolvedValue({ history: [] })
 
+    window.history.replaceState({}, '', '/my-cameras')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('Integrated Webcam')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Select Camera' }))
@@ -257,6 +260,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       }
     })
 
+    window.history.replaceState({}, '', '/my-cameras')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
@@ -301,6 +305,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       }
     })
 
+    window.history.replaceState({}, '', '/my-cameras')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
@@ -338,9 +343,10 @@ describe('UserDashboard read-only & dynamic live sync', () => {
         : [],
     }))
 
+    window.history.replaceState({}, '', '/my-cameras')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
-    expect(screen.getByText('Offline')).toBeInTheDocument()
+    expect(within(screen.getByTestId('user-camera-card-5')).getByText('Offline')).toBeInTheDocument()
 
     // Open camera while Non-Stream -> displays Non-Stream banner & hides parameters
     fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))

@@ -142,6 +142,8 @@ export function InspectorBusesView({
             },
           ]}
           rows={filtered}
+          keyField="bus_pk"
+          onRowClick={(b) => setDetailBus(b)}
           emptyTitle="No buses assigned"
           emptyDescription="Assigned buses within your authorized routes appear here."
         />

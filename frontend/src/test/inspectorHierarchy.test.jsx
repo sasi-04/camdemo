@@ -147,12 +147,17 @@ describe('Inspector Fleet Hierarchy & FEDS Camera Presentation [MOCKED API]', ()
     vi.spyOn(apiService, 'getCameraConfigurationHistory').mockResolvedValue({ history: [] })
 
     render(wrap(<UserDashboard session={INSPECTOR_SESSION} onLogout={vi.fn()} />))
-    const sidebar = await screen.findByRole('complementary', { name: 'Primary navigation' })
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'My Dashboard', level: 1 })).toBeInTheDocument())
 
-    // 1. My Routes -> Details -> Open Bus
-    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Routes' }))
+    // 0. My Dashboard has NO direct camera preview grid or camera cards
+    expect(screen.queryByText('My available cameras')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('user-camera-card-14')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('user-camera-card-15')).not.toBeInTheDocument()
+
+    // 1. View My Routes -> click route row -> Open Bus
+    fireEvent.click(screen.getAllByRole('button', { name: /View My Routes/i })[0])
     await waitFor(() => expect(screen.getByText('COVAI-CHENNAI')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
+    fireEvent.click(screen.getByText('COVAI-CHENNAI'))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open Bus' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Open Bus' }))
 
@@ -242,5 +247,55 @@ describe('Inspector Fleet Hierarchy & FEDS Camera Presentation [MOCKED API]', ()
 
     fireEvent.click(within(sidebar).getByRole('button', { name: 'My Cameras' }))
     await waitFor(() => expect(screen.getByText('No cameras have been assigned to your account.')).toBeInTheDocument())
+  })
+
+  it('isolates multiple routes and multiple buses strictly during row-click drill-down', async () => {
+    vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({
+      cameras: [
+        { assignment_id: 1, camera_id: 14, camera_name: 'R1 B1 Aux Cam', source_type: 'usb', status: 'allocated', is_online: true, permission_summary: { view_count: 2, edit_count: 1 } },
+        { assignment_id: 2, camera_id: 15, camera_name: 'R1 B1 FEDS Cam', source_type: 'integrated', status: 'allocated', is_online: true, permission_summary: { view_count: 1, edit_count: 0 } },
+        { assignment_id: 3, camera_id: 16, camera_name: 'R2 B3 Door Cam', source_type: 'ip_rtsp', status: 'allocated', is_online: false, permission_summary: { view_count: 1, edit_count: 0 } },
+      ],
+    })
+    vi.spyOn(apiService, 'getInspectorOverview').mockResolvedValue({
+      account: { id: 26, username: 'user01', role: 'user' },
+      metrics: { assigned_routes: 2, assigned_buses: 3, assigned_cameras: 3, online_cameras: 2 },
+      assigned_routes: [
+        { route_pk: 1, route_id: '001', route_name: 'Route One', status: 'active' },
+        { route_pk: 2, route_id: '002', route_name: 'Route Two', status: 'active' },
+      ],
+      assigned_buses: [
+        { bus_pk: 1, bus_id: 'BUS-01', current_route_id: '001', status: 'ready', feds_camera_id: 15, feds_camera_name: 'R1 B1 FEDS Cam' },
+        { bus_pk: 2, bus_id: 'BUS-02', current_route_id: '001', status: 'configuring', feds_camera_id: null, feds_camera_name: null },
+        { bus_pk: 3, bus_id: 'BUS-03', current_route_id: '002', status: 'ready', feds_camera_id: 16, feds_camera_name: 'R2 B3 Door Cam' },
+      ],
+      assigned_cameras: [
+        { camera_id: 14, camera_name: 'R1 B1 Aux Cam', bus_id: 'BUS-01', is_feds_selected: false },
+        { camera_id: 15, camera_name: 'R1 B1 FEDS Cam', bus_id: 'BUS-01', is_feds_selected: true },
+        { camera_id: 16, camera_name: 'R2 B3 Door Cam', bus_id: 'BUS-03', is_feds_selected: true },
+      ],
+      recent_history: [],
+    })
+    vi.spyOn(apiService, 'getInspectorHistory').mockResolvedValue({ history: [] })
+    vi.spyOn(apiService, 'getInspectorProcessingResults').mockResolvedValue({ results: [] })
+
+    render(wrap(<UserDashboard session={INSPECTOR_SESSION} onLogout={vi.fn()} />))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'My Dashboard', level: 1 })).toBeInTheDocument())
+    expect(screen.queryByTestId(/user-camera-card-/)).not.toBeInTheDocument()
+
+    // Open Route Two directly by clicking row -> must show ONLY BUS-03 (never BUS-01/BUS-02)
+    fireEvent.click(screen.getAllByRole('button', { name: /View My Routes/i })[0])
+    await waitFor(() => expect(screen.getByText('Route Two')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('Route Two'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('BUS-03')).toBeInTheDocument()
+    expect(within(dialog).queryByText('BUS-01')).not.toBeInTheDocument()
+    expect(within(dialog).queryByText('BUS-02')).not.toBeInTheDocument()
+
+    // Click BUS-03 row -> opens Bus Details showing R2 B3 Door Cam as FEDS Camera
+    fireEvent.click(within(dialog).getByText('BUS-03'))
+    const fedsSection = await screen.findByRole('region', { name: 'FEDS Camera' })
+    expect(within(fedsSection).getByTestId('user-camera-card-16')).toHaveAttribute('data-feds-selected', 'true')
+    expect(within(fedsSection).queryByTestId('user-camera-card-15')).not.toBeInTheDocument()
   })
 })

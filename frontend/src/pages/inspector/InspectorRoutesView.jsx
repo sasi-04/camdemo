@@ -107,6 +107,8 @@ export function InspectorRoutesView({
             },
           ]}
           rows={filtered}
+          keyField="route_pk"
+          onRowClick={(r) => setDetailRoute(r)}
           emptyTitle="No routes assigned"
           emptyDescription="Contact an Admin or Super Admin to assign a route to your Inspector account."
         />
@@ -186,6 +188,11 @@ export function InspectorRoutesView({
                 },
               ]}
               rows={detailBuses}
+              keyField="bus_pk"
+              onRowClick={(b) => {
+                setDetailRoute(null)
+                onOpenBus?.(b)
+              }}
               emptyTitle="No assigned buses on this route"
               emptyDescription="Only buses explicitly assigned to you appear here."
             />

@@ -728,18 +728,13 @@ function UserDashboard({ session, onLogout }) {
           {section === 'overview' && (
             <InspectorOverviewView
               fleetOverview={fleetOverview}
-              cameras={enrichedCameras}
               availableCameras={availableCameras}
               processingResults={processingResults}
               inspectorHistory={inspectorHistory}
               streamMap={streamMap}
-              selectedCamera={selectedEnrichedCamera}
-              token={session?.access_token || ''}
               formatTimestamp={formatTimestamp}
               onNavigate={handleSelectSection}
               onRefresh={() => void syncUserState({ silent: false })}
-              onSelectCamera={(cam) => selectCameraInline(cam, { openDedicated: false })}
-              onViewParameters={(cam) => selectCameraInline(cam, { openDedicated: true })}
             />
           )}
 
