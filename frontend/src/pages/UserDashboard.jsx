@@ -19,16 +19,12 @@ import {
 } from '../services/apiService'
 import {
   INSPECTOR_NAV_GROUPS,
+  buildInspectorPath,
   enrichInspectorCameras,
   getInspectorPageTitle,
   resolveInspectorSection,
-  sortCamerasFedsFirst,
 } from './inspector/inspectorHelpers'
-import { InspectorOverviewView } from './inspector/InspectorOverviewView'
-import { InspectorRoutesView } from './inspector/InspectorRoutesView'
-import { InspectorBusesView } from './inspector/InspectorBusesView'
-import { InspectorCamerasView } from './inspector/InspectorCamerasView'
-import { InspectorFedsStatusView } from './inspector/InspectorFedsStatusView'
+import { InspectorHierarchyView } from './inspector/InspectorHierarchyView'
 import { InspectorReportsView } from './inspector/InspectorReportsView'
 import { InspectorProfileView } from './inspector/InspectorProfileView'
 import '../styles/parameter-management.css'
@@ -56,11 +52,9 @@ function UserDashboard({ session, onLogout }) {
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
   const [pwBusy, setPwBusy] = useState(false)
   const [pwNotice, setPwNotice] = useState({ type: '', text: '' })
-  const [drillRoutePk, setDrillRoutePk] = useState(null)
-  const [drillBusPk, setDrillBusPk] = useState(null)
 
   const section = routeState.section
-  const cameraView = routeState.cameraView
+  const view = routeState.view || 'routes'
 
   const routeRef = useRef(routeState)
   const selectedCameraRef = useRef(selectedCamera)
@@ -101,8 +95,9 @@ function UserDashboard({ session, onLogout }) {
     setParameters([])
     setHistoryRows([])
     setParamStates({})
-    if (routeRef.current.section === 'cameras' && routeRef.current.cameraView === 'parameters') {
-      setRouteState({ section: 'cameras', cameraView: 'grid' })
+    if (routeRef.current.view === 'camera') {
+      setRouteState({ section: 'routes', view: 'routes', routeId: null, busId: null, cameraId: null, cameraView: 'grid' })
+      window.history.pushState({}, '', '/my-routes')
     }
     setError(
       noticeMessage ||
@@ -203,10 +198,10 @@ function UserDashboard({ session, onLogout }) {
       const curSection = routeRef.current.section
       const [overviewRes, histRes, procRes] = await Promise.all([
         getInspectorOverview().catch(() => null),
-        !silent || curSection === 'reports' || curSection === 'overview'
+        !silent || curSection === 'reports'
           ? getInspectorHistory(50).catch(() => null)
           : Promise.resolve(null),
-        !silent || curSection === 'feds-status' || curSection === 'buses' || curSection === 'overview' || curSection === 'reports'
+        !silent || routeRef.current.view === 'bus' || curSection === 'reports'
           ? getInspectorProcessingResults({ limit: 50 }).catch(() => null)
           : Promise.resolve(null),
       ])
@@ -251,7 +246,7 @@ function UserDashboard({ session, onLogout }) {
             : stillAllocated
         ))
 
-        if (curSection === 'cameras') {
+        if (routeRef.current.view === 'camera' || routeRef.current.view === 'configuration') {
           if (stillAllocated.is_online === false) {
             setParameters([])
             if (silent) setError('')
@@ -259,10 +254,11 @@ function UserDashboard({ session, onLogout }) {
           }
           await loadCameraParameters(stillAllocated, { silent })
         }
-      } else if (curSection === 'cameras' && routeRef.current.cameraView === 'parameters') {
+      } else if (routeRef.current.view === 'configuration') {
         const firstAlloc = nextCameras.find((cam) => cam.status === 'allocated')
         if (firstAlloc) {
           cameraViewVersionRef.current += 1
+          selectedCameraRef.current = firstAlloc
           setSelectedCamera(firstAlloc)
           await loadCameraParameters(firstAlloc, { silent: false })
         }
@@ -399,28 +395,6 @@ function UserDashboard({ session, onLogout }) {
       window.removeEventListener('popstate', onPopState)
     }
   }, [syncUserState, session?.access_token, clearPendingTimers, clearRevokedCamera])
-
-  const selectCameraInline = useCallback((camera, { openDedicated = false } = {}) => {
-    cameraViewVersionRef.current += 1
-    clearPendingTimers()
-    setSelectedCamera(camera)
-    setParameters([])
-    setHistoryRows([])
-    setParamStates({})
-    setError('')
-    if (openDedicated) {
-      setRouteState({ section: 'cameras', cameraView: 'parameters' })
-      if (window.location.pathname !== '/configuration') {
-        window.history.pushState({}, '', '/configuration')
-      }
-    } else if (routeRef.current.section === 'overview') {
-      setRouteState({ section: 'cameras', cameraView: 'grid' })
-      if (window.location.pathname !== '/my-cameras') {
-        window.history.pushState({}, '', '/my-cameras')
-      }
-    }
-    void loadCameraParameters(camera, { silent: false })
-  }, [clearPendingTimers, loadCameraParameters])
 
   const refreshSelectedCamera = useCallback(async () => {
     if (!selectedCameraRef.current) return
@@ -614,17 +588,69 @@ function UserDashboard({ session, onLogout }) {
     }
   }, [])
 
+  const navigateRoute = useCallback((nextState, { replace = false } = {}) => {
+    setError('')
+    const targetPath = buildInspectorPath(nextState)
+    if (window.location.pathname !== targetPath) {
+      if (replace) window.history.replaceState({}, '', targetPath)
+      else window.history.pushState({}, '', targetPath)
+    }
+    setRouteState({
+      section: nextState.section || 'routes',
+      view: nextState.view || 'routes',
+      routeId: nextState.routeId ?? null,
+      busId: nextState.busId ?? null,
+      cameraId: nextState.cameraId ?? null,
+      cameraView: nextState.view === 'camera' ? 'parameters' : 'grid',
+    })
+  }, [])
+
+  const handleOpenRoutes = useCallback(() => {
+    clearPendingTimers()
+    navigateRoute({ section: 'routes', view: 'routes' })
+  }, [clearPendingTimers, navigateRoute])
+
+  const handleOpenRoute = useCallback((routeObj) => {
+    clearPendingTimers()
+    navigateRoute({ section: 'routes', view: 'route', routeId: routeObj.route_id })
+  }, [clearPendingTimers, navigateRoute])
+
+  const handleOpenBus = useCallback((routeObj, busObj) => {
+    clearPendingTimers()
+    navigateRoute({ section: 'routes', view: 'bus', routeId: routeObj.route_id, busId: busObj.bus_id })
+  }, [clearPendingTimers, navigateRoute])
+
+  const handleOpenCamera = useCallback((routeObj, busObj, camera) => {
+    cameraViewVersionRef.current += 1
+    clearPendingTimers()
+    selectedCameraRef.current = camera
+    setSelectedCamera(camera)
+    setParameters([])
+    setHistoryRows([])
+    setParamStates({})
+    setError('')
+    navigateRoute({
+      section: 'routes',
+      view: 'camera',
+      routeId: routeObj.route_id,
+      busId: busObj.bus_id,
+      cameraId: camera.camera_id,
+    })
+    void loadCameraParameters(camera, { silent: false })
+  }, [clearPendingTimers, loadCameraParameters, navigateRoute])
+
   const handleSelectSection = useCallback((nextSection) => {
     setError('')
-    const path = nextSection === 'cameras' ? '/my-cameras' : `/${nextSection}`
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, '', path)
-    }
-    setRouteState({ section: nextSection, cameraView: 'grid' })
-    if (nextSection !== 'profile') {
+    if (nextSection === 'reports') {
+      navigateRoute({ section: 'reports', view: 'reports' })
+      void syncUserState({ silent: true })
+    } else if (nextSection === 'profile') {
+      navigateRoute({ section: 'profile', view: 'profile' })
+    } else {
+      navigateRoute({ section: 'routes', view: 'routes' })
       void syncUserState({ silent: true })
     }
-  }, [syncUserState])
+  }, [navigateRoute, syncUserState])
 
   async function handleInspectorPasswordChange(event) {
     event.preventDefault()
@@ -659,28 +685,40 @@ function UserDashboard({ session, onLogout }) {
     ),
     [cameras, fleetOverview?.assigned_cameras, fleetOverview?.assigned_buses],
   )
-  const availableCameras = useMemo(
-    () => sortCamerasFedsFirst(enrichedCameras.filter((camera) => camera.status === 'allocated')),
-    [enrichedCameras],
-  )
   const selectedEnrichedCamera = useMemo(
     () => (selectedCamera
       ? enrichedCameras.find((c) => Number(c.camera_id) === Number(selectedCamera.camera_id)) || selectedCamera
       : null),
     [enrichedCameras, selectedCamera],
   )
-  const handleOpenRoute = useCallback((routeObj) => {
-    setDrillRoutePk(routeObj?.route_pk ?? null)
-    handleSelectSection('routes')
-  }, [handleSelectSection])
-  const handleOpenBus = useCallback((busObj) => {
-    setDrillBusPk(busObj?.bus_pk ?? null)
-    handleSelectSection('buses')
-  }, [handleSelectSection])
-  const clearDrillRoute = useCallback(() => setDrillRoutePk(null), [])
-  const clearDrillBus = useCallback(() => setDrillBusPk(null), [])
+
+  // Hydrate camera parameters automatically on direct deep-link URL or browser refresh (F5)
+  useEffect(() => {
+    if (loading || view !== 'camera' || !routeState.cameraId) return
+    const target = enrichedCameras.find((c) => String(c.camera_id) === String(routeState.cameraId))
+    if (!target) return
+    if (target.bus_id && routeState.busId && String(target.bus_id) !== String(routeState.busId)) return
+    if (target.route_id && routeState.routeId && String(target.route_id) !== String(routeState.routeId)) return
+    if (Number(selectedCameraRef.current?.camera_id) === Number(target.camera_id)) return
+    cameraViewVersionRef.current += 1
+    clearPendingTimers()
+    selectedCameraRef.current = target
+    setSelectedCamera(target)
+    setParameters([])
+    setHistoryRows([])
+    setParamStates({})
+    void loadCameraParameters(target, { silent: false })
+  }, [loading, view, routeState.cameraId, routeState.busId, routeState.routeId, enrichedCameras, clearPendingTimers, loadCameraParameters])
+
   const userNavItems = INSPECTOR_NAV_GROUPS.flatMap((group) => group.items)
-  const pageTitle = getInspectorPageTitle(section, cameraView)
+  const pageTitle = getInspectorPageTitle(section, view, {
+    routeId: routeState.routeId,
+    busId: routeState.busId,
+    cameraId: routeState.cameraId,
+    cameraName: selectedEnrichedCamera && String(selectedEnrichedCamera.camera_id) === String(routeState.cameraId)
+      ? selectedEnrichedCamera.camera_name
+      : null,
+  })
 
   const wsBadge =
     wsStatus === 'connected' ? (
@@ -716,64 +754,30 @@ function UserDashboard({ session, onLogout }) {
       )}
       {error && (
         <div className="admin-alert error">
-          {error}
-          <button type="button" onClick={() => setError('')}>×</button>
+          <span>{error}</span>
+          <div className="cc-row-actions">
+            <button type="button" className="up-retry-btn" onClick={() => void syncUserState({ silent: false })}>
+              Retry
+            </button>
+            <button type="button" onClick={() => setError('')}>×</button>
+          </div>
         </div>
       )}
 
       {loading ? (
-        <div className="admin-loading">Loading your dashboard...</div>
+        <div className="admin-loading">Loading your assigned routes...</div>
       ) : (
         <>
-          {section === 'overview' && (
-            <InspectorOverviewView
-              fleetOverview={fleetOverview}
-              availableCameras={availableCameras}
-              processingResults={processingResults}
-              inspectorHistory={inspectorHistory}
-              streamMap={streamMap}
-              formatTimestamp={formatTimestamp}
-              onNavigate={handleSelectSection}
-              onRefresh={() => void syncUserState({ silent: false })}
-            />
-          )}
-
           {section === 'routes' && (
-            <InspectorRoutesView
+            <InspectorHierarchyView
+              view={view}
+              routeId={routeState.routeId}
+              busId={routeState.busId}
+              cameraId={routeState.cameraId}
               assignedRoutes={fleetOverview?.assigned_routes || []}
               assignedBuses={fleetOverview?.assigned_buses || []}
               cameras={enrichedCameras}
-              selectedRoutePk={drillRoutePk}
-              onClearSelectedRoute={clearDrillRoute}
-              onOpenBus={handleOpenBus}
-              onRefresh={() => void syncUserState({ silent: false })}
-              onNavigate={handleSelectSection}
-            />
-          )}
-
-          {section === 'buses' && (
-            <InspectorBusesView
-              assignedRoutes={fleetOverview?.assigned_routes || []}
-              assignedBuses={fleetOverview?.assigned_buses || []}
-              cameras={enrichedCameras}
-              streamMap={streamMap}
-              token={session?.access_token || ''}
-              selectedBusPk={drillBusPk}
-              onClearSelectedBus={clearDrillBus}
-              onOpenRoute={handleOpenRoute}
-              onSelectCamera={(cam) => selectCameraInline(cam, { openDedicated: false })}
-              onViewCameraParameters={(cam) => selectCameraInline(cam, { openDedicated: true })}
-              onRefresh={() => void syncUserState({ silent: false })}
-              onNavigate={handleSelectSection}
-            />
-          )}
-
-          {section === 'cameras' && (
-            <InspectorCamerasView
-              cameraView={cameraView}
-              cameras={enrichedCameras}
-              availableCameras={availableCameras}
-              assignedBuses={fleetOverview?.assigned_buses || []}
+              processingResults={processingResults}
               selectedCamera={selectedEnrichedCamera}
               parameters={parameters}
               historyRows={historyRows}
@@ -781,26 +785,18 @@ function UserDashboard({ session, onLogout }) {
               paramStates={paramStates}
               streamMap={streamMap}
               token={session?.access_token || ''}
+              formatTimestamp={formatTimestamp}
               onRefreshList={() => void syncUserState({ silent: false })}
               onRefreshSelected={refreshSelectedCamera}
-              onSelectInline={(cam) => selectCameraInline(cam, { openDedicated: false })}
-              onOpenParameters={(cam) => selectCameraInline(cam, { openDedicated: true })}
+              onOpenRoutes={handleOpenRoutes}
+              onOpenRoute={handleOpenRoute}
               onOpenBus={handleOpenBus}
-              onBackToGrid={() => handleSelectSection('cameras')}
+              onOpenCamera={handleOpenCamera}
               onSliderChange={handleSliderChange}
               onToggleChange={handleToggleChange}
               onResolutionChange={handleResolutionChange}
               onResetOverride={handleResetOverride}
-              onRetry={commitParameter}
-            />
-          )}
-
-          {section === 'feds-status' && (
-            <InspectorFedsStatusView
-              assignedBuses={fleetOverview?.assigned_buses || []}
-              processingResults={processingResults}
-              formatTimestamp={formatTimestamp}
-              onRefresh={() => void syncUserState({ silent: false })}
+              onRetryParam={commitParameter}
             />
           )}
 

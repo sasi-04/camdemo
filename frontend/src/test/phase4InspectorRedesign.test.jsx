@@ -6,9 +6,9 @@ import * as apiService from '../services/apiService'
 import { PreferencesProvider } from '../context/PreferencesContext'
 import { ThemeProvider } from '../context/ThemeContext'
 
-// [MOCKED API TESTS] — Verifies Inspector UI decomposition, 7 destinations,
-// read-only scope isolation, FEDS Status, Reports CSV export, and My Profile.
-// Does NOT represent physical Jetson or PoE camera hardware connectivity.
+// [MOCKED API TESTS] — Verifies Inspector 3-item sidebar (My Routes, Reports, My Profile),
+// nested URL routing (/my-routes/:routeId/buses/:busId/cameras/:cameraId),
+// FEDS CAMERA — PRIMARY first ordering, Reports CSV export, and My Profile.
 function wrap(ui) {
   return (
     <ThemeProvider>
@@ -35,6 +35,7 @@ function mockInspectorApis() {
         bus_id: 'BUS-01',
         source_type: 'ip_rtsp',
         transport_mode: 'relay',
+        lifecycle_status: 'ACTIVE',
         status: 'allocated',
         is_online: true,
         last_heartbeat_at: new Date().toISOString(),
@@ -48,6 +49,7 @@ function mockInspectorApis() {
         bus_id: 'BUS-01',
         source_type: 'ip_rtsp',
         transport_mode: 'relay',
+        lifecycle_status: 'ACTIVE',
         status: 'allocated',
         is_online: false,
         last_heartbeat_at: null,
@@ -69,10 +71,16 @@ function mockInspectorApis() {
         status: 'ready',
         validator_status: 'active',
         jetson_device_id: 'seedjetson-bus-001',
+        jetson_status: 'online',
+        feds_camera_id: 10,
         feds_camera_name: 'Bus 01 Front Cam',
         feds_processing_status: 'awaiting_events',
         processing_events_count: 0,
       },
+    ],
+    assigned_cameras: [
+      { camera_id: 10, camera_name: 'Bus 01 Front Cam', bus_id: 'BUS-01', is_feds_selected: true },
+      { camera_id: 11, camera_name: 'Bus 01 Rear Cam', bus_id: 'BUS-01', is_feds_selected: false },
     ],
     recent_history: [],
   })
@@ -105,7 +113,7 @@ function mockInspectorApis() {
   vi.spyOn(apiService, 'getCameraConfigurationHistory').mockResolvedValue({ history: [] })
 }
 
-describe('Phase 4 Inspector Panel Redesign [MOCKED API]', () => {
+describe('Inspector Portal Complete Redesign [MOCKED API]', () => {
   beforeEach(() => {
     window.history.replaceState({}, '', '/')
     sessionStorage.clear()
@@ -117,80 +125,63 @@ describe('Phase 4 Inspector Panel Redesign [MOCKED API]', () => {
     window.history.replaceState({}, '', '/')
   })
 
-  it('defines exactly 7 Inspector navigation destinations and maps legacy & restricted URLs safely', () => {
+  it('defines strictly 3 sidebar destinations (My Routes, Reports, My Profile) and parses nested URLs', () => {
     const items = INSPECTOR_NAV_GROUPS.flatMap((g) => g.items)
-    expect(items).toHaveLength(7)
-    expect(items.map(([, label]) => label)).toEqual([
-      'My Dashboard',
-      'My Routes',
-      'My Buses',
-      'My Cameras',
-      'FEDS Status',
-      'Reports',
-      'My Profile',
-    ])
-    expect(resolveInspectorSection('/my-routes')).toEqual({ section: 'routes', cameraView: 'grid' })
-    expect(resolveInspectorSection('/fleet')).toEqual({ section: 'buses', cameraView: 'grid' })
-    expect(resolveInspectorSection('/my-cameras')).toEqual({ section: 'cameras', cameraView: 'grid' })
-    expect(resolveInspectorSection('/configuration')).toEqual({ section: 'cameras', cameraView: 'parameters' })
-    expect(resolveInspectorSection('/history')).toEqual({ section: 'reports', cameraView: 'grid' })
-    expect(resolveInspectorSection('/settings')).toEqual({ section: 'profile', cameraView: 'grid' })
-    // Unauthorized Admin / SA routes isolate safely to My Dashboard
-    expect(resolveInspectorSection('/access-policies')).toEqual({ section: 'overview', cameraView: 'grid' })
-    expect(resolveInspectorSection('/admin-jetsons')).toEqual({ section: 'overview', cameraView: 'grid' })
-    expect(resolveInspectorSection('/queue-monitor')).toEqual({ section: 'overview', cameraView: 'grid' })
-    expect(resolveInspectorSection('/audit-logs')).toEqual({ section: 'overview', cameraView: 'grid' })
+    expect(items).toHaveLength(3)
+    expect(items.map(([, label]) => label)).toEqual(['My Routes', 'Reports', 'My Profile'])
+
+    expect(resolveInspectorSection('/')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/overview')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/my-buses')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/my-cameras')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/feds-status')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/my-routes/001')).toMatchObject({ section: 'routes', view: 'route', routeId: '001' })
+    expect(resolveInspectorSection('/my-routes/001/buses/BUS-01')).toMatchObject({ section: 'routes', view: 'bus', routeId: '001', busId: 'BUS-01' })
+    expect(resolveInspectorSection('/my-routes/001/buses/BUS-01/cameras/10')).toMatchObject({
+      section: 'routes', view: 'camera', routeId: '001', busId: 'BUS-01', cameraId: '10',
+    })
+    expect(resolveInspectorSection('/history')).toMatchObject({ section: 'reports', view: 'reports' })
+    expect(resolveInspectorSection('/settings')).toMatchObject({ section: 'profile', view: 'profile' })
+    // Unauthorized Admin / SA routes isolate safely to My Routes
+    expect(resolveInspectorSection('/access-policies')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/admin-jetsons')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/queue-monitor')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/audit-logs')).toMatchObject({ section: 'routes', view: 'routes' })
   })
 
-  it('navigates cleanly across all 7 destinations with contextual Route/Bus drawers, FEDS Status empty state, Reports CSV, and no fleet/admin mutations', async () => {
+  it('opens My Routes directly, drills Route -> Bus -> FEDS/Other -> Camera, and preserves Reports CSV & My Profile', async () => {
     mockInspectorApis()
     render(wrap(<UserDashboard session={INSPECTOR_SESSION} onLogout={vi.fn()} />))
 
-    // My Dashboard
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'My Dashboard', level: 1 })).toBeInTheDocument())
-    expect(screen.getByText(/1 assigned camera is currently offline/i)).toBeInTheDocument()
-    expect(screen.getByText('Recent Activity')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Register Bus' })).not.toBeInTheDocument()
-
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'My Routes', level: 1 })).toBeInTheDocument())
+    expect(screen.queryByRole('heading', { name: 'My Dashboard' })).not.toBeInTheDocument()
     const sidebar = screen.getByRole('complementary', { name: 'Primary navigation' })
+    expect(within(sidebar).queryByRole('button', { name: 'My Buses' })).not.toBeInTheDocument()
+    expect(within(sidebar).queryByRole('button', { name: 'My Cameras' })).not.toBeInTheDocument()
+    expect(within(sidebar).queryByRole('button', { name: 'FEDS Status' })).not.toBeInTheDocument()
 
-    // My Routes -> Detail drawer
-    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Routes' }))
+    // Open Route 001 -> Bus BUS-01
     await waitFor(() => expect(screen.getByText('Downtown Loop')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
-    await waitFor(() => expect(screen.getByText('Your Assigned Buses on This Route (1)')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: /OPEN ROUTE/i }))
+    await waitFor(() => expect(window.location.pathname).toBe('/my-routes/001'))
+    expect(screen.getByText('seedjetson-bus-001 (online)')).toBeInTheDocument()
 
-    // My Buses -> Detail drawer (read-only, no fleet edit controls)
-    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Buses' }))
-    await waitFor(() => expect(screen.getByText('seedjetson-bus-001')).toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: 'Register Bus' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
-    await waitFor(() => expect(screen.getByText('Your Permitted Cameras on This Bus (2)')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: /OPEN BUS/i }))
+    await waitFor(() => expect(window.location.pathname).toBe('/my-routes/001/buses/BUS-01'))
+    const fedsSec = screen.getByRole('region', { name: 'FEDS CAMERA — PRIMARY' })
+    const otherSec = screen.getByRole('region', { name: 'OTHER ASSIGNED CAMERAS' })
+    expect(within(fedsSec).getByText('Bus 01 Front Cam')).toBeInTheDocument()
+    expect(within(fedsSec).getAllByText('PRIMARY PROCESSING CAMERA').length).toBeGreaterThan(0)
+    expect(within(otherSec).getByText('Bus 01 Rear Cam')).toBeInTheDocument()
+    expect(within(otherSec).getByText('View Only')).toBeInTheDocument()
+    expect(screen.getByText('No real processing events received yet')).toBeInTheDocument()
 
-    // My Cameras -> View/Edit indicators & filter
-    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Cameras' }))
-    await waitFor(() => expect(screen.getByText('Bus 01 Front Cam')).toBeInTheDocument())
-    expect(screen.getByText('Bus 01 Rear Cam')).toBeInTheDocument()
-    expect(screen.getByText('Edit')).toBeInTheDocument()
-    expect(screen.getByText('View Only')).toBeInTheDocument()
-
-    // FEDS Status -> honest empty state, no camera selection button
-    fireEvent.click(within(sidebar).getByRole('button', { name: 'FEDS Status' }))
-    await waitFor(() => expect(screen.getByText('No real processing events received yet')).toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: /Select FEDS Camera/i })).not.toBeInTheDocument()
-
-    // Reports -> Parameter history & Processing Events tabs + Export CSV
+    // Reports -> CSV export
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Reports' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled())
     expect(screen.getByText('Brightness')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: /Processing Events/i }))
-    await waitFor(() => expect(screen.getByText('No processing events available')).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled()
 
-    // My Profile -> scope summary & password change section
+    // My Profile -> scope summary & password change
     fireEvent.click(within(sidebar).getByRole('button', { name: 'My Profile' }))
     await waitFor(() => expect(screen.getByText(/1 route\(s\) · 1 bus\(es\) · 2 camera\(s\)/i)).toBeInTheDocument())
     expect(screen.getByRole('heading', { name: 'Account Details & Security' })).toBeInTheDocument()

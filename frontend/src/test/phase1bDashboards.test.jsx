@@ -268,7 +268,7 @@ describe('Phase 1B Dedicated Super Admin & Admin Dashboards', () => {
     unmount()
 
     render(<AdminDashboard session={INSPECTOR_SESSION} onLogout={vi.fn()} />)
-    expect(screen.getByRole('heading', { name: 'Administrator Access Required' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Admin Access Required' })).toBeInTheDocument()
     expect(apiService.getAdminUsers).not.toHaveBeenCalled()
     expect(apiService.getAdminCameras).not.toHaveBeenCalled()
   })

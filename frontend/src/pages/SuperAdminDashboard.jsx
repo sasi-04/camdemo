@@ -186,9 +186,9 @@ function SuperAdminDashboard({ session, onLogout }) {
       >
         <AccessDeniedView
           title="Super Admin Access Required"
-          message="This console is restricted exclusively to Super Administrator accounts."
+          message="This console is restricted exclusively to Super Admin accounts."
           onReturn={onLogout}
-          returnLabel="Sign Out"
+          returnLabel="Logout"
         />
       </DashboardLayout>
     )

@@ -12,8 +12,15 @@ import AdminDashboard from './pages/AdminDashboard'
 import SuperAdminDashboard from './pages/SuperAdminDashboard'
 import UserDashboard from './pages/UserDashboard'
 
+import {
+  clearFirstLoginUsername,
+  readFirstLoginUsername,
+  saveFirstLoginUsername,
+} from './utils/invitationHelpers'
+
 function App() {
   const [authNotice, setAuthNotice] = useState('')
+  const [firstLoginUsername, setFirstLoginUsername] = useState(() => readFirstLoginUsername())
   const [authPath, setAuthPath] = useState(() => window.location.pathname)
   const [session, setSession] = useState(() => {
     const accessToken = sessionStorage.getItem('access_token')
@@ -61,8 +68,20 @@ function App() {
     setAuthPath(path)
   }
 
+  function handleInvitationActivated(username) {
+    const cleaned = String(username || '').trim()
+    if (cleaned) {
+      saveFirstLoginUsername(cleaned)
+      setFirstLoginUsername(cleaned)
+      setAuthNotice('Your account is ready. Your username has been filled in automatically.')
+    }
+    navigateAuth('/')
+  }
+
   function handleLogin(result) {
     resetAuthSessionState()
+    clearFirstLoginUsername()
+    setFirstLoginUsername('')
     setAuthNotice('')
     const nextSession = {
       access_token: result.access_token,
@@ -97,6 +116,8 @@ function App() {
       console.error('Logout request failed:', error)
     } finally {
       sessionStorage.clear()
+      clearFirstLoginUsername()
+      setFirstLoginUsername('')
       window.history.replaceState({}, '', '/')
       setAuthNotice('')
       setSession(null)
@@ -109,12 +130,17 @@ function App() {
         <CameraStreamProvider session={session}>
           {!session ? (
             authPath === '/accept-invitation' ? (
-              <AcceptInvitationPage onGoToLogin={() => navigateAuth('/')} />
+              <AcceptInvitationPage
+                onGoToLogin={() => navigateAuth('/')}
+                onActivated={handleInvitationActivated}
+              />
             ) : (
               <AuthPage
                 onLogin={handleLogin}
                 onOpenInvitation={() => navigateAuth('/accept-invitation')}
                 initialNotice={authNotice}
+                prefilledUsername={firstLoginUsername}
+                initialNoticeType={firstLoginUsername ? 'success' : 'error'}
               />
             )
           ) : session.role === 'super_admin' ? (

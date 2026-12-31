@@ -145,7 +145,7 @@ describe('Phase 5 Platform Integration & Cross-Role Verification [MOCKED API]', 
     sessionStorage.clear()
   })
 
-  it('maintains 9 SA / 8 Admin / 7 Inspector unique destinations with consistent cross-role route boundaries', () => {
+  it('maintains 9 SA / 8 Admin / 3 Inspector unique destinations with consistent cross-role route boundaries', () => {
     const saLabels = SUPER_ADMIN_NAV_GROUPS.flatMap((g) => g.items).map(([, l]) => l)
     const adminLabels = ADMIN_NAV_GROUPS.flatMap((g) => g.items).map(([, l]) => l)
     const inspLabels = INSPECTOR_NAV_GROUPS.flatMap((g) => g.items).map(([, l]) => l)
@@ -154,16 +154,17 @@ describe('Phase 5 Platform Integration & Cross-Role Verification [MOCKED API]', 
     expect(new Set(saLabels).size).toBe(9)
     expect(adminLabels).toHaveLength(8)
     expect(new Set(adminLabels).size).toBe(8)
-    expect(inspLabels).toHaveLength(7)
-    expect(new Set(inspLabels).size).toBe(7)
+    expect(inspLabels).toHaveLength(3)
+    expect(new Set(inspLabels).size).toBe(3)
+    expect(inspLabels).toEqual(['My Routes', 'Reports', 'My Profile'])
 
     // Cross-role route guards remain mutually consistent
     expect(resolveSuperAdminRoute('/admin-jetsons', '').forbidden).toBe(true)
     expect(resolveAdminRoute('/jetsons', '').forbidden).toBe(true)
     expect(resolveAdminRoute('/access-policies', '').forbidden).toBe(true)
     expect(resolveAdminRoute('/audit-logs', '').forbidden).toBe(true)
-    expect(resolveInspectorSection('/access-policies')).toEqual({ section: 'overview', cameraView: 'grid' })
-    expect(resolveInspectorSection('/admin-jetsons')).toEqual({ section: 'overview', cameraView: 'grid' })
+    expect(resolveInspectorSection('/access-policies')).toMatchObject({ section: 'routes', view: 'routes' })
+    expect(resolveInspectorSection('/admin-jetsons')).toMatchObject({ section: 'routes', view: 'routes' })
   })
 
   it('mounts Super Admin, Admin, and Inspector inside App.jsx with strict role separation and clean logout', async () => {
@@ -192,14 +193,16 @@ describe('Phase 5 Platform Integration & Cross-Role Verification [MOCKED API]', 
     expect(within(admNav).queryByRole('button', { name: 'System Settings' })).not.toBeInTheDocument()
     adm.unmount()
 
-    // 3. Inspector (isolated from /access-policies and sees only own 7 destinations)
+    // 3. Inspector (isolated from /access-policies and sees only My Routes, Reports, My Profile)
     setSession('user', 'user01', 26, false)
     window.history.replaceState({}, '', '/access-policies')
     const insp = render(<App />)
     await waitFor(() => expect(screen.getByText('Inspector Portal')).toBeInTheDocument())
     const inspNav = screen.getByRole('complementary', { name: 'Primary navigation' })
-    expect(within(inspNav).getByRole('button', { name: 'FEDS Status' })).toBeInTheDocument()
+    expect(within(inspNav).getByRole('button', { name: 'My Routes' })).toBeInTheDocument()
+    expect(within(inspNav).getByRole('button', { name: 'Reports' })).toBeInTheDocument()
     expect(within(inspNav).getByRole('button', { name: 'My Profile' })).toBeInTheDocument()
+    expect(within(inspNav).queryByRole('button', { name: 'FEDS Status' })).not.toBeInTheDocument()
     expect(within(inspNav).queryByRole('button', { name: 'Camera Management' })).not.toBeInTheDocument()
     expect(within(inspNav).queryByRole('button', { name: 'Inspector Management' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Register Bus' })).not.toBeInTheDocument()

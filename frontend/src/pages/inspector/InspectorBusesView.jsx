@@ -198,9 +198,9 @@ export function InspectorBusesView({
 
             <h4>Your Permitted Cameras on This Bus ({busCameraGroups.allCameras.length})</h4>
 
-            <section className="up-hierarchy-section" aria-label="FEDS Camera">
+            <section className="up-hierarchy-section" aria-label="FEDS CAMERA — PRIMARY">
               <div className="up-bus-group-header">
-                <h5>FEDS Camera</h5>
+                <h5>FEDS CAMERA — PRIMARY</h5>
                 {busCameraGroups.fedsCamera ? (
                   <Badge tone="danger">Primary Processing Camera</Badge>
                 ) : (
@@ -239,9 +239,9 @@ export function InspectorBusesView({
               )}
             </section>
 
-            <section className="up-hierarchy-section" aria-label="Other Assigned Cameras">
+            <section className="up-hierarchy-section" aria-label="OTHER ASSIGNED CAMERAS">
               <div className="up-bus-group-header">
-                <h5>Other Assigned Cameras ({busCameraGroups.otherCameras.length})</h5>
+                <h5>OTHER ASSIGNED CAMERAS ({busCameraGroups.otherCameras.length})</h5>
               </div>
               {busCameraGroups.otherCameras.length === 0 ? (
                 <p className="empty-message">No other cameras are assigned to your account on this bus.</p>

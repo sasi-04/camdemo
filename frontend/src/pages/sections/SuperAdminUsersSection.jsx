@@ -9,6 +9,7 @@ import {
   updateManagedUser,
 } from '../../services/apiService'
 import { Badge, Button, DataTable, Dialog } from '../../components/ui'
+import { buildInvitationLink, buildInvitationMessage } from '../../utils/invitationHelpers'
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../../config/passwordPolicy'
 import { usePreferences } from '../../context/PreferencesContext'
 
@@ -396,14 +397,22 @@ export function SuperAdminUsersSection({
         {inviteModal && (
           <div className="cc-form">
             <div className="admin-alert" role="status">
-              <strong>No email provider configured.</strong> Share this one-time link securely with the Inspector before expiry ({formatTimestamp(inviteModal.expiresAt)}).
+              <strong>No email provider configured.</strong> Share the assigned username and this one-time link securely with the Inspector before expiry ({formatTimestamp(inviteModal.expiresAt)}).
             </div>
+            <label className="cc-label">
+              Assigned Username
+              <input
+                className="cc-input mono"
+                readOnly
+                value={inviteModal.username || ''}
+              />
+            </label>
             <label className="cc-label">
               Invitation Activation Link
               <input
                 className="cc-input mono"
                 readOnly
-                value={`${window.location.origin}/accept-invitation?token=${inviteModal.token}`}
+                value={buildInvitationLink(inviteModal.token)}
                 onFocus={(e) => e.target.select()}
               />
             </label>
@@ -413,12 +422,28 @@ export function SuperAdminUsersSection({
                 size="sm"
                 type="button"
                 onClick={() => {
-                  const url = `${window.location.origin}/accept-invitation?token=${inviteModal.token}`
+                  const url = buildInvitationLink(inviteModal.token)
                   void navigator.clipboard?.writeText(url)
                   setMessage('Invitation link copied to clipboard.')
                 }}
               >
                 Copy Link
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                onClick={() => {
+                  const body = buildInvitationMessage({
+                    username: inviteModal.username,
+                    token: inviteModal.token,
+                    expiresAtLabel: formatTimestamp(inviteModal.expiresAt),
+                  })
+                  void navigator.clipboard?.writeText(body)
+                  setMessage('Invitation message with username copied to clipboard.')
+                }}
+              >
+                Copy Invitation Message
               </Button>
             </div>
           </div>

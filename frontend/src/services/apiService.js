@@ -55,7 +55,7 @@ export async function apiRequest(endpoint, options = {}) {
   }
   if (!accessToken) {
     expireSession()
-    throw new Error('Your session has expired. Please log in again.')
+    throw new Error('Your session has expired. Please sign in again.')
   }
 
   const doFetch = (token) =>
@@ -91,7 +91,7 @@ export async function apiRequest(endpoint, options = {}) {
   if (!response.ok) {
     if (response.status === 401) {
       expireSession()
-      const err = new Error('Your session has expired. Please log in again.')
+      const err = new Error('Your session has expired. Please sign in again.')
       err.status = 401
       throw err
     }

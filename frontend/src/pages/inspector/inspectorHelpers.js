@@ -1,26 +1,22 @@
-import { Bus, Camera, FileBarChart2, LayoutDashboard, Route, ScanEye, User } from 'lucide-react'
+import { FileBarChart2, Route, User } from 'lucide-react'
 
 export const INSPECTOR_NAV_GROUPS = [
   {
-    id: 'dashboard',
-    label: 'DASHBOARD',
-    items: [
-      ['overview', 'My Dashboard', LayoutDashboard],
-    ],
-  },
-  {
-    id: 'operations',
+    id: 'assigned-fleet',
     label: 'ASSIGNED FLEET',
     items: [
       ['routes', 'My Routes', Route],
-      ['buses', 'My Buses', Bus],
-      ['cameras', 'My Cameras', Camera],
-      ['feds-status', 'FEDS Status', ScanEye],
+    ],
+  },
+  {
+    id: 'reporting',
+    label: 'REPORTING',
+    items: [
       ['reports', 'Reports', FileBarChart2],
     ],
   },
   {
-    id: 'administration',
+    id: 'account',
     label: 'ACCOUNT',
     items: [
       ['profile', 'My Profile', User],
@@ -28,38 +24,100 @@ export const INSPECTOR_NAV_GROUPS = [
   },
 ]
 
-export const INSPECTOR_ROUTE_MAP = {
-  overview: { section: 'overview', cameraView: 'grid' },
-  routes: { section: 'routes', cameraView: 'grid' },
-  'my-routes': { section: 'routes', cameraView: 'grid' },
-  buses: { section: 'buses', cameraView: 'grid' },
-  'my-buses': { section: 'buses', cameraView: 'grid' },
-  fleet: { section: 'buses', cameraView: 'grid' },
-  cameras: { section: 'cameras', cameraView: 'grid' },
-  'my-cameras': { section: 'cameras', cameraView: 'grid' },
-  configuration: { section: 'cameras', cameraView: 'parameters' },
-  'feds-status': { section: 'feds-status', cameraView: 'grid' },
-  feds: { section: 'feds-status', cameraView: 'grid' },
-  reports: { section: 'reports', cameraView: 'grid' },
-  history: { section: 'reports', cameraView: 'grid' },
-  profile: { section: 'profile', cameraView: 'grid' },
-  settings: { section: 'profile', cameraView: 'grid' },
+function safeDecode(seg) {
+  try {
+    return decodeURIComponent(seg)
+  } catch {
+    return seg
+  }
 }
 
+export function buildInspectorPath({ view = 'routes', routeId = null, busId = null, cameraId = null } = {}) {
+  if (view === 'reports') return '/reports'
+  if (view === 'profile') return '/profile'
+  if (view === 'camera' && routeId != null && busId != null && cameraId != null) {
+    return `/my-routes/${encodeURIComponent(String(routeId))}/buses/${encodeURIComponent(String(busId))}/cameras/${encodeURIComponent(String(cameraId))}`
+  }
+  if (view === 'bus' && routeId != null && busId != null) {
+    return `/my-routes/${encodeURIComponent(String(routeId))}/buses/${encodeURIComponent(String(busId))}`
+  }
+  if (view === 'route' && routeId != null) {
+    return `/my-routes/${encodeURIComponent(String(routeId))}`
+  }
+  return '/my-routes'
+}
+
+/**
+ * Parse nested URL paths for the Inspector hierarchy:
+ *   /my-routes
+ *   /my-routes/:routeId
+ *   /my-routes/:routeId/buses/:busId
+ *   /my-routes/:routeId/buses/:busId/cameras/:cameraId
+ *   /reports  (/history alias)
+ *   /profile  (/settings alias)
+ * Legacy standalone pages (/overview, /my-buses, /my-cameras, /feds-status)
+ * and unauthorized Admin/SA routes cleanly resolve back to My Routes.
+ */
 export function resolveInspectorSection(pathname = window.location.pathname) {
-  const seg = String(pathname || '').replace(/^\/+|\/+$/g, '').toLowerCase()
-  if (!seg) return { section: 'overview', cameraView: 'grid' }
-  return INSPECTOR_ROUTE_MAP[seg] || { section: 'overview', cameraView: 'grid' }
+  const clean = String(pathname || '').replace(/^\/+|\/+$/g, '')
+  if (!clean) {
+    return { section: 'routes', view: 'routes', routeId: null, busId: null, cameraId: null, cameraView: 'grid' }
+  }
+  const parts = clean.split('/').filter(Boolean)
+  const head = parts[0].toLowerCase()
+
+  if (head === 'reports' || head === 'history') {
+    return { section: 'reports', view: 'reports', routeId: null, busId: null, cameraId: null, cameraView: 'grid' }
+  }
+  if (head === 'profile' || head === 'settings') {
+    return { section: 'profile', view: 'profile', routeId: null, busId: null, cameraId: null, cameraView: 'grid' }
+  }
+  if (head === 'configuration') {
+    return { section: 'routes', view: 'configuration', routeId: null, busId: null, cameraId: null, cameraView: 'parameters' }
+  }
+  if (head === 'my-routes' || head === 'routes') {
+    if (parts.length >= 5 && parts[2].toLowerCase() === 'buses' && parts[4].toLowerCase() === 'cameras') {
+      return {
+        section: 'routes',
+        view: 'camera',
+        routeId: safeDecode(parts[1]),
+        busId: safeDecode(parts[3]),
+        cameraId: safeDecode(parts[5] || '') || null,
+        cameraView: 'parameters',
+      }
+    }
+    if (parts.length >= 4 && parts[2].toLowerCase() === 'buses') {
+      return {
+        section: 'routes',
+        view: 'bus',
+        routeId: safeDecode(parts[1]),
+        busId: safeDecode(parts[3]),
+        cameraId: null,
+        cameraView: 'grid',
+      }
+    }
+    if (parts.length === 2) {
+      return {
+        section: 'routes',
+        view: 'route',
+        routeId: safeDecode(parts[1]),
+        busId: null,
+        cameraId: null,
+        cameraView: 'grid',
+      }
+    }
+  }
+  // All legacy standalone operational routes and unauthorized Admin/SA routes land on My Routes
+  return { section: 'routes', view: 'routes', routeId: null, busId: null, cameraId: null, cameraView: 'grid' }
 }
 
-export function getInspectorPageTitle(section, cameraView = 'grid') {
-  if (section === 'routes') return 'My Routes'
-  if (section === 'buses') return 'My Buses'
-  if (section === 'cameras') return cameraView === 'parameters' ? 'Camera Parameters' : 'My Cameras'
-  if (section === 'feds-status') return 'FEDS Status'
+export function getInspectorPageTitle(section, view = 'routes', context = {}) {
   if (section === 'reports') return 'Reports'
   if (section === 'profile') return 'My Profile'
-  return 'My Dashboard'
+  if (view === 'camera') return context?.cameraName || (context?.cameraId ? `Camera ${context.cameraId}` : 'Camera Details')
+  if (view === 'bus') return context?.busId ? `Bus ${context.busId}` : 'Bus Details'
+  if (view === 'route') return context?.routeId ? `Route ${context.routeId}` : 'Route Details'
+  return 'My Routes'
 }
 
 export function formatSourceType(sourceType) {
@@ -75,6 +133,20 @@ export function formatHeartbeat(ts) {
   const d = new Date(ts)
   if (Number.isNaN(d.getTime())) return String(ts)
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+export function getLifecycleBadgeMeta(status) {
+  const s = String(status || 'UNKNOWN').toUpperCase()
+  if (s === 'ACTIVE' || s === 'ASSIGNED') {
+    return { label: s, tone: 'success' }
+  }
+  if (s === 'ONLINE_PENDING_VERIFICATION' || s === 'VERIFIED' || s === 'CONNECTING' || s === 'DRAFT') {
+    return { label: s, tone: 'warning' }
+  }
+  if (s === 'OFFLINE' || s === 'CONNECTION_ERROR' || s === 'DEACTIVATED' || s === 'REVOKED') {
+    return { label: s, tone: 'error' }
+  }
+  return { label: s, tone: 'neutral' }
 }
 
 export function isCameraTrulyOnline(camera, liveStatus = null) {
@@ -116,6 +188,8 @@ export function enrichInspectorCameras(cameras = [], overviewCameras = [], assig
       || (busId ? busByCode.get(String(busId)) : null)
       || null
     const routeId = cam.route_id || busObj?.current_route_id || null
+    // Determine FEDS selection strictly from real backend relationship fields —
+    // never from registration order, camera ID, camera name, or online status.
     const busFedsSelected = busObj && busObj.feds_camera_id != null
       ? Number(busObj.feds_camera_id) === cid
       : null
@@ -144,7 +218,7 @@ export function getBusCameras(cameras = [], bus = null) {
 }
 
 /**
- * Partition a bus's assigned cameras into:
+ * Partition a bus's assigned cameras strictly into:
  * - fedsCamera: explicitly selected by Admin (NEVER auto-selected)
  * - otherCameras: remaining assigned cameras on that bus
  */

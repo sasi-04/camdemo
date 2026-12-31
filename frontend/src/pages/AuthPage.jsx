@@ -4,22 +4,35 @@ import AuthMessage from '../components/AuthMessage'
 import { BrandLogo, ThemeSwitcher } from '../components/ui'
 import { loginUser } from '../services/authService'
 
-function AuthPage({ onLogin, onOpenInvitation, initialNotice = '' }) {
+function AuthPage({
+  onLogin,
+  onOpenInvitation,
+  initialNotice = '',
+  initialNoticeType = 'error',
+  prefilledUsername = '',
+}) {
   const [formData, setFormData] = useState({
-    username: '',
+    username: prefilledUsername || '',
     password: '',
   })
+  const [prevPrefill, setPrevPrefill] = useState(prefilledUsername)
   const [message, setMessage] = useState(initialNotice)
-  const [messageType, setMessageType] = useState(initialNotice ? 'error' : 'success')
+  const [messageType, setMessageType] = useState(initialNotice ? initialNoticeType : 'success')
   const [prevNotice, setPrevNotice] = useState(initialNotice)
   const [loading, setLoading] = useState(false)
 
-  // Synchronize external session-expiry notices without an effect
+  // Synchronize external session-expiry or first-login notices without an effect
   if (initialNotice !== prevNotice) {
     setPrevNotice(initialNotice)
     if (initialNotice) {
       setMessage(initialNotice)
-      setMessageType('error')
+      setMessageType(initialNoticeType)
+    }
+  }
+  if (prefilledUsername !== prevPrefill) {
+    setPrevPrefill(prefilledUsername)
+    if (prefilledUsername) {
+      setFormData((previous) => ({ ...previous, username: prefilledUsername, password: '' }))
     }
   }
 
@@ -46,7 +59,7 @@ function AuthPage({ onLogin, onOpenInvitation, initialNotice = '' }) {
 
       onLogin(result)
     } catch (error) {
-      setMessage(error.message || 'Something went wrong')
+      setMessage(error.message || 'Unable to sign in. Please try again.')
       setMessageType('error')
     } finally {
       setLoading(false)
@@ -109,12 +122,12 @@ function AuthPage({ onLogin, onOpenInvitation, initialNotice = '' }) {
           <AuthMessage message={message} type={messageType} />
 
           <button type="submit" className="submit-button" disabled={loading}>
-            {loading ? 'Please wait...' : 'Sign In'}
+            {loading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
 
         <p className="auth-footer">
-          Have an invitation token?
+          Have an invitation?
           <button
             type="button"
             onClick={() => {

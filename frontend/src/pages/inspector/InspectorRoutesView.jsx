@@ -44,7 +44,7 @@ export function InspectorRoutesView({
     <div className="ui-section-stack">
       <PageHeader
         title="My Routes"
-        subtitle="Start here to drill down through your assigned fleet hierarchy: Route → Bus → Cameras."
+        subtitle="Select an assigned route to inspect its buses, FEDS Camera, and other assigned cameras."
         actions={
           <Button variant="secondary" size="sm" onClick={onRefresh}>
             <RefreshCw size={13} aria-hidden="true" />

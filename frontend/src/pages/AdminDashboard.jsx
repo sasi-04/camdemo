@@ -216,10 +216,10 @@ function AdminDashboard({ session, onLogout }) {
         onLogout={onLogout}
       >
         <AccessDeniedView
-          title="Administrator Access Required"
-          message="This operational console is restricted to authorized Administrator accounts."
+          title="Admin Access Required"
+          message="This operational console is restricted to authorized Admin accounts."
           onReturn={onLogout}
-          returnLabel="Sign Out"
+          returnLabel="Logout"
         />
       </DashboardLayout>
     )
@@ -289,7 +289,7 @@ function AdminDashboard({ session, onLogout }) {
       {isForbiddenSection ? (
         <AccessDeniedView
           title="Super Admin Permission Required"
-          message={`The section "/${section}" is restricted to Super Administrators. Direct URL access is blocked for Admin accounts.`}
+          message={`The section "/${section}" is restricted to Super Admin accounts. Direct URL access is blocked for Admin accounts.`}
           onReturn={() => handleNavigate('overview')}
         />
       ) : data.loading && !isIndependentSection ? (

@@ -736,7 +736,8 @@
 .ui-camera-meta-item {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  align-items: flex-start;
+  gap: 2px;
 }
 
 .ui-camera-meta-item span {
@@ -947,7 +948,8 @@
 .ui-detail-item {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 3px;
   padding: 8px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);

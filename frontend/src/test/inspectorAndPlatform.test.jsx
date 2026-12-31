@@ -26,6 +26,7 @@ describe('Complete Inspector Dashboard & Super Admin UI Parity', () => {
         assignment_id: 1,
         camera_id: 10,
         camera_name: 'DEMO Front Camera (Simulated)',
+        bus_id: 'DEMO-BUS-001',
         source_type: 'usb',
         transport_mode: 'simulation',
         simulated: true,
@@ -68,26 +69,32 @@ describe('Complete Inspector Dashboard & Super Admin UI Parity', () => {
 
     render(wrap(<UserDashboard session={{ user_id: 9, username: 'demo_lead_inspector', role: 'user', access_token: 'tok' }} onLogout={vi.fn()} />))
 
-    await screen.findAllByText('DEMO Front Camera (Simulated)')
+    // Lands directly on My Routes (not KPI dashboard)
+    await screen.findByText(/DEMO-ROUTE-001/)
     expect(screen.getAllByText('Inspector').length).toBeGreaterThan(0)
 
     const sidebar = screen.getByRole('complementary', { name: 'Primary navigation' })
+    expect(within(sidebar).queryByRole('button', { name: 'My Buses' })).not.toBeInTheDocument()
+    expect(within(sidebar).queryByRole('button', { name: 'My Cameras' })).not.toBeInTheDocument()
+    expect(within(sidebar).queryByRole('button', { name: 'FEDS Status' })).not.toBeInTheDocument()
 
-    // Navigate to My Routes
-    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Routes' }))
-    await waitFor(() => expect(screen.getAllByText('DEMO-ROUTE-001').length).toBeGreaterThan(0))
+    // Open Route -> see bus DEMO-BUS-001
+    fireEvent.click(screen.getByRole('button', { name: /OPEN ROUTE/i }))
+    await screen.findByText('DEMO-BUS-001')
 
-    // Navigate to My Buses
-    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Buses' }))
-    await waitFor(() => expect(screen.getByText('DEMO-BUS-001')).toBeInTheDocument())
+    // Open Bus -> see camera DEMO Front Camera (Simulated) -> Open Camera
+    fireEvent.click(screen.getByRole('button', { name: /OPEN BUS/i }))
+    await screen.findAllByText('DEMO Front Camera (Simulated)')
 
     // Navigate to Reports & verify simulated ACK badge
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Reports' }))
     await screen.findByText('SIMULATED ACK — DEMO ONLY')
 
-    // Navigate to My Cameras -> View parameters & verify edit/view/none + simulated ACK badge
-    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Cameras' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'View parameters' }))
+    // Navigate back into My Routes -> Route -> Bus -> Camera Details & verify edit/view/none + simulated ACK badge
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Routes' }))
+    fireEvent.click(await screen.findByRole('button', { name: /OPEN ROUTE/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /OPEN BUS/i }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Camera' }))
     await screen.findByTestId('param-card-demo_brightness_level')
     expect(screen.queryByTestId('param-card-demo_restricted_gain')).not.toBeInTheDocument()
     const slider = screen.getByLabelText('DEMO Brightness Level')

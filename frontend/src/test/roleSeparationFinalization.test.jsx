@@ -112,6 +112,7 @@ describe('Role Separation Finalization UI & /accept-invitation', () => {
   })
 
   it('reads invitation token from URL, strips it immediately, validates passwords, prevents mismatch, and activates cleanly', async () => {
+    vi.spyOn(authService, 'previewInvitation').mockResolvedValue(null)
     const acceptSpy = vi.spyOn(authService, 'acceptInvitation').mockResolvedValue({
       username: 'insp1',
       message: 'Password configured successfully. You may now sign in.',
@@ -123,6 +124,7 @@ describe('Role Separation Finalization UI & /accept-invitation', () => {
     // Raw token immediately removed from address bar
     expect(window.location.search).toBe('')
     expect(window.location.pathname).toBe('/accept-invitation')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Activate Account' })).toBeEnabled())
     expect(screen.getByRole('heading', { name: 'Set Up Your Password' })).toBeInTheDocument()
     expect(screen.queryByLabelText('Invitation Token')).not.toBeInTheDocument()
 
@@ -133,15 +135,15 @@ describe('Role Separation Finalization UI & /accept-invitation', () => {
     expect(screen.getByText('Passwords do not match.')).toBeInTheDocument()
     expect(acceptSpy).not.toHaveBeenCalled()
 
-    // Valid match submits once and shows success + Sign In button
+    // Valid match submits once and redirects to Login with assigned username prefilled & password empty
     fireEvent.change(screen.getByLabelText('Confirm Password'), { target: { value: 'StrongPass1!' } })
     fireEvent.click(screen.getByRole('button', { name: 'Activate Account' }))
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Account Ready' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome Back' })).toBeInTheDocument())
     expect(acceptSpy).toHaveBeenCalledTimes(1)
     expect(acceptSpy).toHaveBeenCalledWith('valid-url-token-1234567890', 'StrongPass1!')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Go to Sign In' }))
-    expect(screen.getByRole('heading', { name: 'Welcome Back' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Username')).toHaveValue('insp1')
+    expect(screen.getByLabelText('Password')).toHaveValue('')
+    expect(screen.getByText('Your account is ready. Your username has been filled in automatically.')).toBeInTheDocument()
   })
 
   it('displays distinct clear errors for expired, revoked, used, and invalid invitations', async () => {
@@ -155,9 +157,11 @@ describe('Role Separation Finalization UI & /accept-invitation', () => {
     for (const c of cases) {
       const err = new Error(c.message)
       err.status = c.status
+      vi.spyOn(authService, 'previewInvitation').mockResolvedValueOnce(null)
       vi.spyOn(authService, 'acceptInvitation').mockRejectedValueOnce(err)
       window.history.replaceState({}, '', '/accept-invitation?token=bad-token-value-123456789')
       const { unmount } = render(<App />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Activate Account' })).toBeEnabled())
       fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'ValidPass12!' } })
       fireEvent.change(screen.getByLabelText('Confirm Password'), { target: { value: 'ValidPass12!' } })
       fireEvent.click(screen.getByRole('button', { name: 'Activate Account' }))

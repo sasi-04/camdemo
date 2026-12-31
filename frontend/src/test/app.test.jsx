@@ -107,19 +107,27 @@ describe('Auth & apiService token refresh', () => {
     sessionStorage.setItem('role', 'user')
 
     let deactivated = false
+    // Route/Bus/Camera hierarchy: open Camera 5 via nested URL /my-routes/001/buses/BUS-01/cameras/5
+    window.history.replaceState({}, '', '/my-routes/001/buses/BUS-01/cameras/5')
     mockFetchJson((url) => {
       if (deactivated) {
         return jsonResponse({ detail: 'User account is deactivated' }, 403)
       }
       if (url === '/api/v1/camera/my-cameras') {
-        return jsonResponse({ cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated' }] }, 200)
+        return jsonResponse({ cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', bus_id: 'BUS-01' }] }, 200)
+      }
+      if (url === '/api/v1/inspector/overview') {
+        return jsonResponse({
+          assigned_routes: [{ route_pk: 1, route_id: '001', route_name: 'Main Route', status: 'active' }],
+          assigned_buses: [{ bus_pk: 1, bus_id: 'BUS-01', current_route_id: '001', status: 'ready' }],
+          assigned_cameras: [{ camera_id: 5, camera_name: 'CAM 5', bus_id: 'BUS-01', is_feds_selected: false }],
+        }, 200)
       }
       return jsonResponse({}, 200)
     })
 
-    window.history.replaceState({}, '', '/my-cameras')
     render(<App />)
-    await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'CAM 5', level: 1 })).toBeInTheDocument())
 
     // Simulate Super Admin deactivating this account while user is logged in
     deactivated = true
@@ -139,7 +147,12 @@ describe('UserDashboard read-only & dynamic live sync', () => {
   it('renders VIEW-only parameters as visible disabled controls with no editable inputs or save buttons', async () => {
     const updateSpy = vi.spyOn(apiService, 'updateAssignedCameraParameter')
     vi.spyOn(apiService, 'getMyCameras').mockResolvedValue({
-      cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated' }],
+      cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', bus_id: 'BUS-01' }],
+    })
+    vi.spyOn(apiService, 'getInspectorOverview').mockResolvedValue({
+      assigned_routes: [{ route_pk: 1, route_id: '001', route_name: 'Main Route', status: 'active' }],
+      assigned_buses: [{ bus_pk: 1, bus_id: 'BUS-01', current_route_id: '001', status: 'ready' }],
+      assigned_cameras: [{ camera_id: 5, camera_name: 'CAM 5', bus_id: 'BUS-01', is_feds_selected: false }],
     })
     vi.spyOn(apiService, 'getAssignedCameraParameters').mockResolvedValue({
       camera_id: 5,
@@ -150,10 +163,8 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       ],
     })
 
-    window.history.replaceState({}, '', '/my-cameras')
+    window.history.replaceState({}, '', '/my-routes/001/buses/BUS-01/cameras/5')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
     await waitFor(() => expect(screen.getByText('Auto Exposure')).toBeInTheDocument())
 
     expect(screen.getByText('Enabled')).toBeInTheDocument()
@@ -194,6 +205,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
         assignment_id: 1,
         camera_id: 5,
         camera_name: 'Integrated Webcam',
+        bus_id: 'BUS-01',
         source_type: 'integrated',
         transport_mode: 'relay',
         status: 'allocated',
@@ -201,6 +213,11 @@ describe('UserDashboard read-only & dynamic live sync', () => {
         last_heartbeat_at: '2026-12-28T12:00:00Z',
         hardware_capabilities: { discrete_modes: ['640x480', '1280x720'] },
       }],
+    })
+    vi.spyOn(apiService, 'getInspectorOverview').mockResolvedValue({
+      assigned_routes: [{ route_pk: 1, route_id: '001', route_name: 'Main Route', status: 'active' }],
+      assigned_buses: [{ bus_pk: 1, bus_id: 'BUS-01', current_route_id: '001', status: 'ready' }],
+      assigned_cameras: [{ camera_id: 5, camera_name: 'Integrated Webcam', bus_id: 'BUS-01', is_feds_selected: false }],
     })
     vi.spyOn(apiService, 'getAssignedCameraParameters').mockResolvedValue({
       camera_id: 5,
@@ -214,10 +231,8 @@ describe('UserDashboard read-only & dynamic live sync', () => {
     })
     vi.spyOn(apiService, 'getCameraConfigurationHistory').mockResolvedValue({ history: [] })
 
-    window.history.replaceState({}, '', '/my-cameras')
+    window.history.replaceState({}, '', '/my-routes/001/buses/BUS-01/cameras/5')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('Integrated Webcam')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Select Camera' }))
     await waitFor(() => expect(screen.getByRole('slider', { name: 'Brightness' })).toBeInTheDocument())
 
     // Drag slider -> debounced -> fails on hardware -> restores confirmed value 0 & shows Retry
@@ -244,7 +259,12 @@ describe('UserDashboard read-only & dynamic live sync', () => {
   it('immediately clears CAM 5 and its parameters when blocked on manual refresh', async () => {
     let blocked = false
     vi.spyOn(apiService, 'getMyCameras').mockImplementation(async () => ({
-      cameras: blocked ? [] : [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated' }],
+      cameras: blocked ? [] : [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', bus_id: 'BUS-01' }],
+    }))
+    vi.spyOn(apiService, 'getInspectorOverview').mockImplementation(async () => ({
+      assigned_routes: [{ route_pk: 1, route_id: '001', route_name: 'Main Route', status: 'active' }],
+      assigned_buses: [{ bus_pk: 1, bus_id: 'BUS-01', current_route_id: '001', status: 'ready' }],
+      assigned_cameras: blocked ? [] : [{ camera_id: 5, camera_name: 'CAM 5', bus_id: 'BUS-01', is_feds_selected: false }],
     }))
     vi.spyOn(apiService, 'getAssignedCameraParameters').mockImplementation(async () => {
       if (blocked) {
@@ -260,10 +280,8 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       }
     })
 
-    window.history.replaceState({}, '', '/my-cameras')
+    window.history.replaceState({}, '', '/my-routes/001/buses/BUS-01/cameras/5')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
     await waitFor(() => expect(screen.getByText('Auto Exposure')).toBeInTheDocument())
 
     // Simulate admin blocking CAM 5
@@ -271,9 +289,9 @@ describe('UserDashboard read-only & dynamic live sync', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
 
     await waitFor(() => expect(screen.queryByText('Auto Exposure')).not.toBeInTheDocument())
-    expect(screen.queryByRole('heading', { name: 'CAM 5' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'CAM 5', level: 1 })).not.toBeInTheDocument()
     expect(screen.getByText(/blocked or unassigned|not allocated/i)).toBeInTheDocument()
-    expect(screen.getByText(/No cameras have been assigned to your account/i)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'My Routes', level: 1 })).toBeInTheDocument()
   })
 
   it('automatically removes blocked CAM 5 and updates values via live background sync without manual refresh', async () => {
@@ -283,7 +301,12 @@ describe('UserDashboard read-only & dynamic live sync', () => {
     vi.spyOn(apiService, 'getMyCameras').mockImplementation(async () => ({
       cameras: state === 'blocked'
         ? []
-        : [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated' }],
+        : [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', bus_id: 'BUS-01' }],
+    }))
+    vi.spyOn(apiService, 'getInspectorOverview').mockImplementation(async () => ({
+      assigned_routes: [{ route_pk: 1, route_id: '001', route_name: 'Main Route', status: 'active' }],
+      assigned_buses: [{ bus_pk: 1, bus_id: 'BUS-01', current_route_id: '001', status: 'ready' }],
+      assigned_cameras: state === 'blocked' ? [] : [{ camera_id: 5, camera_name: 'CAM 5', bus_id: 'BUS-01', is_feds_selected: false }],
     }))
     vi.spyOn(apiService, 'getAssignedCameraParameters').mockImplementation(async () => {
       if (state === 'blocked') {
@@ -305,10 +328,8 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       }
     })
 
-    window.history.replaceState({}, '', '/my-cameras')
+    window.history.replaceState({}, '', '/my-routes/001/buses/BUS-01/cameras/5')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
     await waitFor(() => expect(screen.getByText('Enabled')).toBeInTheDocument())
 
     // Value changes remotely -> updates automatically after interval
@@ -324,7 +345,7 @@ describe('UserDashboard read-only & dynamic live sync', () => {
       await vi.advanceTimersByTimeAsync(3100)
     })
     await waitFor(() => expect(screen.queryByText('Auto Exposure')).not.toBeInTheDocument())
-    expect(screen.queryByText('CAM 5')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'CAM 5', level: 1 })).not.toBeInTheDocument()
     expect(screen.getByText(/blocked or unassigned/i)).toBeInTheDocument()
   })
 
@@ -333,8 +354,13 @@ describe('UserDashboard read-only & dynamic live sync', () => {
     let online = false
 
     vi.spyOn(apiService, 'getMyCameras').mockImplementation(async () => ({
-      cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', is_online: online }],
+      cameras: [{ assignment_id: 1, camera_id: 5, camera_name: 'CAM 5', status: 'allocated', bus_id: 'BUS-01', is_online: online }],
     }))
+    vi.spyOn(apiService, 'getInspectorOverview').mockResolvedValue({
+      assigned_routes: [{ route_pk: 1, route_id: '001', route_name: 'Main Route', status: 'active' }],
+      assigned_buses: [{ bus_pk: 1, bus_id: 'BUS-01', current_route_id: '001', status: 'ready' }],
+      assigned_cameras: [{ camera_id: 5, camera_name: 'CAM 5', bus_id: 'BUS-01', is_feds_selected: false }],
+    })
     vi.spyOn(apiService, 'getAssignedCameraParameters').mockImplementation(async () => ({
       camera_id: 5,
       is_online: online,
@@ -343,14 +369,9 @@ describe('UserDashboard read-only & dynamic live sync', () => {
         : [],
     }))
 
-    window.history.replaceState({}, '', '/my-cameras')
+    window.history.replaceState({}, '', '/my-routes/001/buses/BUS-01/cameras/5')
     render(<UserDashboard session={userSession} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('CAM 5')).toBeInTheDocument())
-    expect(within(screen.getByTestId('user-camera-card-5')).getByText('Offline')).toBeInTheDocument()
-
-    // Open camera while Non-Stream -> displays Non-Stream banner & hides parameters
-    fireEvent.click(screen.getByRole('button', { name: 'View parameters' }))
-    await waitFor(() => expect(screen.getByText(/Camera is currently in Non-Stream state/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Camera is currently offline/i)).toBeInTheDocument())
     expect(screen.queryByText('Auto Exposure')).not.toBeInTheDocument()
 
     // Bring camera back to Stream -> live sync automatically restores parameter display
@@ -1264,12 +1285,12 @@ describe('Design System & Theme Foundation', () => {
 
     render(<UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).toBeInTheDocument())
-    expect(within(screen.getByRole('group', { name: 'DASHBOARD' })).getByRole('button', { name: 'My Dashboard' })).toBeInTheDocument()
     expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'My Routes' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'My Buses' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'My Cameras' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'FEDS Status' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'Reports' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).queryByRole('button', { name: 'My Dashboard' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).queryByRole('button', { name: 'My Buses' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).queryByRole('button', { name: 'My Cameras' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).queryByRole('button', { name: 'FEDS Status' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'REPORTING' })).getByRole('button', { name: 'Reports' })).toBeInTheDocument()
     expect(within(screen.getByRole('group', { name: 'ACCOUNT' })).getByRole('button', { name: 'My Profile' })).toBeInTheDocument()
   })
 

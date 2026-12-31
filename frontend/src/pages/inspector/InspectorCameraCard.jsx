@@ -6,6 +6,7 @@ import {
   formatHeartbeat,
   formatSourceType,
   getCompatibilitySummary,
+  getLifecycleBadgeMeta,
   isAdminStreaming,
   isCameraTrulyOnline,
 } from './inspectorHelpers'
@@ -17,10 +18,8 @@ export function InspectorCameraCard({
   routeLabel = null,
   isFedsSelected = null,
   processingStatus = null,
-  isSelected = false,
   token = '',
-  onSelect,
-  onViewParameters,
+  onOpenCamera,
 }) {
   const camId = Number(camera.camera_id)
   const entry = streamMap[camId] || null
@@ -38,17 +37,22 @@ export function InspectorCameraCard({
   const routeDisplay = routeLabel || camera.route_id || null
   const fedsPrimary = isFedsSelected != null ? Boolean(isFedsSelected) : Boolean(camera.is_feds_selected)
   const compatibility = getCompatibilitySummary(camera)
+  const lifecycle = getLifecycleBadgeMeta(camera.lifecycle_status)
 
   return (
     <article
-      className={`up-camera-card ${fedsPrimary ? 'feds-primary' : ''} ${isSelected ? 'selected' : ''}`}
+      className={`up-camera-card ${fedsPrimary ? 'feds-primary' : ''}`}
       data-testid={`user-camera-card-${camId}`}
       data-feds-selected={fedsPrimary ? 'true' : 'false'}
     >
+      {fedsPrimary && (
+        <div className="up-feds-banner-label">
+          <strong>FEDS CAMERA</strong>
+          <span>PRIMARY PROCESSING CAMERA</span>
+        </div>
+      )}
+
       <div className="up-camera-preview">
-        {fedsPrimary && (
-          <span className="up-feds-preview-pill">FEDS Camera</span>
-        )}
         {adminStreamActive ? (
           <AuthenticatedStreamView
             cameraId={camId}
@@ -63,7 +67,7 @@ export function InspectorCameraCard({
             <span>
               {isSimulated
                 ? 'Simulated demo camera — no physical video stream'
-                : 'Waiting for stream to start'}
+                : 'Stream on standby'}
             </span>
           </div>
         )}
@@ -84,9 +88,12 @@ export function InspectorCameraCard({
         </div>
 
         <div className="up-badge-row">
-          {fedsPrimary && (
-            <span className="up-chip feds">FEDS Camera</span>
-          )}
+          <span className={`up-chip ${fedsPrimary ? 'feds' : ''}`}>
+            {fedsPrimary ? 'FEDS Selected' : 'Not Selected for FEDS'}
+          </span>
+          <span className={`up-chip ${lifecycle.tone === 'success' ? 'online' : (lifecycle.tone === 'warning' ? 'pending' : 'offline')}`}>
+            {lifecycle.label}
+          </span>
           <span className={`up-chip ${online ? 'online' : 'offline'}`}>
             {online ? 'Online' : 'Offline'}
           </span>
@@ -130,17 +137,10 @@ export function InspectorCameraCard({
           <div className="up-card-actions">
             <button
               type="button"
-              className={`up-btn ${isSelected ? 'active' : ''}`}
-              onClick={() => onSelect?.(camera)}
-            >
-              {isSelected ? 'Selected' : 'Select Camera'}
-            </button>
-            <button
-              type="button"
               className="up-btn primary"
-              onClick={() => onViewParameters?.(camera)}
+              onClick={() => onOpenCamera?.(camera)}
             >
-              View parameters
+              Open Camera
             </button>
           </div>
         )}

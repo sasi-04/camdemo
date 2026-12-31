@@ -59,6 +59,16 @@ export function acceptInvitation(token, newPassword) {
   })
 }
 
+export async function previewInvitation(token) {
+  try {
+    return await sendAuthRequest('preview-invitation', { token })
+  } catch (err) {
+    // Gracefully fall back if backend does not yet expose the optional preview endpoint.
+    if (err?.status === 404 || err?.status === 405) return null
+    throw err
+  }
+}
+
 export function loginUser(userData) {
   return sendAuthRequest('login', userData)
 }

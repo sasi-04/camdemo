@@ -31,6 +31,7 @@ import {
   setAdminManagedUserActive,
   updateAdminManagedUser,
 } from '../../services/apiService'
+import { buildInvitationLink, buildInvitationMessage } from '../../utils/invitationHelpers'
 import { usePreferences } from '../../context/PreferencesContext'
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../../config/passwordPolicy'
 
@@ -571,8 +572,16 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
         {inviteModal && (
           <div className="ui-section-stack">
             <div className="admin-alert" role="status">
-              No email provider is configured. Share this one-time token securely with the Inspector before it expires. It will not be shown again.
+              No email provider is configured. Share the assigned username and this one-time invitation link securely with the Inspector before it expires. It will not be shown again.
             </div>
+            <label className="cc-label">
+              Assigned Username
+              <input className="cc-input mono" readOnly value={inviteModal.username || ''} />
+            </label>
+            <label className="cc-label">
+              Invitation Activation Link
+              <input className="cc-input mono" readOnly value={buildInvitationLink(inviteModal.invitation_token)} onFocus={(e) => e.target.select()} />
+            </label>
             <label className="cc-label">
               One-Time Invitation Token
               <input className="cc-input mono" readOnly value={inviteModal.invitation_token || ''} />
@@ -582,6 +591,17 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
             </p>
             <div className="cc-form-actions">
               <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  const url = buildInvitationLink(inviteModal.invitation_token)
+                  navigator.clipboard?.writeText(url).catch(() => {})
+                  setMessage?.('Invitation link copied to clipboard.')
+                }}
+              >
+                <Copy size={12} aria-hidden="true" /> Copy Link
+              </Button>
+              <Button
                 variant="secondary"
                 size="sm"
                 onClick={() => {
@@ -590,6 +610,21 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
                 }}
               >
                 <Copy size={12} aria-hidden="true" /> Copy Token
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const body = buildInvitationMessage({
+                    username: inviteModal.username,
+                    token: inviteModal.invitation_token,
+                    expiresAtLabel: formatTimestamp(inviteModal.expires_at),
+                  })
+                  navigator.clipboard?.writeText(body).catch(() => {})
+                  setMessage?.('Invitation message with username copied to clipboard.')
+                }}
+              >
+                <Copy size={12} aria-hidden="true" /> Copy Message
               </Button>
             </div>
           </div>

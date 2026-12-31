@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import FormInput from '../components/FormInput'
 import AuthMessage from '../components/AuthMessage'
 import { BrandLogo, ThemeSwitcher } from '../components/ui'
-import { acceptInvitation } from '../services/authService'
+import { acceptInvitation, previewInvitation } from '../services/authService'
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, validatePasswordPolicy } from '../config/passwordPolicy'
 
 function readAndStripUrlToken() {
@@ -23,28 +23,31 @@ function mapInvitationError(error) {
   const status = error?.status
   const rawMsg = String(error?.message || '').toLowerCase()
   if (status === 410 || rawMsg.includes('expired')) {
-    return 'This invitation has expired. Please ask an administrator to generate a new invitation.'
+    return 'This invitation has expired. Please ask an Admin to generate a new invitation.'
   }
   if (status === 409 && rawMsg.includes('already been used')) {
     return 'This invitation has already been used. Please sign in or request a new invitation.'
   }
   if (status === 409 && rawMsg.includes('revoked')) {
-    return 'This invitation has been revoked. Please contact an administrator for a new invitation.'
+    return 'This invitation has been revoked. Please contact an Admin for a new invitation.'
   }
   if (status === 404 || status === 400 || rawMsg.includes('not found') || rawMsg.includes('invalid')) {
-    return 'This invitation token is invalid. Verify the link provided by your administrator.'
+    return 'This invitation token is invalid. Verify the link provided by your Admin.'
   }
   if (status === 403 && rawMsg.includes('deactivated')) {
-    return 'This Inspector account is deactivated. Please contact an administrator.'
+    return 'This Inspector account is deactivated. Please contact an Admin.'
   }
   return error?.message || 'Unable to complete account activation. Please try again.'
 }
 
-function AcceptInvitationPage({ onGoToLogin }) {
+function AcceptInvitationPage({ onGoToLogin, onActivated }) {
   const [urlToken] = useState(readAndStripUrlToken)
   const [manualToken, setManualToken] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [previewedUsername, setPreviewedUsername] = useState('')
+  const [previewLoading, setPreviewLoading] = useState(Boolean(urlToken))
+  const [previewError, setPreviewError] = useState('')
   const [message, setMessage] = useState('')
   const [messageType, setMessageType] = useState('error')
   const [loading, setLoading] = useState(false)
@@ -58,6 +61,30 @@ function AcceptInvitationPage({ onGoToLogin }) {
     }
   }, [])
 
+  // Validate URL invitation token read-only to display the assigned username before password setup.
+  useEffect(() => {
+    if (!urlToken) return undefined
+    let active = true
+    previewInvitation(urlToken)
+      .then((res) => {
+        if (!active) return
+        if (res?.username) {
+          setPreviewedUsername(String(res.username))
+        }
+      })
+      .catch((err) => {
+        if (!active) return
+        const mapped = mapInvitationError(err)
+        setPreviewError(mapped)
+        setMessage(mapped)
+        setMessageType('error')
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false)
+      })
+    return () => { active = false }
+  }, [urlToken])
+
   const effectiveToken = (urlToken || manualToken).trim()
   const isActivated = Boolean(activatedUsername)
 
@@ -67,7 +94,7 @@ function AcceptInvitationPage({ onGoToLogin }) {
 
     setMessage('')
     if (!effectiveToken || effectiveToken.length < 16) {
-      setMessage('Please provide the valid invitation token shared by your administrator.')
+      setMessage('Please provide the valid invitation token shared by your Admin.')
       setMessageType('error')
       return
     }
@@ -87,10 +114,16 @@ function AcceptInvitationPage({ onGoToLogin }) {
     setLoading(true)
     try {
       const result = await acceptInvitation(effectiveToken, newPassword)
-      setActivatedUsername(result.username || 'your account')
+      const username = String(result.username || previewedUsername || '').trim()
       setNewPassword('')
       setConfirmPassword('')
       setManualToken('')
+      if (typeof onActivated === 'function' && username) {
+        // Redirect immediately to Login with assigned username prefilled & password empty.
+        onActivated(username)
+        return
+      }
+      setActivatedUsername(username || 'your account')
       setMessage(result.message || 'Password configured successfully. You may now sign in.')
       setMessageType('success')
     } catch (error) {
@@ -131,13 +164,17 @@ function AcceptInvitationPage({ onGoToLogin }) {
           <h1 id="invite-heading">{isActivated ? 'Account Ready' : 'Set Up Your Password'}</h1>
           <p>
             {isActivated
-              ? 'Your Inspector account password has been configured. Sign in to access assigned cameras.'
-              : 'Complete your one-time Inspector invitation to activate console access.'}
+              ? 'Your Inspector account password has been configured. Sign in to access your assigned routes and cameras.'
+              : 'Welcome to FEDS Console. Complete your one-time Inspector invitation to activate console access.'}
           </p>
         </div>
 
         {isActivated ? (
           <div>
+            <div className="cc-card" style={{ marginBottom: 12, padding: '10px 12px' }}>
+              <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>Your assigned username</span>
+              <strong className="mono" style={{ fontSize: 14 }}>{activatedUsername}</strong>
+            </div>
             <AuthMessage message={message} type="success" />
             <button type="button" className="submit-button" onClick={onGoToLogin}>
               Go to Sign In
@@ -145,6 +182,20 @@ function AcceptInvitationPage({ onGoToLogin }) {
           </div>
         ) : (
           <form onSubmit={handleSubmit} noValidate={false}>
+            {previewLoading && (
+              <p className="cc-helper-text" style={{ marginTop: 0 }}>Validating invitation...</p>
+            )}
+
+            {previewedUsername && (
+              <div className="cc-card" style={{ marginBottom: 14, padding: '10px 12px' }} data-testid="invite-username-box">
+                <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>Your assigned username</span>
+                <strong className="mono" style={{ fontSize: 15 }}>{previewedUsername}</strong>
+                <span style={{ display: 'block', fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  Use this username to sign in after creating your password.
+                </span>
+              </div>
+            )}
+
             {!urlToken && (
               <FormInput
                 label="Invitation Token"
@@ -194,9 +245,13 @@ function AcceptInvitationPage({ onGoToLogin }) {
               autoComplete="new-password"
             />
 
+            <p className="cc-helper-text" style={{ marginTop: -4, marginBottom: 10 }}>
+              Password requirements: {PASSWORD_MIN_LENGTH}–{PASSWORD_MAX_LENGTH} characters.
+            </p>
+
             <AuthMessage message={message} type={messageType} />
 
-            <button type="submit" className="submit-button" disabled={loading}>
+            <button type="submit" className="submit-button" disabled={loading || previewLoading || Boolean(previewError)}>
               {loading ? 'Activating Account...' : 'Activate Account'}
             </button>
           </form>
