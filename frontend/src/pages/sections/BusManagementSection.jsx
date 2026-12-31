@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   DataTable,
+  DetailDrawer,
   Dialog,
   ErrorState,
   Input,
@@ -27,7 +28,7 @@ import {
 } from '../../services/apiService'
 import { usePreferences } from '../../context/PreferencesContext'
 
-export function BusManagementSection({ mode = 'super_admin', setMessage, setError }) {
+export function BusManagementSection({ mode = 'super_admin', onNavigate = null, setMessage, setError }) {
   const isAdminMode = mode === 'admin'
   const { formatTimestamp } = usePreferences()
   const [buses, setBuses] = useState([])
@@ -367,16 +368,72 @@ export function BusManagementSection({ mode = 'super_admin', setMessage, setErro
         )}
       </Dialog>
 
-      <Dialog open={Boolean(detail)} title={detail ? `Bus Overview — ${detail.bus_id}` : 'Bus Overview'} onClose={() => setDetail(null)} cancelLabel="Close">
+      <DetailDrawer
+        open={Boolean(detail)}
+        title={detail ? `Bus ${detail.bus_id}` : 'Bus Details'}
+        subtitle={detail ? `${detail.registration_number || 'No registration'} · Route: ${detail.current_route_id || 'Unassigned'}` : ''}
+        onClose={() => setDetail(null)}
+        footer={
+          <div className="cc-row-actions">
+            {onNavigate && detail && (
+              <>
+                <Button variant="secondary" size="sm" onClick={() => { setDetail(null); onNavigate('cameras') }}>
+                  Manage Cameras
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => { setDetail(null); onNavigate('feds-selections') }}>
+                  FEDS Selection
+                </Button>
+              </>
+            )}
+            <Button variant="primary" size="sm" onClick={() => setDetail(null)}>Close</Button>
+          </div>
+        }
+      >
         {detail && (
           <div className="ui-section-stack">
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <Badge tone={detail.status === 'active' || detail.status === 'ready' ? 'success' : detail.status === 'configuring' ? 'warning' : 'neutral'}>
+                {detail.status}
+              </Badge>
+              <Badge tone={detail.readiness?.ready ? 'success' : 'warning'}>
+                {detail.readiness?.ready ? 'Processing Ready' : `${detail.readiness?.missing?.length || 0} Readiness Item(s) Missing`}
+              </Badge>
+            </div>
+
             <div className="ui-detail-grid">
-              <div className="ui-detail-item"><span>Bus ID</span><strong className="mono">{detail.bus_id}</strong></div>
-              <div className="ui-detail-item"><span>Status</span><strong>{detail.status}</strong></div>
-              <div className="ui-detail-item"><span>Current Route</span><strong className="mono">{detail.current_route_id || 'Unassigned'}</strong></div>
-              <div className="ui-detail-item"><span>Validator MAC</span><strong className="mono">{detail.validator?.mac_address || 'Not assigned'}</strong></div>
-              <div className="ui-detail-item"><span>Jetson Device</span><strong className="mono">{detail.jetson?.jetson_device_id || 'Not assigned'}</strong></div>
-              <div className="ui-detail-item"><span>FEDS Camera</span><strong>{detail.selected_feds_camera?.camera_name || 'None'}</strong></div>
+              <div className="ui-detail-item"><span>Permanent Bus ID</span><strong className="mono">{detail.bus_id}</strong></div>
+              <div className="ui-detail-item"><span>Registration</span><strong>{detail.registration_number || '-'}</strong></div>
+              <div className="ui-detail-item">
+                <span>Current Route</span>
+                <strong className="mono">{detail.current_route_id || 'Unassigned'}</strong>
+                {onNavigate && (
+                  <Button variant="ghost" size="sm" onClick={() => { setDetail(null); onNavigate(isAdminMode ? 'admin-routes' : 'routes') }}>
+                    Open Routes
+                  </Button>
+                )}
+              </div>
+              <div className="ui-detail-item">
+                <span>Validator MAC</span>
+                <strong className="mono">{detail.validator?.mac_address || 'Not assigned'}</strong>
+                {onNavigate && (
+                  <Button variant="ghost" size="sm" onClick={() => { setDetail(null); onNavigate(isAdminMode ? 'admin-validators' : 'validators') }}>
+                    Open Validators
+                  </Button>
+                )}
+              </div>
+              <div className="ui-detail-item">
+                <span>Assigned Jetson</span>
+                <strong className="mono">{detail.jetson?.jetson_device_id || 'Not assigned'}</strong>
+                {onNavigate && (
+                  <Button variant="ghost" size="sm" onClick={() => { setDetail(null); onNavigate(isAdminMode ? 'admin-jetsons' : 'jetsons') }}>
+                    Open Jetson Devices
+                  </Button>
+                )}
+              </div>
+              <div className="ui-detail-item">
+                <span>Selected FEDS Camera</span>
+                <strong>{detail.selected_feds_camera?.camera_name || 'None selected'}</strong>
+              </div>
             </div>
 
             {!detail.readiness?.ready && (
@@ -395,6 +452,7 @@ export function BusManagementSection({ mode = 'super_admin', setMessage, setErro
               ]}
               rows={detail.cameras || []}
               emptyTitle="No cameras attached"
+              emptyDescription="Attach cameras through Camera Management without creating duplicate bus records."
             />
 
             <h4>Route History</h4>
@@ -422,7 +480,7 @@ export function BusManagementSection({ mode = 'super_admin', setMessage, setErro
             />
           </div>
         )}
-      </Dialog>
+      </DetailDrawer>
     </div>
   )
 }

@@ -77,66 +77,105 @@ export const SECTION_URL_ALIASES = {
 
 export const SUPER_ADMIN_NAV_GROUPS = [
   {
-    id: 'dashboard',
-    label: 'DASHBOARD',
+    id: 'platform',
+    label: 'PLATFORM',
     items: [
       ['overview', 'Overview', LayoutDashboard],
     ],
   },
   {
-    id: 'fleet-master',
-    label: 'FLEET MASTER',
+    id: 'fleet-cameras',
+    label: 'FLEET & CAMERAS',
     items: [
-      ['routes', 'Route Master', Route],
-      ['buses', 'Bus Management', Bus],
-      ['validators', 'Validator Management', Wifi],
-      ['jetsons', 'Jetson Devices', Cpu],
-    ],
-  },
-  {
-    id: 'operations',
-    label: 'OPERATIONS',
-    items: [
-      ['feds-selections', 'FEDS Camera Selection', ScanEye],
-      ['live-cameras', 'Live Camera Status', Radio],
-      ['passenger-validation', 'Passenger Validation', UserCheck],
-      ['alerts', 'Alerts & Notifications', Bell],
-    ],
-  },
-  {
-    id: 'monitoring',
-    label: 'DATA & MONITORING',
-    items: [
-      ['message-explorer', 'Message Explorer', MessageSquareText],
-      ['queue-monitor', 'Queue Management', Activity],
-      ['system-monitoring', 'System Health', Server],
-      ['reports', 'Reports & History', FileBarChart2],
-      ['audit-logs', 'Audit Logs', ScrollText],
-    ],
-  },
-  {
-    id: 'configuration',
-    label: 'CONFIGURATION',
-    items: [
+      ['fleet', 'Fleet Management', Bus],
       ['cameras', 'Camera Management', Camera],
-      ['connectivity', 'Cloudflare & Connectivity', Cloud],
-      ['parameter-library', 'Parameter Library', Database],
-      ['parameter-allocation', 'Camera Parameter Allocation', ListChecks],
-      ['configuration', 'Camera Configuration', Sliders],
+      ['feds', 'FEDS Configuration', ScanEye],
     ],
   },
   {
-    id: 'administration',
-    label: 'ADMINISTRATION',
+    id: 'governance-ops',
+    label: 'GOVERNANCE & OPERATIONS',
     items: [
       ['users', 'User Management', Users],
-      ['users-cameras', 'User Resource Allocation', UserCog],
-      ['user-permissions', 'User Parameter Permissions', KeyRound],
-      ['access-policies', 'Role Access Policies', ShieldCheck],
-      ['settings', 'Settings', Settings],
+      ['access', 'Access Management', ShieldCheck],
+      ['operations', 'System Operations', Activity],
+      ['reports', 'Reports & Audit', FileBarChart2],
+      ['settings', 'System Settings', Settings],
     ],
   },
 ]
+
+/**
+ * Maps every canonical and legacy Super Admin route ID to its
+ * consolidated destination section + active hub tab (zero broken bookmarks).
+ */
+export const SUPER_ADMIN_ROUTE_MAP = {
+  overview: { section: 'overview', tab: null },
+  'platform-overview': { section: 'overview', tab: null },
+  fleet: { section: 'fleet', tab: 'routes' },
+  routes: { section: 'fleet', tab: 'routes' },
+  'agencies-routes': { section: 'fleet', tab: 'routes' },
+  'route-master': { section: 'fleet', tab: 'routes' },
+  buses: { section: 'fleet', tab: 'buses' },
+  validators: { section: 'fleet', tab: 'validators' },
+  'validator-management': { section: 'fleet', tab: 'validators' },
+  jetsons: { section: 'fleet', tab: 'jetsons' },
+  devices: { section: 'fleet', tab: 'jetsons' },
+  'jetson-devices': { section: 'fleet', tab: 'jetsons' },
+  cameras: { section: 'cameras', tab: 'registered' },
+  'live-cameras': { section: 'cameras', tab: 'live' },
+  'live-camera-status': { section: 'cameras', tab: 'live' },
+  feds: { section: 'feds', tab: 'selection' },
+  'feds-selections': { section: 'feds', tab: 'selection' },
+  'feds-selection': { section: 'feds', tab: 'selection' },
+  'parameter-library': { section: 'feds', tab: 'library' },
+  'global-parameters': { section: 'feds', tab: 'library' },
+  'parameter-allocation': { section: 'feds', tab: 'allocation' },
+  configuration: { section: 'feds', tab: 'values' },
+  users: { section: 'users', tab: null },
+  'admin-management': { section: 'users', tab: null },
+  'inspector-management': { section: 'users', tab: null },
+  access: { section: 'access', tab: 'hierarchy' },
+  'users-cameras': { section: 'access', tab: 'hierarchy' },
+  'inspector-assignments': { section: 'access', tab: 'overview' },
+  'user-permissions': { section: 'access', tab: 'permissions' },
+  'access-policies': { section: 'access', tab: 'policies' },
+  operations: { section: 'operations', tab: 'health' },
+  'system-monitoring': { section: 'operations', tab: 'health' },
+  'system-health': { section: 'operations', tab: 'health' },
+  'queue-monitor': { section: 'operations', tab: 'queue' },
+  'queue-monitoring': { section: 'operations', tab: 'queue' },
+  'passenger-validation': { section: 'operations', tab: 'validations' },
+  alerts: { section: 'operations', tab: 'alerts' },
+  connectivity: { section: 'operations', tab: 'diagnostics' },
+  cloudflare: { section: 'operations', tab: 'diagnostics' },
+  'cloudflare-connectivity': { section: 'operations', tab: 'diagnostics' },
+  'message-explorer': { section: 'operations', tab: 'messages' },
+  reports: { section: 'reports', tab: 'reports' },
+  'reports-audit': { section: 'reports', tab: 'reports' },
+  'audit-logs': { section: 'reports', tab: 'audit' },
+  settings: { section: 'settings', tab: null },
+  'platform-settings': { section: 'settings', tab: null },
+}
+
+export function resolveSuperAdminRoute(pathname = window.location.pathname, search = window.location.search) {
+  const raw = String(pathname || '').replace(/^\/+|\/+$/g, '').toLowerCase()
+  const params = new URLSearchParams(search || '')
+  const explicitTab = params.get('tab')
+  if (!raw) return { section: 'overview', tab: null, forbidden: false }
+  if (ADMIN_ONLY_SECTIONS.has(raw)) {
+    return { section: raw, tab: null, forbidden: true }
+  }
+  const mapped = SUPER_ADMIN_ROUTE_MAP[raw]
+  if (mapped) {
+    return {
+      section: mapped.section,
+      tab: explicitTab || mapped.tab,
+      forbidden: false,
+    }
+  }
+  return { section: 'overview', tab: null, forbidden: false }
+}
 
 export const ADMIN_NAV_GROUPS = [
   {

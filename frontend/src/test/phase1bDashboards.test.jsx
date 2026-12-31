@@ -204,25 +204,27 @@ describe('Phase 1B Dedicated Super Admin & Admin Dashboards', () => {
     expect(container.querySelector('.brand-logo-mark')).toHaveAttribute('src', '/logo-mark.png')
     await waitFor(() => expect(screen.getByText('Fleet Governance Overview')).toBeInTheDocument())
 
-    const fleetGroup = screen.getByRole('group', { name: 'FLEET MASTER' })
-    expect(within(fleetGroup).getByRole('button', { name: 'Route Master' })).toBeInTheDocument()
-    expect(within(fleetGroup).getByRole('button', { name: 'Bus Management' })).toBeInTheDocument()
-    expect(within(fleetGroup).getByRole('button', { name: 'Validator Management' })).toBeInTheDocument()
-    expect(within(fleetGroup).getByRole('button', { name: 'Jetson Devices' })).toBeInTheDocument()
+    const fleetGroup = screen.getByRole('group', { name: 'FLEET & CAMERAS' })
+    expect(within(fleetGroup).getByRole('button', { name: 'Fleet Management' })).toBeInTheDocument()
+    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Fleet Management' }))
+    expect(screen.getByRole('tab', { name: 'Routes' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Buses' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Validators' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Jetson Devices' })).toBeInTheDocument()
 
-    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Route Master' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Route Master', level: 2 })).toBeInTheDocument())
     expect(screen.getByText('No routes registered')).toBeInTheDocument()
 
-    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Bus Management' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Buses' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Bus Management', level: 2 })).toBeInTheDocument())
     expect(screen.getByText('No buses registered')).toBeInTheDocument()
 
-    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Validator Management' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Validators' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Validator Management', level: 2 })).toBeInTheDocument())
     expect(screen.getByText('No validators registered')).toBeInTheDocument()
 
-    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Jetson Devices' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Jetson Devices' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Jetson Devices', level: 2 })).toBeInTheDocument())
     expect(screen.getByText(/Linux agent package ready \(hardware test pending\)/i)).toBeInTheDocument()
   })
@@ -349,7 +351,7 @@ describe('Phase 1B Dedicated Super Admin & Admin Dashboards', () => {
     fireEvent.click(screen.getByText('Actions'))
     expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reports & History' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reports & Audit' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled())
   })
 

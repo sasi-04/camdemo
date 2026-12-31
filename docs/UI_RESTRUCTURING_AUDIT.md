@@ -13,8 +13,8 @@
 
 | Metric | Actual Count |
 | :--- | :--- |
-| Super Admin sidebar navigation items (`SUPER_ADMIN_NAV_GROUPS`) | **24 items** across 6 groups |
-| Admin sidebar navigation items (`ADMIN_NAV_GROUPS`) | **22 items** across 6 groups |
+| Super Admin sidebar navigation items (`SUPER_ADMIN_NAV_GROUPS`) | **9 items** across 3 groups *(consolidated from 24 in Phase 2)* |
+| Admin sidebar navigation items (`ADMIN_NAV_GROUPS`) | **22 items** across 6 groups *(scheduled for Phase 3)* |
 | Inspector sidebar navigation items (`UserDashboard.jsx`) | **6 items** across 3 groups |
 | Section components under `frontend/src/pages/sections/` | **32 files** (2 completely unreferenced, 2 duplicate exports inside `AdminPanelSections.jsx`) |
 | Shared UI primitives under `frontend/src/components/ui/` | **20 components** (strong foundation — reuse!) |

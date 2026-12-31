@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bus, Camera, Cloud, Cpu, History, Info, PlusCircle, Radar, ScanEye } from 'lucide-react'
-import { Badge, Button, DataTable, DetailDrawer, Dialog, Input, MetricCard, Select } from '../../components/ui'
+import { Bus, Camera, Cloud, Cpu, History, Info, PlusCircle, Radar, Radio, ScanEye } from 'lucide-react'
+import { Badge, Button, DataTable, DetailDrawer, Dialog, Input, MetricCard, Select, TabBar } from '../../components/ui'
 import { DynamicAddCameraPanel } from '../../components/camera/DynamicAddCameraPanel'
 import { RegisteredCameraCardGrid } from '../../components/camera/RegisteredCameraCardGrid'
 import { CloudflareTunnelPanel } from './CloudflareTunnelPanel'
@@ -38,6 +38,8 @@ export function CameraManagementSection({
   canRevokeCamera = false,
   showFleetControls = false,
   fleetApiMode = 'super_admin',
+  unifiedSuperAdminMode = false,
+  liveStatusContent = null,
   initialTab = 'registered',
   setSuccess,
   setError,
@@ -142,50 +144,82 @@ export function CameraManagementSection({
         <MetricCard label="Bus-Assigned" value={busAssignedCount} icon={Bus} />
       </div>
 
-      {/* Focused Tab Bar */}
-      <div className="cc-card" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-        <div role="tablist" aria-label="Camera management views" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <Button role="tab" aria-selected={activeTab === 'registered'} variant={activeTab === 'registered' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('registered')}>
-            <Camera size={13} aria-hidden="true" />
-            <span>Registered Cameras ({cameras.length})</span>
-          </Button>
-          <Button role="tab" aria-selected={activeTab === 'add'} variant={activeTab === 'add' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('add')}>
-            <PlusCircle size={13} aria-hidden="true" />
-            <span>Add Camera &amp; Discovery</span>
-          </Button>
-          <Button role="tab" aria-selected={activeTab === 'onvif'} variant={activeTab === 'onvif' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('onvif')}>
-            <Radar size={13} aria-hidden="true" />
-            <span>ONVIF Discovery</span>
-          </Button>
-          <Button role="tab" aria-selected={activeTab === 'manual'} variant={activeTab === 'manual' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('manual')}>
-            <Info size={13} aria-hidden="true" />
-            <span>Manual Config</span>
-          </Button>
-          {showFleetControls && (
-            <>
-              <Button role="tab" aria-selected={activeTab === 'jetsons'} variant={activeTab === 'jetsons' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('jetsons')}>
-                <Cpu size={13} aria-hidden="true" />
-                <span>Jetson Connectivity</span>
-              </Button>
-              <Button role="tab" aria-selected={activeTab === 'fleet'} variant={activeTab === 'fleet' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('fleet')}>
-                <Bus size={13} aria-hidden="true" />
-                <span>Bus &amp; Compatibility</span>
-              </Button>
-              <Button role="tab" aria-selected={activeTab === 'feds'} variant={activeTab === 'feds' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('feds')}>
-                <ScanEye size={13} aria-hidden="true" />
-                <span>FEDS Selection</span>
-              </Button>
-            </>
-          )}
-          <Button role="tab" aria-selected={activeTab === 'connectivity'} variant={activeTab === 'connectivity' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('connectivity')}>
-            <Cloud size={13} aria-hidden="true" />
-            <span>Cloudflare &amp; Connectivity</span>
-          </Button>
+      {/* Focused Tab Bar — Phase 2 Super Admin eliminates duplicate Jetson/FEDS/Cloudflare tabs */}
+      {unifiedSuperAdminMode ? (
+        <div className="cc-card" style={{ padding: '8px 14px 0' }}>
+          <TabBar
+            ariaLabel="Camera management views"
+            activeId={activeTab}
+            onChange={setActiveTab}
+            items={[
+              { id: 'registered', label: 'Registered Cameras', icon: Camera, count: cameras.length },
+              { id: 'add', label: 'Add Camera & Discovery', icon: PlusCircle },
+              ...(liveStatusContent ? [{ id: 'live', label: 'Live Status & Preview', icon: Radio }] : []),
+              ...(showFleetControls ? [{ id: 'fleet', label: 'Bus & Compatibility', icon: Bus }] : []),
+            ]}
+            endSlot={
+              <div className="cc-row-actions" style={{ paddingBottom: 8 }}>
+                {onNavigateSection && (
+                  <>
+                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection('jetsons')}>Jetsons</Button>
+                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection('feds-selections')}>FEDS Selection</Button>
+                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection('connectivity')}>Diagnostics</Button>
+                  </>
+                )}
+                <button type="button" className="refresh-button" onClick={() => onRefresh?.()}>
+                  Refresh
+                </button>
+              </div>
+            }
+          />
         </div>
-        <button type="button" className="refresh-button" onClick={() => onRefresh?.()}>
-          Refresh
-        </button>
-      </div>
+      ) : (
+        <div className="cc-card" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <div role="tablist" aria-label="Camera management views" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <Button role="tab" aria-selected={activeTab === 'registered'} variant={activeTab === 'registered' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('registered')}>
+              <Camera size={13} aria-hidden="true" />
+              <span>Registered Cameras ({cameras.length})</span>
+            </Button>
+            <Button role="tab" aria-selected={activeTab === 'add'} variant={activeTab === 'add' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('add')}>
+              <PlusCircle size={13} aria-hidden="true" />
+              <span>Add Camera &amp; Discovery</span>
+            </Button>
+            <Button role="tab" aria-selected={activeTab === 'onvif'} variant={activeTab === 'onvif' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('onvif')}>
+              <Radar size={13} aria-hidden="true" />
+              <span>ONVIF Discovery</span>
+            </Button>
+            <Button role="tab" aria-selected={activeTab === 'manual'} variant={activeTab === 'manual' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('manual')}>
+              <Info size={13} aria-hidden="true" />
+              <span>Manual Config</span>
+            </Button>
+            {showFleetControls && (
+              <>
+                <Button role="tab" aria-selected={activeTab === 'jetsons'} variant={activeTab === 'jetsons' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('jetsons')}>
+                  <Cpu size={13} aria-hidden="true" />
+                  <span>Jetson Connectivity</span>
+                </Button>
+                <Button role="tab" aria-selected={activeTab === 'fleet'} variant={activeTab === 'fleet' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('fleet')}>
+                  <Bus size={13} aria-hidden="true" />
+                  <span>Bus &amp; Compatibility</span>
+                </Button>
+                <Button role="tab" aria-selected={activeTab === 'feds'} variant={activeTab === 'feds' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('feds')}>
+                  <ScanEye size={13} aria-hidden="true" />
+                  <span>FEDS Selection</span>
+                </Button>
+              </>
+            )}
+            <Button role="tab" aria-selected={activeTab === 'connectivity'} variant={activeTab === 'connectivity' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('connectivity')}>
+              <Cloud size={13} aria-hidden="true" />
+              <span>Cloudflare &amp; Connectivity</span>
+            </Button>
+          </div>
+          <button type="button" className="refresh-button" onClick={() => onRefresh?.()}>
+            Refresh
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'live' && liveStatusContent}
 
       {(activeTab === 'add' || activeTab === 'onvif' || activeTab === 'manual') && (
         <DynamicAddCameraPanel

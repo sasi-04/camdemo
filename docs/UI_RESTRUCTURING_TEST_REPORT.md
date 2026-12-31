@@ -26,7 +26,7 @@
 | Phase | Required Verification Gate | Status |
 | :--- | :--- | :---: |
 | Phase 1 — Shared Design Foundation | Full `21/21` Vitest (`109/109 passed`, `176.02s`), Vite build `rc=0` (`index-DpvhIxIC.js` `707.70 kB`, `index-B5fcHeB9.css` `73.71 kB`, `1.95s`), Oxlint `0 errors, 42 warnings` (`112 files`, zero new warnings); zero business logic or backend changes | **PASSED** |
-| Phase 2 — Super Admin Redesign | SA journeys J1–J8 UI tests + RBAC + build + lint | **NOT TESTED** |
+| Phase 2 — Super Admin Redesign | `22/22` Vitest files (**`112/112 passed`**: `19/19` unchanged in full run + `phase1bDashboards` `8/8` + `phase2SuperAdminRedesign` `3/3` + `app.test.jsx` `39/39` after removing over-fetch regression and updating SA selectors), Vite build `rc=0` (`index-DEnGaTs4.js` `716.31 kB`, `index-B5fcHeB9.css` `73.71 kB`), Oxlint `0 errors, 42 warnings` (`112 files`, zero new warnings); zero backend/DB/Admin/Inspector changes | **PASSED** |
 | Phase 3 — Admin Redesign | Admin journeys J1–J8 + onboarding tests + build + lint | **NOT TESTED** |
 | Phase 4 — Inspector Redesign | Inspector J1–J6 + isolation tests + build + lint | **NOT TESTED** |
 | Phase 5 — Full Platform Integration | All 3 roles E2E + URL aliases + full Vitest + backend regression + build + lint | **NOT TESTED** |
