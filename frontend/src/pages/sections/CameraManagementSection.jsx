@@ -38,6 +38,7 @@ export function CameraManagementSection({
   canRevokeCamera = false,
   showFleetControls = false,
   fleetApiMode = 'super_admin',
+  unifiedMode = false,
   unifiedSuperAdminMode = false,
   liveStatusContent = null,
   initialTab = 'registered',
@@ -45,6 +46,7 @@ export function CameraManagementSection({
   setError,
 }) {
   const isAdminFleet = fleetApiMode === 'admin'
+  const isUnifiedMode = Boolean(unifiedMode || unifiedSuperAdminMode)
   const { formatTimestamp } = usePreferences()
   const [activeTab, setActiveTab] = useState(initialTab) // registered | add | onvif | manual | jetsons | feds | fleet | connectivity
   const [buses, setBuses] = useState([])
@@ -144,8 +146,8 @@ export function CameraManagementSection({
         <MetricCard label="Bus-Assigned" value={busAssignedCount} icon={Bus} />
       </div>
 
-      {/* Focused Tab Bar — Phase 2 Super Admin eliminates duplicate Jetson/FEDS/Cloudflare tabs */}
-      {unifiedSuperAdminMode ? (
+      {/* Focused Tab Bar — Unified mode eliminates duplicate Jetson/FEDS/Cloudflare tabs */}
+      {isUnifiedMode ? (
         <div className="cc-card" style={{ padding: '8px 14px 0' }}>
           <TabBar
             ariaLabel="Camera management views"
@@ -161,8 +163,8 @@ export function CameraManagementSection({
               <div className="cc-row-actions" style={{ paddingBottom: 8 }}>
                 {onNavigateSection && (
                   <>
-                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection('jetsons')}>Jetsons</Button>
-                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection('feds-selections')}>FEDS Selection</Button>
+                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection(isAdminFleet ? 'admin-jetsons' : 'jetsons')}>Jetsons</Button>
+                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection(isAdminFleet ? 'admin-feds-selections' : 'feds-selections')}>FEDS Selection</Button>
                     <Button variant="ghost" size="sm" onClick={() => onNavigateSection('connectivity')}>Diagnostics</Button>
                   </>
                 )}

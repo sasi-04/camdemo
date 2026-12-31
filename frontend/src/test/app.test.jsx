@@ -550,10 +550,11 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     // Admin sees scoped operational modules while Role Access Policies stays strictly hidden
     expect(screen.queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Camera Management' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'User Management' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Inspector Management' })).toBeInTheDocument()
 
-    // Open Camera Configuration -> initially View only (Admin keeps existing sidebar until Phase 3)
-    fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
+    // Open Parameter Values inside consolidated FEDS Operations hub -> initially View only
+    fireEvent.click(screen.getByRole('button', { name: 'FEDS Operations' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Parameter Values' }))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } })
     await waitFor(() => expect(screen.getByText('View only')).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
@@ -694,7 +695,8 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     render(<ManagementDashboard session={adminSession} onLogout={vi.fn()} superAdmin={false} />)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Operations Overview' })).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Camera Configuration' }))
+    fireEvent.click(screen.getByRole('button', { name: 'FEDS Operations' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Parameter Values' }))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '5' } })
     await waitFor(() => expect(screen.getByText('Motion Detection')).toBeInTheDocument())
 
@@ -1242,9 +1244,16 @@ describe('Design System & Theme Foundation', () => {
     const { unmount: unmountAdmin } = render(
       <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
     )
-    await waitFor(() => expect(screen.getByRole('group', { name: 'CONFIGURATION' })).toBeInTheDocument())
-    expect(within(screen.getByRole('group', { name: 'CONFIGURATION' })).getByRole('button', { name: 'Camera Management' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'ADMINISTRATION' })).queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('group', { name: 'OPERATIONS' })).toBeInTheDocument())
+    expect(within(screen.getByRole('group', { name: 'OPERATIONS' })).getByRole('button', { name: 'Overview' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'FLEET & CAMERAS' })).getByRole('button', { name: 'Fleet Management' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'FLEET & CAMERAS' })).getByRole('button', { name: 'Camera Management' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'FLEET & CAMERAS' })).getByRole('button', { name: 'FEDS Operations' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'TEAM & MONITORING' })).getByRole('button', { name: 'Inspector Management' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'TEAM & MONITORING' })).getByRole('button', { name: 'Assignments' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'TEAM & MONITORING' })).getByRole('button', { name: 'Monitoring' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'TEAM & MONITORING' })).getByRole('button', { name: 'Reports' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'TEAM & MONITORING' })).queryByRole('button', { name: 'Role Access Policies' })).not.toBeInTheDocument()
     unmountAdmin()
 
     render(<UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />)
@@ -1433,12 +1442,13 @@ describe('Design System & Theme Foundation', () => {
     const { unmount: unmountAdmin } = render(
       <ManagementDashboard session={{ username: 'admin', user_id: '2', role: 'admin' }} onLogout={vi.fn()} superAdmin={false} />,
     )
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'System Health' }).length).toBeGreaterThan(0))
-    fireEvent.click(screen.getAllByRole('button', { name: 'System Health' })[0])
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Monitoring' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Monitoring' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'System Health' }))
     await waitFor(() => expect(screen.getByText('A. Application Health')).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Disconnect MQTT' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reconnect MQTT' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Queue Management' })[0])
+    fireEvent.click(screen.getByRole('tab', { name: 'Queue & DLQ' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Queue Management', level: 2 })).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Pause Processing' })).not.toBeInTheDocument()
     unmountAdmin()

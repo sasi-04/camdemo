@@ -1,17 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
-  Camera,
-  CheckCircle2,
   Copy,
-  Eye,
   KeyRound,
-  Play,
   RefreshCw,
-  Square,
   UserPlus,
   Users,
-  Video,
 } from 'lucide-react'
 import {
   Badge,
@@ -25,37 +19,26 @@ import {
   SectionHeading,
   StatusIndicator,
 } from '../../components/ui'
-import { AuthenticatedStreamView } from '../../components/camera/AuthenticatedStreamView'
-import { VerifyPreviewModal } from '../../components/camera/VerifyPreviewModal'
-import { useAllCameraStreams, useCameraStreamManager } from '../../context/CameraStreamContext'
-import { STREAM_STATES } from '../../services/cameraStreamManager'
 import {
   createAdminInspectorInvitation,
   createAdminManagedUser,
-  getAdminAuditHistory,
+  getAdminAuditLogs,
   getAdminInspectorInvitations,
   getAdminInspectors,
   getAdminOperationalDashboard,
   getAdminUserActivity,
-  getCameraActiveViewers,
-  setAdminCameraActive,
+  getMonitoringAlerts,
   setAdminManagedUserActive,
-  updateAdminCamera,
   updateAdminManagedUser,
-  verifyAdminCamera,
 } from '../../services/apiService'
 import { usePreferences } from '../../context/PreferencesContext'
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../../config/passwordPolicy'
 
-function formatHeartbeat(ts) {
-  if (!ts) return 'Never'
-  const d = new Date(ts)
-  return Number.isNaN(d.getTime()) ? String(ts) : d.toLocaleTimeString()
-}
-
 export function AdminOverviewSection({ onNavigate, onRefresh }) {
   const { formatTimestamp } = usePreferences()
   const [dashboard, setDashboard] = useState(null)
+  const [recentActivities, setRecentActivities] = useState([])
+  const [activeAlerts, setActiveAlerts] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -70,6 +53,19 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
     } finally {
       if (!silent) setLoading(false)
     }
+
+    // Secondary non-blocking real-data feeds (fail-soft if unavailable)
+    Promise.allSettled([
+      getAdminAuditLogs({ page: 1, limit: 8 }),
+      getMonitoringAlerts(),
+    ]).then(([auditRes, alertRes]) => {
+      if (auditRes.status === 'fulfilled' && Array.isArray(auditRes.value?.logs)) {
+        setRecentActivities(auditRes.value.logs)
+      }
+      if (alertRes.status === 'fulfilled' && Array.isArray(alertRes.value?.alerts)) {
+        setActiveAlerts(alertRes.value.alerts)
+      }
+    })
   }, [])
 
   useEffect(() => {
@@ -103,7 +99,7 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
     <div className="ui-section-stack">
       <PageHeader
         title="Operations Overview"
-        subtitle="Real-time fleet, camera connectivity, FEDS selection, and Inspector operational overview."
+        subtitle="Real-time fleet, camera connectivity, FEDS selection, alerts, and Inspector operational overview."
         actions={
           <Button variant="secondary" size="sm" onClick={() => { void load({ silent: false }); onRefresh?.() }}>
             <RefreshCw size={13} aria-hidden="true" />
@@ -141,6 +137,15 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
                     : 'Cloudflare Tunnel Pending Setup (Local/Relay Active)'
                 }
               />
+              {activeAlerts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('alerts')}
+                  style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
+                >
+                  <Badge tone="error">{activeAlerts.length} Active Alert(s)</Badge>
+                </button>
+              )}
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <Button variant="primary" size="sm" onClick={() => onNavigate?.('cameras')}>Add / Manage Cameras</Button>
@@ -276,183 +281,27 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
           )}
         </div>
       </div>
-    </div>
-  )
-}
 
-export function AdminCameraManagementSection({ cameras = [], onRefresh, onNavigate, setMessage, setError }) {
-  const manager = useCameraStreamManager()
-  const streamMap = useAllCameraStreams()
-  const [busyId, setBusyId] = useState(null)
-  const [editing, setEditing] = useState(null)
-  const [editForm, setEditForm] = useState({ camera_name: '', ip_address: '' })
-  const [previewTarget, setPreviewTarget] = useState(null)
-  const [viewersTarget, setViewersTarget] = useState(null)
-  const [capsTarget, setCapsTarget] = useState(null)
-
-  async function runAction(cameraId, fn, okMsg) {
-    setBusyId(cameraId)
-    setError?.('')
-    try {
-      const res = await fn()
-      if (okMsg) setMessage?.(typeof okMsg === 'function' ? okMsg(res) : okMsg)
-      await onRefresh?.()
-    } catch (err) {
-      setError?.(err?.message || 'Camera action failed.')
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  return (
-    <div className="ui-section-stack">
-      <PageHeader
-        title="Camera Management"
-        subtitle="Manage only cameras explicitly assigned to your Admin scope. Global registration and deletion remain Super Admin-only."
-        actions={
-          <Button variant="secondary" size="sm" onClick={() => onRefresh?.()}>
-            <RefreshCw size={13} aria-hidden="true" />
-            <span>Refresh</span>
+      <SectionHeading
+        title="Recent Activities"
+        subtitle="Latest immutable operational events across fleet, cameras, and Inspector assignments."
+        action={
+          <Button variant="ghost" size="sm" onClick={() => onNavigate?.('reports', 'audit')}>
+            View Audit Logs
           </Button>
         }
       />
-
-      {cameras.length === 0 ? (
-        <div className="cc-card">
-          <p className="empty-message">
-            No cameras are assigned to your Admin scope. Request access from Super Admin.
-          </p>
-        </div>
-      ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: 16 }}>
-          {cameras.map((cam) => {
-            const entry = streamMap[Number(cam.id)] || null
-            const sh = cam.stream_health || {}
-            const isOnline = Boolean(cam.is_active !== false && (entry?.cameraOnline ?? sh.is_online ?? cam.is_online))
-            const isStreaming = Boolean(
-              entry && [
-                STREAM_STATES.STARTING,
-                STREAM_STATES.CONNECTING,
-                STREAM_STATES.RECEIVING_FRAMES,
-                STREAM_STATES.STREAMING,
-                STREAM_STATES.RECONNECTING,
-              ].includes(entry.lifecycleState),
-            )
-            const busy = busyId === cam.id || Boolean(entry?.isPending)
-            return (
-              <div className="ui-service-panel" key={cam.id} data-testid={`admin-camera-card-${cam.id}`}>
-                <div className="ui-service-panel-head">
-                  <span className="ui-service-panel-title">
-                    <Camera size={15} aria-hidden="true" />
-                    <span>{cam.camera_name}</span>
-                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>ID {cam.id}</span>
-                  </span>
-                  <StatusIndicator tone={isOnline ? 'success' : 'neutral'} label={isOnline ? 'Online' : 'Offline'} />
-                </div>
-
-                {isStreaming || cam.stream_started_by_admin ? (
-                  <AuthenticatedStreamView cameraId={cam.id} cameraName={cam.camera_name} isActive={cam.is_active !== false} isOnline={isOnline} />
-                ) : (
-                  <div className="ui-video-frame" style={{ minHeight: 160 }}>
-                    <div className="ui-video-fallback">
-                      <Video size={22} aria-hidden="true" />
-                      <div className="ui-video-fallback-title">{isOnline ? 'Ready for live stream' : 'Offline'}</div>
-                    </div>
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <Badge tone={cam.is_active !== false ? 'success' : 'error'}>{cam.is_active !== false ? 'Active' : 'Inactive'}</Badge>
-                  <Badge tone="neutral">{String(cam.lifecycle_status || 'ACTIVE').replace(/_/g, ' ')}</Badge>
-                  <Badge tone="neutral">{cam.source_type || 'usb'}</Badge>
-                </div>
-
-                <div className="ui-camera-meta-bar">
-                  <div className="ui-camera-meta-item"><span>FPS</span><strong className="mono">{entry?.actualFps ?? sh.capture_fps ?? '-'}</strong></div>
-                  <div className="ui-camera-meta-item"><span>Resolution</span><strong className="mono">{entry?.resolution || sh.resolution || '-'}</strong></div>
-                  <div className="ui-camera-meta-item"><span>Viewers</span><strong className="mono">{entry?.activeViewers ?? cam.active_viewers ?? 0}</strong></div>
-                  <div className="ui-camera-meta-item"><span>Heartbeat</span><strong className="mono">{formatHeartbeat(entry?.lastHeartbeatAt || cam.last_heartbeat_at)}</strong></div>
-                </div>
-
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                  {isStreaming ? (
-                    <Button variant="secondary" size="sm" disabled={busy} onClick={() => runAction(cam.id, () => manager.stopStream(cam.id, { stopSource: true }), `Stopped "${cam.camera_name}".`)}>
-                      <Square size={12} aria-hidden="true" /><span>Stop</span>
-                    </Button>
-                  ) : (
-                    <Button variant="primary" size="sm" disabled={busy} onClick={() => runAction(cam.id, () => manager.startStream(cam.id, { cameraName: cam.camera_name }), `Streaming "${cam.camera_name}".`)}>
-                      <Play size={12} aria-hidden="true" /><span>Stream</span>
-                    </Button>
-                  )}
-                  <Button variant="secondary" size="sm" disabled={busy} onClick={() => setPreviewTarget(cam)}>
-                    <Eye size={12} aria-hidden="true" /><span>Preview</span>
-                  </Button>
-                  <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setEditing(cam); setEditForm({ camera_name: cam.camera_name || '', ip_address: cam.ip_address || '' }) }}>
-                    <span>Edit</span>
-                  </Button>
-                  <Button variant="secondary" size="sm" disabled={busy} onClick={() => runAction(cam.id, () => setAdminCameraActive(cam.id, cam.is_active === false), (r) => r.message)}>
-                    <span>{cam.is_active !== false ? 'Deactivate' : 'Activate'}</span>
-                  </Button>
-                  {['DRAFT', 'ONLINE_PENDING_VERIFICATION', 'CONNECTING'].includes(String(cam.lifecycle_status || '').toUpperCase()) && (
-                    <Button variant="secondary" size="sm" disabled={busy} onClick={() => runAction(cam.id, () => verifyAdminCamera(cam.id, true), (r) => r.message)}>
-                      <CheckCircle2 size={12} aria-hidden="true" /><span>Verify</span>
-                    </Button>
-                  )}
-                  <Button variant="secondary" size="sm" onClick={() => runAction(cam.id, async () => { const v = await getCameraActiveViewers(cam.id); setViewersTarget({ name: cam.camera_name, ...v }); return v })}>
-                    <span>Viewers</span>
-                  </Button>
-                  <Button variant="secondary" size="sm" onClick={() => setCapsTarget(cam)}>
-                    <span>Capabilities</span>
-                  </Button>
-                  <Button variant="secondary" size="sm" onClick={() => onNavigate?.('users-cameras')}>
-                    <span>Assign Users</span>
-                  </Button>
-                  <Button variant="secondary" size="sm" onClick={() => onNavigate?.('parameter-allocation')}>
-                    <span>Parameters</span>
-                  </Button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      <Dialog open={Boolean(editing)} title={editing ? `Edit Camera: ${editing.camera_name}` : 'Edit Camera'} onClose={() => setEditing(null)} cancelLabel="Cancel">
-        {editing && (
-          <form className="cc-form" onSubmit={(e) => { e.preventDefault(); void runAction(editing.id, async () => { const r = await updateAdminCamera(editing.id, { camera_name: editForm.camera_name.trim(), ip_address: editForm.ip_address.trim() || null }); setEditing(null); return r }, (r) => r.message) }}>
-            <label className="cc-label">Camera Name<input className="cc-input" required minLength={2} maxLength={80} value={editForm.camera_name} onChange={(e) => setEditForm((p) => ({ ...p, camera_name: e.target.value }))} /></label>
-            <label className="cc-label">IP Address (optional)<input className="cc-input" value={editForm.ip_address} onChange={(e) => setEditForm((p) => ({ ...p, ip_address: e.target.value }))} /></label>
-            <div className="cc-form-actions">
-              <Button variant="primary" size="sm" type="submit">Save Changes</Button>
-            </div>
-          </form>
-        )}
-      </Dialog>
-
-      <Dialog open={Boolean(viewersTarget)} title={`Active Viewers — ${viewersTarget?.name || ''}`} onClose={() => setViewersTarget(null)} cancelLabel="Close">
-        {viewersTarget && (
-          viewersTarget.count === 0 ? <p className="empty-message">No active viewers right now.</p> : (
-            <DataTable
-              columns={[
-                { key: 'username', header: 'Username' },
-                { key: 'role', header: 'Role' },
-                { key: 'connected_at', header: 'Connected At' },
-              ]}
-              rows={viewersTarget.viewers || []}
-            />
-          )
-        )}
-      </Dialog>
-
-      <Dialog open={Boolean(capsTarget)} title={`Hardware Capabilities — ${capsTarget?.camera_name || ''}`} onClose={() => setCapsTarget(null)} cancelLabel="Close">
-        {capsTarget && (
-          <pre className="mono" style={{ fontSize: 11, maxHeight: 360, overflow: 'auto', padding: 10, background: 'var(--bg-surface-subtle)', borderRadius: 6 }}>
-            {JSON.stringify(capsTarget.hardware_capabilities || {}, null, 2)}
-          </pre>
-        )}
-      </Dialog>
-
-      <VerifyPreviewModal camera={previewTarget} open={Boolean(previewTarget)} onClose={() => setPreviewTarget(null)} onVerified={() => void onRefresh?.()} />
+      <DataTable
+        columns={[
+          { key: 'action', header: 'Action', mono: true },
+          { key: 'actor_username', header: 'Actor', render: (r) => r.actor_username || r.actor_user_id || '-' },
+          { key: 'resource_type', header: 'Resource', render: (r) => `${r.resource_type || '-'}${r.resource_id ? ` #${r.resource_id}` : ''}` },
+          { key: 'result', header: 'Result', render: (r) => <Badge tone={r.result === 'failed' ? 'error' : 'success'}>{r.result || 'success'}</Badge> },
+          { key: 'created_at', header: 'Timestamp', render: (r) => formatTimestamp(r.created_at) },
+        ]}
+        rows={recentActivities}
+        emptyTitle="No recent operational events"
+      />
     </div>
   )
 }
@@ -762,72 +611,6 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
           />
         )}
       </Dialog>
-    </div>
-  )
-}
-
-export function AdminAuditReportsSection({ cameras = [] }) {
-  const { formatTimestamp } = usePreferences()
-  const [events, setEvents] = useState([])
-  const [cameraFilter, setCameraFilter] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await getAdminAuditHistory(100, cameraFilter ? Number(cameraFilter) : null)
-      setEvents(res.events || [])
-      setError('')
-    } catch (err) {
-      setError(err?.message || 'Unable to load immutable audit history.')
-    } finally {
-      setLoading(false)
-    }
-  }, [cameraFilter])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  return (
-    <div className="ui-section-stack">
-      <PageHeader
-        title="Reports & Audit History"
-        subtitle="Immutable read-only operational audit trail scoped to your assigned cameras. Private user parameter overrides are excluded."
-        actions={
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
-            <RefreshCw size={13} aria-hidden="true" />
-            <span>Refresh</span>
-          </Button>
-        }
-      />
-      {error && <div className="admin-alert error">{error}</div>}
-      <div className="ui-toolbar">
-        <div className="ui-toolbar-filters">
-          <label className="cc-label" style={{ margin: 0 }}>
-            Filter by Camera
-            <select className="cc-input" value={cameraFilter} onChange={(e) => setCameraFilter(e.target.value)}>
-              <option value="">All assigned cameras</option>
-              {cameras.map((c) => <option key={c.id} value={c.id}>{c.camera_name} (ID {c.id})</option>)}
-            </select>
-          </label>
-        </div>
-      </div>
-      {loading ? <div className="admin-loading">Loading audit history...</div> : (
-        <DataTable
-          columns={[
-            { key: 'category', header: 'Category', render: (e) => <Badge tone="neutral">{e.category}</Badge> },
-            { key: 'action', header: 'Action' },
-            { key: 'actor', header: 'Actor' },
-            { key: 'target', header: 'Target' },
-            { key: 'result', header: 'Result', render: (e) => <Badge tone="success">{e.result}</Badge> },
-            { key: 'timestamp', header: 'Timestamp', render: (e) => formatTimestamp(e.timestamp) },
-          ]}
-          rows={events}
-          emptyTitle="No audit events found for your assigned cameras"
-        />
-      )}
     </div>
   )
 }

@@ -182,22 +182,22 @@ describe('Complete Admin Module UI', () => {
   it('provides read-only Fleet views without Super Admin registry mutation controls and shows pending Jetson contract', async () => {
     mockAdminApis()
     render(<AdminDashboard session={ADMIN_SESSION} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByRole('group', { name: 'FLEET' })).toBeInTheDocument())
-    const fleetGroup = screen.getByRole('group', { name: 'FLEET' })
+    await waitFor(() => expect(screen.getByRole('group', { name: 'FLEET & CAMERAS' })).toBeInTheDocument())
+    const fleetGroup = screen.getByRole('group', { name: 'FLEET & CAMERAS' })
 
-    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Bus & Route Management' }))
+    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Fleet Management' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Bus & Route Management', level: 2 })).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Register Bus' })).not.toBeInTheDocument()
 
-    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Route Directory' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Route Directory', level: 2 })).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Create Route' })).not.toBeInTheDocument()
 
-    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Validator Devices' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Validators' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Validator Devices', level: 2 })).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Register Validator' })).not.toBeInTheDocument()
 
-    fireEvent.click(within(fleetGroup).getByRole('button', { name: 'Jetson Devices' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Jetson Devices' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Jetson Devices', level: 2 })).toBeInTheDocument())
     expect(screen.getByText(/Linux agent package ready \(hardware test pending\)/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Register Jetson' })).not.toBeInTheDocument()
@@ -206,9 +206,9 @@ describe('Complete Admin Module UI', () => {
   it('supports Inspector invitation token generation, Inspector Assignments, Parameter Update History, and Audit Logs', async () => {
     mockAdminApis()
     render(<AdminDashboard session={ADMIN_SESSION} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'User Management' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Inspector Management' })).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: 'User Management' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Inspector Management' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Invite' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Invite' }))
     await waitFor(() => expect(screen.getByDisplayValue('one-time-test-token-123456')).toBeInTheDocument())
@@ -217,10 +217,11 @@ describe('Complete Admin Module UI', () => {
 
     expect(screen.queryByRole('button', { name: 'Inspector Assignments' })).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Parameter Update History' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reports' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Parameter History' }))
     await waitFor(() => expect(screen.getByText('ACK timeout')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reports & Audit Logs' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Audit Logs' }))
     await waitFor(() => expect(screen.getByRole('cell', { name: 'bus_route_reassigned' })).toBeInTheDocument())
   })
 })

@@ -90,8 +90,9 @@ describe('Phase 1A Super Admin cleanup & separation', () => {
     render(
       <ManagementDashboard session={{ username: 'admin1', user_id: '2', role: 'admin', can_create_inspectors: false }} onLogout={vi.fn()} superAdmin={false} />,
     )
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Parameter Library' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Parameter Library' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'FEDS Operations' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'FEDS Operations' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Parameter Catalog' }))
     await waitFor(() => expect(screen.getByText('Brightness')).toBeInTheDocument())
     expect(screen.getByText(/Read-only view of global camera parameter definitions/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '+ Create New Parameter' })).not.toBeInTheDocument()

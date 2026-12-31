@@ -380,7 +380,7 @@ export function BusManagementSection({ mode = 'super_admin', onNavigate = null, 
                 <Button variant="secondary" size="sm" onClick={() => { setDetail(null); onNavigate('cameras') }}>
                   Manage Cameras
                 </Button>
-                <Button variant="secondary" size="sm" onClick={() => { setDetail(null); onNavigate('feds-selections') }}>
+                <Button variant="secondary" size="sm" onClick={() => { setDetail(null); onNavigate(isAdminMode ? 'admin-feds-selections' : 'feds-selections') }}>
                   FEDS Selection
                 </Button>
               </>

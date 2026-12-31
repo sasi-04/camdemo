@@ -277,9 +277,15 @@ export function CloudflareTunnelPanel({ cameras = [], onRefresh, setSuccess, set
         <p className="cc-helper-text" style={{ marginTop: 8 }}>
           1. Browser WebSocket connection only confirms the dashboard UI is connected — not the onsite Jetson agent.<br />
           2. <code>CAMERA_AGENT_TOKEN</code> is verified on the backend via constant-time <code>hmac.compare_digest</code> (fail-closed).<br />
-          3. On Windows lab hosts, start <code>camera-streamer/start_agent.ps1</code> with matching <code>CAMERA_AGENT_TOKEN</code>; on onsite SeedJetson hardware, connect the Linux agent to <code>wss://zigfeds.zusan.in/api/v1/camera-agent/ws</code>.<br />
+          3. On onsite Linux SeedJetson hardware (primary), run <code>camera-streamer/jetson/start_jetson_agent.sh</code> (or <code>feds-jetson-agent.service</code>) pointing to <code>wss://zigfeds.zusan.in/api/v1/camera-agent/ws</code>.<br />
           4. Store tunnel tokens and <code>CAMERA_AGENT_TOKEN</code> only in backend/device secret stores — never in frontend or browser storage.
         </p>
+        <details className="ui-disclosure" style={{ marginTop: 8 }}>
+          <summary><span>Optional Windows Lab Host Only</span></summary>
+          <p className="cc-helper-text" style={{ marginTop: 6 }}>
+            For bench testing on a Windows laptop only (not onsite bus Jetsons), start <code>camera-streamer/start_agent.ps1</code> with matching <code>CAMERA_AGENT_TOKEN</code>.
+          </p>
+        </details>
       </details>
     </div>
   )

@@ -85,23 +85,24 @@ describe('Hardware-Independent Admin Camera Onboarding Prep [MOCKED API]', () =>
     apiMocks.getAdminFedsSelectionHistory.mockResolvedValue({ history: [] })
   })
 
-  it('exposes organized Camera Management tabs and removes stale Windows start_agent.ps1 instruction', async () => {
+  it('exposes unified Camera Management tabs without duplicate Jetson/FEDS/Cloudflare tabs and shows Linux agent instructions', async () => {
     wrap(
       <CameraManagementSection
+        unifiedMode
         cameras={[]}
         showFleetControls
         fleetApiMode="admin"
+        liveStatusContent={<div>Live Status Content</div>}
         onRefresh={vi.fn()}
       />,
     )
     expect(screen.getByRole('tab', { name: /Registered Cameras/i })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /Add Camera & Discovery/i })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /ONVIF Discovery/i })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /Manual Config/i })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /Jetson Connectivity/i })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /FEDS Selection/i })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Live Status & Preview/i })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /Bus & Compatibility/i })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /Cloudflare & Connectivity/i })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /Jetson Connectivity/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /FEDS Selection/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /Cloudflare & Connectivity/i })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: /Add Camera & Discovery/i }))
     await waitFor(() => expect(apiMocks.getDiscoveredAgentDevices).toHaveBeenCalled())

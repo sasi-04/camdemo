@@ -237,8 +237,8 @@ describe('Phase 1B Dedicated Super Admin & Admin Dashboards', () => {
     expect(container.querySelector('.brand-logo-mark')).toHaveAttribute('src', '/logo-mark.png')
     expect(screen.queryByRole('group', { name: 'FLEET MASTER' })).not.toBeInTheDocument()
 
-    const adminFleetGroup = screen.getByRole('group', { name: 'FLEET' })
-    fireEvent.click(within(adminFleetGroup).getByRole('button', { name: 'Bus & Route Management' }))
+    const adminFleetGroup = screen.getByRole('group', { name: 'FLEET & CAMERAS' })
+    fireEvent.click(within(adminFleetGroup).getByRole('button', { name: 'Fleet Management' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Bus & Route Management', level: 2 })).toBeInTheDocument())
     expect(screen.getByText('No buses registered')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Register Bus' })).not.toBeInTheDocument()
@@ -300,15 +300,15 @@ describe('Phase 1B Dedicated Super Admin & Admin Dashboards', () => {
     unmount()
 
     const { unmount: unmountRestricted } = render(<AdminDashboard session={ADMIN_NO_CREATE_SESSION} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'User Management' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'User Management' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Inspector Management' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Inspector Management' }))
     await waitFor(() => expect(screen.getByText(/Creating new Inspector accounts is restricted/i)).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Create Normal User' })).not.toBeInTheDocument()
     unmountRestricted()
 
     render(<AdminDashboard session={ADMIN_WITH_CREATE_SESSION} onLogout={vi.fn()} />)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'User Management' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'User Management' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Inspector Management' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Inspector Management' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Create Normal User' })).toBeInTheDocument())
   })
 
@@ -323,23 +323,26 @@ describe('Phase 1B Dedicated Super Admin & Admin Dashboards', () => {
     fireEvent.click(screen.getByText('Actions'))
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
 
-    // Passenger Validation
-    fireEvent.click(screen.getByRole('button', { name: 'Passenger Validation' }))
+    // Passenger Validation (inside Monitoring hub)
+    fireEvent.click(screen.getByRole('button', { name: 'Monitoring' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Passenger Validations' }))
     await waitFor(() => expect(screen.getByText('Sample Rider')).toBeInTheDocument())
 
     // Queue Management (Admin has no Worker pause/resume control)
-    fireEvent.click(screen.getByRole('button', { name: 'Queue Management' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Queue & DLQ' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Queue Management', level: 2 })).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: /Pause Worker/i })).not.toBeInTheDocument()
 
     // System Health (Admin has no MQTT disconnect/reconnect controls)
-    fireEvent.click(screen.getAllByRole('button', { name: 'System Health' })[0])
+    fireEvent.click(screen.getByRole('tab', { name: 'System Health' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'System Health', level: 2 })).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Disconnect MQTT' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reconnect MQTT' })).not.toBeInTheDocument()
 
-    // Reports & Audit Logs (Admin operational audit view)
-    fireEvent.click(screen.getByRole('button', { name: 'Reports & Audit Logs' }))
+    // Reports hub (UX-004 fixed: Operational Reports w/ CSV + Audit Logs)
+    fireEvent.click(screen.getByRole('button', { name: 'Reports' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('tab', { name: 'Audit Logs' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Reports & Operational Audit Logs' })).toBeInTheDocument())
     unmount()
 

@@ -75,8 +75,8 @@ describe('Role Separation Finalization UI & /accept-invitation', () => {
     mockCommonApis()
     render(<AdminDashboard session={{ access_token: 't', username: 'adm', user_id: '2', role: 'admin', can_create_inspectors: true }} onLogout={vi.fn()} />)
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'User Management' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'User Management' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Inspector Management' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Inspector Management' }))
     await waitFor(() => expect(screen.getByText('insp1')).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
 
@@ -86,7 +86,8 @@ describe('Role Separation Finalization UI & /accept-invitation', () => {
     expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Queue Management' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Monitoring' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Queue & DLQ' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Queue Management', level: 2 })).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: /Pause Worker/i })).not.toBeInTheDocument()
   })

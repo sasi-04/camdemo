@@ -72,7 +72,7 @@ Visual tokens (preserve approved FEDS corporate identity in `tokens.css`):
 ---
 
 ## 3. Component Decomposition Strategy (Reducing Oversized Files Safely)
-- **`DynamicAddCameraPanel.jsx` (`1,365L`)** → Split in Phase 3 into clean siblings: `AgentUsbDiscoveryTab.jsx`, `OnvifDiscoveryTab.jsx`, `ManualIpRtspTab.jsx`, `cameraValidation.js`.
+- **`DynamicAddCameraPanel.jsx`** → **Split in Phase 3** into clean siblings: `AgentUsbDiscoveryTab.jsx`, `OnvifDiscoveryTab.jsx`, `ManualIpRtspTab.jsx`, `cameraValidation.js`.
 - **`UserDashboard.jsx` (`1,281L`)** → Split in Phase 4 into: `InspectorOverviewView.jsx`, `InspectorFleetView.jsx`, `InspectorCamerasView.jsx`, `InspectorFedsStatusView.jsx`, `InspectorReportsView.jsx`, `InspectorProfileView.jsx`.
 - **`useManagementConsoleData.js` (`1,255L`)** → Keep API/state contract untouched during Phases 1–4 to prevent regressions; optional modularization later.
 
@@ -85,6 +85,6 @@ Visual tokens (preserve approved FEDS corporate identity in `tokens.css`):
 | **Phase 0** *(Current)* | Complete audit, 7 planning docs under `docs/`, zero app code modified | User approval of IA & plan |
 | **Phase 1** | Shared design foundation (`TabBar`, collapsible `DashboardSidebar`, `FilterToolbar`, `PaginationBar`, `PermissionBadge`, header profile link, breadcrumb sync) — **zero business logic changes** | Full 20/20 Vitest + build + lint green |
 | **Phase 2** | Super Admin redesign (9 destinations + tabbed hubs + Bus Detail Drawer + remove unused `FutureFleetModules.jsx`) | **COMPLETE** (`refactor/ui-phase2-super-admin`, `112/112` Vitest, build & lint green) |
-| **Phase 3** | Admin redesign (8 destinations + split `DynamicAddCameraPanel` + fix Admin `/reports` to expose CSV Reports + remove dead duplicates in `AdminPanelSections.jsx`) | Admin Vitest + onboarding tests + build + lint green |
+| **Phase 3** | Admin redesign (8 destinations + split `DynamicAddCameraPanel` + fix Admin `/reports` to expose CSV Reports + remove dead duplicates in `AdminPanelSections.jsx`) | **COMPLETE** (`refactor/ui-phase3-admin`, `115/115` Vitest, build & lint green) |
 | **Phase 4** | Inspector redesign (split `UserDashboard.jsx` into 7 clean simple views, dedicated `FEDS Status`, `My Routes`, `My Buses`) | Inspector isolation tests + build + lint green |
 | **Phase 5** | Full platform integration (all 3 roles together, direct URL aliases, backend regression if any API touched, build, lint, Defect Register + Test Report finalized) | Zero failing tests; ready for deployment approval |
