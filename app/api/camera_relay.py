@@ -455,7 +455,12 @@ def _authenticate_stream_request(
 async def camera_agent_websocket(websocket: WebSocket):
     """Outbound authenticated WSS endpoint for the dynamic camera capture agent."""
     if not _verify_agent_token(websocket):
-        camera_relay_hub.set_agent_error("Authentication failed: missing or invalid CAMERA_AGENT_TOKEN")
+        # Never let unauthenticated probes overwrite an active authenticated agent's status.
+        if not camera_relay_hub.agent_connected:
+            ts_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            camera_relay_hub.set_agent_error(
+                f"Rejected unauthenticated agent handshake ({ts_utc}): missing or invalid CAMERA_AGENT_TOKEN"
+            )
         logger.warning("Rejected camera agent WebSocket: missing/invalid CAMERA_AGENT_TOKEN")
         await websocket.close(code=4401)
         return

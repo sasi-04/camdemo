@@ -180,5 +180,77 @@ def test_jetson_agent_protocol_against_real_backend_websocket(client, monkeypatc
         st = camera_relay_hub.get_agent_status()
         assert st["connected"] is True
         assert st["agent_id"] == "seedjetson-bus-001"
-        assert st["agent_version"] == "2.1.0-linux"
+        assert st["agent_version"] == jetson_agent.AGENT_VERSION
         assert st["discovered_count"] == 1
+        assert st["last_error"] is None
+
+        # An unauthenticated scanner hitting the endpoint must NOT overwrite an active agent's last_error.
+        with pytest.raises(WebSocketDisconnect) as exc_probe:
+            with client.websocket_connect("/api/v1/camera-agent/ws?agent_id=scanner", headers={"Authorization": "Bearer wrong"}):
+                pass
+        assert exc_probe.value.code == 4401
+        assert camera_relay_hub.get_agent_status()["last_error"] is None
+
+
+def test_jetson_env_loader_placeholder_rejection_url_encoding_and_auth_classification(tmp_path, monkeypatch, capsys):
+    # 1. Placeholder detection blocks unedited template tokens before opening WS.
+    for bad_tok in (
+        "REPLACE_WITH_PRODUCTION_CAMERA_AGENT_TOKEN",
+        "YOUR_SECRET_TOKEN",
+        "changeme-123",
+        "<paste-token-here>",
+    ):
+        assert jetson_agent.is_placeholder_token(bad_tok) is True
+    assert jetson_agent.is_placeholder_token("a" * 64) is False
+
+    # 2. Stdlib fallback .env loader works even when python-dotenv is absent.
+    env_file = tmp_path / ".env.agent"
+    env_file.write_text(
+        "# comment\n"
+        "export CAMERA_AGENT_WS_URL='wss://zigfeds.zusan.in/api/v1/camera-agent/ws'\n"
+        'CAMERA_AGENT_TOKEN="REPLACE_WITH_PRODUCTION_CAMERA_AGENT_TOKEN"\n'
+        "CAMERA_AGENT_ID=seedjetson bus/01\n",
+        encoding="utf-8",
+    )
+    for k in ("CAMERA_AGENT_WS_URL", "CAMERA_AGENT_TOKEN", "CAMERA_AGENT_ID"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(jetson_agent, "load_dotenv", None)
+    cfg = jetson_agent.load_config(env_file)
+    assert cfg["ws_url"] == "wss://zigfeds.zusan.in/api/v1/camera-agent/ws"
+    assert cfg["agent_id"] == "seedjetson bus/01"
+    assert jetson_agent.is_placeholder_token(cfg["token"]) is True
+
+    # 3. Diagnostics refuse placeholder token without printing it.
+    import asyncio
+    rc = asyncio.run(jetson_agent.run_diagnostics(cfg))
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "TOKEN_SHA256_12=PLACEHOLDER" in out
+    assert "REPLACE_WITH_PRODUCTION_CAMERA_AGENT_TOKEN" not in out
+
+    # 4. PermissionError on .env.agent falls back gracefully to systemd EnvironmentFile env vars.
+    monkeypatch.setenv("CAMERA_AGENT_TOKEN", "env-injected-valid-like-token-0123456789")
+    monkeypatch.setattr(jetson_agent, "_load_env_file", lambda _p: False)
+    cfg2 = jetson_agent.load_config(env_file)
+    assert cfg2["token"] == "env-injected-valid-like-token-0123456789"
+
+    # 5. agent_id is URL-encoded safely.
+    url = jetson_agent.build_agent_connect_url(cfg["ws_url"], "seedjetson bus/01")
+    assert url == "wss://zigfeds.zusan.in/api/v1/camera-agent/ws?agent_id=seedjetson%20bus%2F01"
+    assert "token=" not in url.lower()
+
+    # 6. Auth rejection classifier handles websockets v11-16 exception shapes + 4401.
+    class FakeResp:
+        status_code = 403
+    class FakeWs14Exc(Exception):
+        response = FakeResp()
+    class FakeWs12Exc(Exception):
+        status_code = 401
+    class FakeRcvd:
+        code = 4401
+    class FakeCloseExc(Exception):
+        rcvd = FakeRcvd()
+    assert jetson_agent.is_auth_rejection(FakeWs14Exc("rejected")) is True
+    assert jetson_agent.is_auth_rejection(FakeWs12Exc("rejected")) is True
+    assert jetson_agent.is_auth_rejection(FakeCloseExc("closed")) is True
+    assert jetson_agent.is_auth_rejection(ConnectionResetError("4g drop")) is False

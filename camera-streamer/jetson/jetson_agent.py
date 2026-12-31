@@ -41,13 +41,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 try:
     from dotenv import load_dotenv
 except Exception:
-    def load_dotenv(*_args, **_kwargs):
-        return False
+    load_dotenv = None
 
 try:
     import cv2  # type: ignore
@@ -75,8 +74,82 @@ from onvif_client import (  # noqa: E402
 )
 from v4l2_discovery import enumerate_v4l2_cameras  # noqa: E402
 
-AGENT_VERSION = "2.1.0-linux"
+AGENT_VERSION = "2.1.1-linux"
 MAX_FRAME_BYTES = 512_000
+
+_PLACEHOLDER_PREFIXES = (
+    "replace_with",
+    "your_",
+    "changeme",
+    "example_",
+    "placeholder",
+)
+
+
+def is_placeholder_token(token: str) -> bool:
+    """Detect unedited template tokens locally before opening a WebSocket."""
+    t = (token or "").strip()
+    if not t:
+        return False
+    low = t.lower()
+    if low.startswith("<") and low.endswith(">"):
+        return True
+    return any(low.startswith(p) for p in _PLACEHOLDER_PREFIXES)
+
+
+def _load_env_file(target: Path) -> bool:
+    """Load key=value pairs via python-dotenv or stdlib fallback; never crash on PermissionError."""
+    if not target.exists():
+        return False
+    if load_dotenv is not None:
+        try:
+            return bool(load_dotenv(target, override=False))
+        except PermissionError:
+            logger.warning("Cannot read %s (permission denied); relying on process environment.", target)
+            return False
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except PermissionError:
+        logger.warning("Cannot read %s (permission denied); relying on process environment.", target)
+        return False
+    for raw in lines:
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("export "):
+            s = s[7:].strip()
+        if "=" not in s:
+            continue
+        key, val = s.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = val
+    return True
+
+
+def build_agent_connect_url(ws_url: str, agent_id: str) -> str:
+    """Append URL-encoded agent_id query param safely (never puts token in query string)."""
+    clean_url = validate_ws_url(ws_url)
+    sep = "&" if "?" in clean_url else "?"
+    encoded_id = quote((agent_id or "jetson-bus").strip()[:64], safe="-_.")
+    return f"{clean_url}{sep}agent_id={encoded_id}"
+
+
+def is_auth_rejection(exc: Exception) -> bool:
+    """Classify HTTP 401/403 or close code 4401 across websockets v11–v16."""
+    resp = getattr(exc, "response", None)
+    if getattr(resp, "status_code", None) in (401, 403):
+        return True
+    if getattr(exc, "status_code", None) in (401, 403):
+        return True
+    rcvd = getattr(exc, "rcvd", None)
+    if getattr(rcvd, "code", None) == 4401:
+        return True
+    msg = str(exc)
+    return any(code in msg for code in ("HTTP 401", "HTTP 403", "4401"))
 
 
 def utc_now_iso() -> str:
@@ -97,10 +170,11 @@ logger = _configure_logging(os.getenv("LOG_LEVEL", "INFO"))
 
 def load_config(env_path: Optional[Path] = None) -> dict[str, Any]:
     target = env_path or (_HERE / ".env.agent")
-    if target.exists():
-        load_dotenv(target, override=False)
+    _load_env_file(target)
     ws_url = os.getenv("CAMERA_AGENT_WS_URL", "wss://zigfeds.zusan.in/api/v1/camera-agent/ws").strip()
     token = os.getenv("CAMERA_AGENT_TOKEN", "").strip()
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        token = token[1:-1].strip()
     agent_id = os.getenv("CAMERA_AGENT_ID", f"jetson-{platform.node() or 'bus'}").strip()[:64]
     hb_s = max(1.0, min(60.0, float(os.getenv("CAMERA_HEARTBEAT_INTERVAL_S", "3.0"))))
     jpeg_q = max(35, min(92, int(os.getenv("CAMERA_JPEG_QUALITY", "72"))))
@@ -557,22 +631,25 @@ def _devices_payload(workers: dict[str, V4l2CameraWorker]) -> list[dict[str, Any
 
 async def run_diagnostics(cfg: dict[str, Any]) -> int:
     tok = cfg["token"]
-    tok_hash = hashlib.sha256(tok.encode("utf-8")).hexdigest()[:12] if tok else "MISSING"
+    placeholder = is_placeholder_token(tok)
+    tok_hash = hashlib.sha256(tok.encode("utf-8")).hexdigest()[:12] if (tok and not placeholder) else ("PLACEHOLDER" if placeholder else "MISSING")
     print(f"OS={platform.system()} {platform.release()} | ARCH={platform.machine()} | PYTHON={platform.python_version()}")
     print(f"AGENT_ID={cfg['agent_id']} | VERSION={AGENT_VERSION}")
     print(f"WS_URL={cfg['ws_url']}")
-    print(f"TOKEN_SET={bool(tok)} | TOKEN_LEN={len(tok)} | TOKEN_SHA256_12={tok_hash}")
+    print(f"TOKEN_SET={bool(tok) and not placeholder} | TOKEN_LEN={0 if placeholder else len(tok)} | TOKEN_SHA256_12={tok_hash}")
     print(f"OPENCV={getattr(cv2, '__version__', 'NOT_INSTALLED')}")
     print(f"WEBSOCKETS={getattr(websockets, '__version__', 'NOT_INSTALLED')}")
     devs = enumerate_v4l2_cameras()
     print(f"V4L2_DEVICES_FOUND={len(devs)}")
     for d in devs:
         print(f"  - {d['device_identifier']} | {d['friendly_name']} | {d['device_path']} | ok={d['camera_connected']} | err={d.get('access_error') or 'none'}")
+    if placeholder:
+        print("ERROR: CAMERA_AGENT_TOKEN is still an unedited placeholder value. Replace it in .env.agent before connecting.")
+        return 1
     if not tok or websockets is None:
         return 1
     ws_url = validate_ws_url(cfg["ws_url"])
-    sep = "&" if "?" in ws_url else "?"
-    full_url = f"{ws_url}{sep}agent_id={cfg['agent_id']}-diag"
+    full_url = build_agent_connect_url(ws_url, f"{cfg['agent_id']}-diag")
     kwargs = build_ws_connect_kwargs({"Authorization": f"Bearer {tok}"}, ws_url, cfg["ca_bundle"])
     async with websockets.connect(full_url, **kwargs) as ws:
         await ws.send(json.dumps({"type": "ping"}))
@@ -584,8 +661,8 @@ async def run_diagnostics(cfg: dict[str, Any]) -> int:
 async def run_agent(cfg: dict[str, Any]) -> None:
     if websockets is None:
         raise SystemExit("Missing 'websockets' dependency. Run install_jetson.sh.")
-    if not cfg["token"]:
-        raise SystemExit("CAMERA_AGENT_TOKEN is required (fail-closed). Set it in .env.agent.")
+    if not cfg["token"] or is_placeholder_token(cfg["token"]):
+        raise SystemExit("CAMERA_AGENT_TOKEN is missing or still a placeholder (fail-closed). Set the real token in .env.agent.")
     ws_url = validate_ws_url(cfg["ws_url"])
 
     loop = asyncio.get_running_loop()
@@ -628,8 +705,7 @@ async def run_agent(cfg: dict[str, Any]) -> None:
             auth_failed = False
             try:
                 discover_workers()
-                sep = "&" if "?" in ws_url else "?"
-                connect_url = f"{ws_url}{sep}agent_id={cfg['agent_id']}"
+                connect_url = build_agent_connect_url(ws_url, cfg["agent_id"])
                 kwargs = build_ws_connect_kwargs(
                     {"Authorization": f"Bearer {cfg['token']}"},
                     ws_url,
@@ -835,7 +911,7 @@ async def run_agent(cfg: dict[str, Any]) -> None:
                             raise exc
             except Exception as exc:
                 msg = redact_secrets_in_text(str(exc))
-                if any(code in msg for code in ("HTTP 401", "HTTP 403", "4401")):
+                if is_auth_rejection(exc):
                     auth_failed = True
                     logger.error("Agent authentication rejected (%s); verify CAMERA_AGENT_TOKEN without exposing it.", msg)
                 else:

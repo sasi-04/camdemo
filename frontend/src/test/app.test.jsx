@@ -434,8 +434,9 @@ describe('ManagementDashboard Super Admin & Admin workflows', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Add Camera & Discovery' }))
     fireEvent.click(screen.getByRole('button', { name: 'Manual IP / RTSP' }))
     fireEvent.change(screen.getByPlaceholderText('e.g. Gate North IP Cam'), { target: { value: 'Gate North IP Cam' } })
-    fireEvent.change(screen.getByPlaceholderText('192.168.1.100'), { target: { value: '192.168.1.50' } })
-    fireEvent.click(screen.getByRole('button', { name: '+ Register IP Camera' }))
+    fireEvent.change(screen.getByPlaceholderText('Private LAN IP (provided by lead)'), { target: { value: '192.168.1.50' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Review & Register Camera' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm & Register Camera' }))
 
     await waitFor(() => expect(createCamSpy).toHaveBeenCalledWith(expect.objectContaining({
       camera_name: 'Gate North IP Cam',

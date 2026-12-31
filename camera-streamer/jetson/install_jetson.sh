@@ -41,3 +41,5 @@ fi
 
 echo "Install complete. Run diagnostic check with:"
 echo "  $APP_DIR/.venv/bin/python $APP_DIR/jetson_agent.py --diag"
+echo "If running via systemd as feds-agent, ensure ownership first:"
+echo "  sudo chown -R feds-agent:feds-agent $APP_DIR && sudo chmod 600 $APP_DIR/.env.agent"

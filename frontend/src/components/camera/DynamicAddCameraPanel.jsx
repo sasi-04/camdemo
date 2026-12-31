@@ -12,6 +12,7 @@ import {
   WifiOff,
 } from 'lucide-react'
 import {
+  assignAdminCameraToBus,
   createCamera,
   discoverOnvifViaAgent,
   getAdminFleetBuses,
@@ -24,6 +25,23 @@ import {
   testRtspCamera,
 } from '../../services/apiService'
 import { Badge, Button } from '../ui'
+
+function validateCameraHost(raw) {
+  const v = String(raw || '').trim()
+  if (!v) return 'Enter a camera IPv4 address or hostname.'
+  if (/[\\/@\s?:]/.test(v)) return 'Enter only the IPv4 address or hostname (no rtsp://, credentials, port, or spaces).'
+  if (/^\d+(\.\d+)+$/.test(v)) {
+    const parts = v.split('.')
+    if (parts.length !== 4 || parts.some((p) => Number(p) < 0 || Number(p) > 255)) {
+      return 'Invalid IPv4 address (each octet must be 0–255).'
+    }
+    return ''
+  }
+  if (!/^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$/.test(v)) {
+    return 'Invalid hostname format.'
+  }
+  return ''
+}
 
 const AGENT_STATE_META = {
   connected: { label: 'Agent Connected', tone: 'success' },
@@ -64,10 +82,14 @@ function formatProfileLabel(prof) {
  *   2. ONVIF PoE IP Camera Discovery & SOAP Inspection (via onsite Jetson/camera agent ONLY)
  *   3. Manual IP / RTSP Registration (with collapsed advanced settings & encryption at rest)
  */
-export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated }) {
-  const [tab, setTab] = useState('agent') // agent | onvif | rtsp
+export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated, initialTab = 'agent' }) {
+  const [tab, setTab] = useState(initialTab) // agent | onvif | rtsp
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState({ type: '', text: '' })
+
+  useEffect(() => {
+    setTab(initialTab)
+  }, [initialTab])
 
   const [agentState, setAgentState] = useState('disconnected')
   const [agentMeta, setAgentMeta] = useState({
@@ -115,6 +137,8 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
   const [rtspForm, setRtspForm] = useState({
     camera_name: '',
     source_type: 'ip_rtsp',
+    bus_pk: '',
+    jetson_id: '',
     ip_address: '',
     network_port: '554',
     rtsp_path: '/stream1',
@@ -123,6 +147,7 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
     password: '',
   })
   const [rtspTestResult, setRtspTestResult] = useState(null)
+  const [rtspReviewOpen, setRtspReviewOpen] = useState(false)
 
   const setOk = (text) => setNotice({ type: 'success', text })
   const setErr = (text) => setNotice({ type: 'error', text })
@@ -162,7 +187,7 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
           setErr(
             res.discovery_error
               ? `Agent Disconnected: ${res.discovery_error}`
-              : 'Agent Disconnected — start camera-streamer/start_agent.ps1 on the onsite host with matching CAMERA_AGENT_TOKEN to discover integrated and USB cameras.',
+              : 'Agent Disconnected — start the Linux SeedJetson agent (camera-streamer/jetson/start_jetson_agent.sh or feds-jetson-agent.service) on the onsite device with matching CAMERA_AGENT_TOKEN.',
           )
         } else if (list.length === 0) {
           setOk('Agent Connected, but no physical integrated or USB cameras were reported (virtual cameras are excluded).')
@@ -231,9 +256,9 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
     void scanAgentDevices({ refresh: false, silent: true })
   }, [scanAgentDevices])
 
-  // Lazy-load ONVIF context only when switching to ONVIF Discovery tab
+  // Lazy-load fleet/ONVIF context when switching to ONVIF Discovery or Manual IP / RTSP tab
   useEffect(() => {
-    if (tab === 'onvif' && !onvifMeta.loaded) {
+    if ((tab === 'onvif' || tab === 'rtsp') && !onvifMeta.loaded) {
       void loadOnvifContext()
     }
   }, [tab, onvifMeta.loaded, loadOnvifContext])
@@ -528,6 +553,11 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
   }
 
   async function handleTestRtsp() {
+    const hostErr = validateCameraHost(rtspForm.ip_address)
+    if (hostErr) {
+      setErr(hostErr)
+      return
+    }
     setBusy(true)
     setRtspTestResult(null)
     setNotice({ type: '', text: '' })
@@ -549,11 +579,32 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
     }
   }
 
-  async function handleRegisterIpCamera(e) {
+  function handlePrepareRtspReview(e) {
     e.preventDefault()
+    const hostErr = validateCameraHost(rtspForm.ip_address)
+    if (hostErr) {
+      setErr(hostErr)
+      return
+    }
+    if (rtspForm.camera_name.trim().length < 2) {
+      setErr('Enter a camera name (at least 2 characters).')
+      return
+    }
+    setNotice({ type: '', text: '' })
+    setRtspReviewOpen(true)
+  }
+
+  async function handleRegisterIpCamera(e) {
+    if (e?.preventDefault) e.preventDefault()
+    const hostErr = validateCameraHost(rtspForm.ip_address)
+    if (hostErr) {
+      setErr(hostErr)
+      return
+    }
     setBusy(true)
     setNotice({ type: '', text: '' })
     try {
+      const chosenBusPk = rtspForm.bus_pk ? Number(rtspForm.bus_pk) : null
       const res = await createCamera({
         camera_name: rtspForm.camera_name.trim(),
         source_type: rtspForm.source_type,
@@ -569,10 +620,22 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
         is_online: false,
         initial_lifecycle_status: 'DRAFT',
       })
-      setOk(`Registered IP camera "${rtspForm.camera_name.trim()}" in DRAFT (credentials encrypted at rest; hidden from normal users until verified).`)
+      let busNote = ''
+      if (chosenBusPk && res.camera?.id) {
+        try {
+          await assignAdminCameraToBus(res.camera.id, chosenBusPk, 'Initial bus assignment during camera onboarding')
+          const b = buses.find((item) => item.id === chosenBusPk)
+          busNote = b ? ` and assigned to Bus ${b.bus_id}` : ' and assigned to the selected bus'
+        } catch (assignErr) {
+          busNote = ` (bus assignment failed: ${assignErr?.message || 'assign manually in Bus & Compatibility'})`
+        }
+      }
+      setOk(`Registered IP camera "${rtspForm.camera_name.trim()}" in DRAFT${busNote} (credentials encrypted at rest; not auto-selected for FEDS).`)
       setRtspForm({
         camera_name: '',
         source_type: 'ip_rtsp',
+        bus_pk: '',
+        jetson_id: '',
         ip_address: '',
         network_port: '554',
         rtsp_path: '/stream1',
@@ -581,6 +644,7 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
         password: '',
       })
       setRtspTestResult(null)
+      setRtspReviewOpen(false)
       if (typeof onCameraCreated === 'function') await onCameraCreated(res.camera)
     } catch (err) {
       setErr(err?.message || 'Unable to register IP camera.')
@@ -1141,7 +1205,67 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
       )}
 
       {tab === 'rtsp' && (
-        <form className="cc-form" onSubmit={handleRegisterIpCamera}>
+        <form className="cc-form" onSubmit={handlePrepareRtspReview}>
+          <div className="ui-banner ui-banner-info" role="note" style={{ fontSize: 12 }}>
+            <span>
+              <strong>Guided Setup:</strong> 1. Bus → 2. Jetson → 3. Method → 4. Camera IP &amp; Details → 5. Test Connection → 6. Review &amp; Register → 7. Verify Bus &amp; Stream. Newly registered cameras start in <strong>DRAFT</strong> and are never auto-selected for FEDS processing.
+            </span>
+          </div>
+          <div className="cc-inline-fields">
+            <label className="cc-label">
+              1. Bus (optional during lab setup)
+              <select
+                className="cc-input cc-select"
+                value={rtspForm.bus_pk}
+                onChange={(e) => {
+                  const nextBus = e.target.value
+                  const matchedJet = jetsons.find((j) => String(j.bus_pk) === String(nextBus))
+                  setRtspForm((p) => ({
+                    ...p,
+                    bus_pk: nextBus,
+                    jetson_id: matchedJet ? String(matchedJet.id) : p.jetson_id,
+                  }))
+                  setRtspReviewOpen(false)
+                }}
+              >
+                <option value="">Unassigned (Lab / Depot)</option>
+                {buses.map((b) => (
+                  <option key={b.id} value={String(b.id)}>
+                    Bus {b.bus_id}{b.current_route_id ? ` — Route ${b.current_route_id}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="cc-label">
+              2. Assigned Jetson
+              <select
+                className="cc-input cc-select"
+                value={rtspForm.jetson_id}
+                onChange={(e) => setRtspForm((p) => ({ ...p, jetson_id: e.target.value }))}
+              >
+                <option value="">Any connected onsite agent</option>
+                {jetsons.map((j) => (
+                  <option key={j.id} value={String(j.id)}>
+                    {j.jetson_device_id}{j.bus_id ? ` (Bus ${j.bus_id})` : ' (Unassigned)'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="cc-label">
+              3. Integration Method
+              <select
+                className="cc-input cc-select"
+                value={rtspForm.source_type}
+                onChange={(e) => {
+                  setRtspForm((p) => ({ ...p, source_type: e.target.value }))
+                  setRtspReviewOpen(false)
+                }}
+              >
+                <option value="ip_rtsp">IP Camera (RTSP)</option>
+                <option value="ip_onvif">IP Camera (ONVIF)</option>
+              </select>
+            </label>
+          </div>
           <div className="cc-inline-fields">
             <label className="cc-label">
               Camera Name
@@ -1151,20 +1275,12 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
                 minLength={2}
                 maxLength={80}
                 value={rtspForm.camera_name}
-                onChange={(e) => setRtspForm((p) => ({ ...p, camera_name: e.target.value }))}
+                onChange={(e) => {
+                  setRtspForm((p) => ({ ...p, camera_name: e.target.value }))
+                  setRtspReviewOpen(false)
+                }}
                 placeholder="e.g. Gate North IP Cam"
               />
-            </label>
-            <label className="cc-label">
-              Source Type
-              <select
-                className="cc-input cc-select"
-                value={rtspForm.source_type}
-                onChange={(e) => setRtspForm((p) => ({ ...p, source_type: e.target.value }))}
-              >
-                <option value="ip_rtsp">IP Camera (RTSP)</option>
-                <option value="ip_onvif">IP Camera (ONVIF)</option>
-              </select>
             </label>
             <label className="cc-label">
               IP Address / Host
@@ -1172,8 +1288,11 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
                 className="cc-input"
                 required
                 value={rtspForm.ip_address}
-                onChange={(e) => setRtspForm((p) => ({ ...p, ip_address: e.target.value }))}
-                placeholder="192.168.1.100"
+                onChange={(e) => {
+                  setRtspForm((p) => ({ ...p, ip_address: e.target.value }))
+                  setRtspReviewOpen(false)
+                }}
+                placeholder="Private LAN IP (provided by lead)"
               />
             </label>
           </div>
@@ -1196,7 +1315,7 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
                 autoComplete="new-password"
                 value={rtspForm.password}
                 onChange={(e) => setRtspForm((p) => ({ ...p, password: e.target.value }))}
-                placeholder="Optional"
+                placeholder="Optional — never shown or logged"
               />
             </label>
           </div>
@@ -1248,13 +1367,43 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated 
               {rtspTestResult.ok ? 'Connected' : 'Failed'} ({rtspTestResult.tested_via}): {rtspTestResult.resolution ? `${rtspTestResult.resolution} · ` : ''}{rtspTestResult.message || rtspTestResult.error}
             </div>
           )}
+          {rtspReviewOpen && (
+            <div
+              data-testid="manual-camera-review"
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 12,
+              }}
+            >
+              <strong>Review Camera Registration</strong>
+              <div>Camera: <strong>{rtspForm.camera_name.trim()}</strong> · Method: <span className="mono">{rtspForm.source_type}</span></div>
+              <div>Endpoint: <span className="mono">{rtspForm.ip_address.trim()}:{rtspForm.network_port || '554'}{rtspForm.rtsp_path || '/stream1'}</span></div>
+              <div>Bus: <strong>{buses.find((b) => String(b.id) === String(rtspForm.bus_pk))?.bus_id || 'Unassigned'}</strong> · Jetson: <strong>{jetsons.find((j) => String(j.id) === String(rtspForm.jetson_id))?.jetson_device_id || 'Any connected agent'}</strong></div>
+              <div>Credentials: <strong>{rtspForm.username || rtspForm.password ? 'Will be encrypted at rest (hidden)' : 'None supplied'}</strong> · Initial Status: <Badge tone="neutral">DRAFT</Badge></div>
+              <div className="cc-row-actions" style={{ marginTop: 4 }}>
+                <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => void handleRegisterIpCamera()}>
+                  {busy ? 'Registering...' : 'Confirm & Register Camera'}
+                </Button>
+                <Button variant="secondary" size="sm" type="button" disabled={busy} onClick={() => setRtspReviewOpen(false)}>
+                  Edit Details
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="cc-form-actions">
             <Button variant="secondary" type="button" disabled={busy || !rtspForm.ip_address.trim()} onClick={handleTestRtsp}>
               Test Connection
             </Button>
-            <Button variant="primary" type="submit" disabled={busy}>
-              {busy ? 'Registering...' : '+ Register IP Camera'}
-            </Button>
+            {!rtspReviewOpen && (
+              <Button variant="primary" type="submit" disabled={busy}>
+                Review &amp; Register Camera
+              </Button>
+            )}
           </div>
         </form>
       )}

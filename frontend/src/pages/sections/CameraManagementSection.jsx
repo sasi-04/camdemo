@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bus, Camera, Cloud, Cpu, History, Info, PlusCircle } from 'lucide-react'
+import { Bus, Camera, Cloud, Cpu, History, Info, PlusCircle, Radar, ScanEye } from 'lucide-react'
 import { Badge, Button, DataTable, DetailDrawer, Dialog, Input, MetricCard, Select } from '../../components/ui'
 import { DynamicAddCameraPanel } from '../../components/camera/DynamicAddCameraPanel'
 import { RegisteredCameraCardGrid } from '../../components/camera/RegisteredCameraCardGrid'
 import { CloudflareTunnelPanel } from './CloudflareTunnelPanel'
+import { JetsonManagementSection } from './JetsonManagementSection'
+import { FedsCameraSelectionSection } from './FedsCameraSelectionSection'
 import {
   assignAdminCameraToBus,
   assignCameraToBus,
@@ -42,7 +44,7 @@ export function CameraManagementSection({
 }) {
   const isAdminFleet = fleetApiMode === 'admin'
   const { formatTimestamp } = usePreferences()
-  const [activeTab, setActiveTab] = useState(initialTab) // registered | add | fleet | connectivity
+  const [activeTab, setActiveTab] = useState(initialTab) // registered | add | onvif | manual | jetsons | feds | fleet | connectivity
   const [buses, setBuses] = useState([])
   const [selectedCamId, setSelectedCamId] = useState('')
   const [selectedBusPk, setSelectedBusPk] = useState('')
@@ -151,11 +153,29 @@ export function CameraManagementSection({
             <PlusCircle size={13} aria-hidden="true" />
             <span>Add Camera &amp; Discovery</span>
           </Button>
+          <Button role="tab" aria-selected={activeTab === 'onvif'} variant={activeTab === 'onvif' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('onvif')}>
+            <Radar size={13} aria-hidden="true" />
+            <span>ONVIF Discovery</span>
+          </Button>
+          <Button role="tab" aria-selected={activeTab === 'manual'} variant={activeTab === 'manual' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('manual')}>
+            <Info size={13} aria-hidden="true" />
+            <span>Manual Config</span>
+          </Button>
           {showFleetControls && (
-            <Button role="tab" aria-selected={activeTab === 'fleet'} variant={activeTab === 'fleet' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('fleet')}>
-              <Bus size={13} aria-hidden="true" />
-              <span>Bus &amp; Compatibility</span>
-            </Button>
+            <>
+              <Button role="tab" aria-selected={activeTab === 'jetsons'} variant={activeTab === 'jetsons' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('jetsons')}>
+                <Cpu size={13} aria-hidden="true" />
+                <span>Jetson Connectivity</span>
+              </Button>
+              <Button role="tab" aria-selected={activeTab === 'fleet'} variant={activeTab === 'fleet' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('fleet')}>
+                <Bus size={13} aria-hidden="true" />
+                <span>Bus &amp; Compatibility</span>
+              </Button>
+              <Button role="tab" aria-selected={activeTab === 'feds'} variant={activeTab === 'feds' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('feds')}>
+                <ScanEye size={13} aria-hidden="true" />
+                <span>FEDS Selection</span>
+              </Button>
+            </>
           )}
           <Button role="tab" aria-selected={activeTab === 'connectivity'} variant={activeTab === 'connectivity' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('connectivity')}>
             <Cloud size={13} aria-hidden="true" />
@@ -167,13 +187,30 @@ export function CameraManagementSection({
         </button>
       </div>
 
-      {activeTab === 'add' && (
+      {(activeTab === 'add' || activeTab === 'onvif' || activeTab === 'manual') && (
         <DynamicAddCameraPanel
+          initialTab={activeTab === 'onvif' ? 'onvif' : activeTab === 'manual' ? 'rtsp' : 'agent'}
           registeredCameras={cameras}
           onCameraCreated={(cam) => {
             if (cam) onCameraCreated?.(cam)
             onRefresh?.()
           }}
+        />
+      )}
+
+      {activeTab === 'jetsons' && showFleetControls && (
+        <JetsonManagementSection
+          readOnly={isAdminFleet}
+          setMessage={setSuccess}
+          setError={setError}
+        />
+      )}
+
+      {activeTab === 'feds' && showFleetControls && (
+        <FedsCameraSelectionSection
+          mode={isAdminFleet ? 'admin' : 'super_admin'}
+          setMessage={setSuccess}
+          setError={setError}
         />
       )}
 

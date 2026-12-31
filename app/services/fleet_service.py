@@ -14,12 +14,17 @@ Covers:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import ipaddress
+import re
 from typing import Any, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.services.camera_relay import camera_relay_hub
 
 from app.models.assignment_audit_log import AssignmentAuditLog
 from app.models.bus import Bus, BusRouteAssignment, OPERATIONAL_BUS_STATUSES
@@ -102,12 +107,75 @@ def _serialize_validator(val: ValidatorDevice, bus_code: Optional[str] = None) -
     }
 
 
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$"
+)
+
+
+def validate_optional_lan_host(raw: Any) -> Optional[str]:
+    """Validate optional private Jetson LAN IP (IPv4) or hostname; never accept URLs or credentials."""
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    if not val:
+        return None
+    if any(ch in val for ch in ("/", "\\", "@", " ", "\t", "\n", "?")):
+        raise HTTPException(
+            status_code=422,
+            detail="Jetson LAN IP must be a plain IPv4 address or hostname (no scheme, path, port, or spaces).",
+        )
+    if ":" in val:
+        raise HTTPException(
+            status_code=422,
+            detail="Jetson LAN IP must be a plain IPv4 address or hostname without a port.",
+        )
+    try:
+        return str(ipaddress.IPv4Address(val))
+    except ipaddress.AddressValueError:
+        pass
+    # Reject numeric dotted quads with out-of-range octets such as 999.1.1.1
+    if all(part.isdigit() for part in val.split(".")):
+        raise HTTPException(status_code=422, detail="Invalid IPv4 address format for Jetson LAN IP.")
+    if not _HOSTNAME_RE.fullmatch(val):
+        raise HTTPException(status_code=422, detail="Invalid hostname format for Jetson LAN IP.")
+    return val.lower()
+
+
+def _sanitize_jetson_metadata(raw: Optional[dict[str, Any]]) -> dict[str, Any]:
+    cleaned = _strip_secrets(raw or {})
+    if "lan_ip" in cleaned:
+        lan_ip = validate_optional_lan_host(cleaned.get("lan_ip"))
+        if lan_ip:
+            cleaned["lan_ip"] = lan_ip
+        else:
+            cleaned.pop("lan_ip", None)
+    if "notes" in cleaned and cleaned.get("notes") is not None:
+        notes = str(cleaned["notes"]).strip()[:300]
+        if notes:
+            cleaned["notes"] = notes
+        else:
+            cleaned.pop("notes", None)
+    return cleaned
+
+
 def _serialize_jetson(
     jet: JetsonDevice,
     bus_code: Optional[str] = None,
     route_code: Optional[str] = None,
     validator_mac: Optional[str] = None,
+    *,
+    live_agent: Optional[dict[str, Any]] = None,
+    assigned_camera_count: int = 0,
 ) -> dict[str, Any]:
+    meta = _strip_secrets(jet.metadata_json or {})
+    agent_id_live = str((live_agent or {}).get("agent_id") or "").strip()
+    is_live_match = bool(
+        live_agent
+        and live_agent.get("connected")
+        and agent_id_live
+        and agent_id_live == jet.jetson_device_id
+    )
+    auth_configured = bool((settings.CAMERA_AGENT_TOKEN or "").strip())
     return {
         "id": jet.id,
         "jetson_device_id": jet.jetson_device_id,
@@ -119,7 +187,19 @@ def _serialize_jetson(
         "connectivity_status": jet.connectivity_status,
         "is_active": bool(jet.is_active),
         "last_heartbeat_at": _iso(jet.last_heartbeat_at),
-        "metadata_json": _strip_secrets(jet.metadata_json or {}),
+        "metadata_json": meta,
+        "lan_ip": meta.get("lan_ip") or None,
+        "notes": meta.get("notes") or None,
+        "assigned_camera_count": int(assigned_camera_count),
+        "agent_auth_configured": auth_configured,
+        "live_agent_connected": is_live_match,
+        "live_agent_version": live_agent.get("agent_version") if is_live_match else None,
+        "live_last_heartbeat_at": live_agent.get("last_heartbeat_at") if is_live_match else None,
+        "agent_runtime_status": (
+            "connected"
+            if is_live_match
+            else ("auth_missing" if not auth_configured else "awaiting_agent")
+        ),
         "connectivity_integration_status": "pending_seedjetson_agent_contract",
         "created_at": _iso(jet.created_at),
         "updated_at": _iso(jet.updated_at),
@@ -1064,12 +1144,31 @@ def list_jetsons(
         )
     total = q.count()
     rows = q.order_by(JetsonDevice.id.asc()).offset((page - 1) * limit).limit(limit).all()
+    bus_pks = {jet.bus_id for jet, _, _, _ in rows if jet.bus_id is not None}
+    cam_counts: dict[int, int] = (
+        dict(
+            db.query(Camera.bus_id, func.count(Camera.id))
+            .filter(Camera.bus_id.in_(bus_pks))
+            .group_by(Camera.bus_id)
+            .all()
+        )
+        if bus_pks
+        else {}
+    )
+    live_agent = camera_relay_hub.get_agent_status()
     return {
         "total": total,
         "page": page,
         "limit": limit,
         "jetsons": [
-            _serialize_jetson(jet, bus_code, route_code, mac)
+            _serialize_jetson(
+                jet,
+                bus_code,
+                route_code,
+                mac,
+                live_agent=live_agent,
+                assigned_camera_count=int(cam_counts.get(jet.bus_id, 0)) if jet.bus_id else 0,
+            )
             for jet, bus_code, route_code, mac in rows
         ],
     }
@@ -1113,7 +1212,7 @@ def create_jetson(db: Session, payload: dict[str, Any], *, actor_user_id: int) -
         validator_device_id=val.id if val else None,
         connectivity_status=payload.get("connectivity_status", "unknown"),
         is_active=bool(payload.get("is_active", True)),
-        metadata_json=_strip_secrets(payload.get("metadata_json") or {}),
+        metadata_json=_sanitize_jetson_metadata(payload.get("metadata_json")),
     )
     try:
         db.add(jet)
@@ -1175,7 +1274,9 @@ def update_jetson(db: Session, jetson_id: int, updates: dict[str, Any], *, actor
     if updates.get("connectivity_status") is not None:
         jet.connectivity_status = updates["connectivity_status"]
     if updates.get("metadata_json") is not None:
-        jet.metadata_json = _strip_secrets(updates["metadata_json"])
+        merged = dict(jet.metadata_json or {})
+        merged.update(updates["metadata_json"])
+        jet.metadata_json = _sanitize_jetson_metadata(merged)
 
     record_assignment_audit(
         db,
