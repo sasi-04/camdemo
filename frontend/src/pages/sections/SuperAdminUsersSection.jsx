@@ -421,10 +421,15 @@ export function SuperAdminUsersSection({
                 variant="primary"
                 size="sm"
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const url = buildInvitationLink(inviteModal.token)
-                  void navigator.clipboard?.writeText(url)
-                  setMessage('Invitation link copied to clipboard.')
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+                    await navigator.clipboard.writeText(url)
+                    setMessage('Invitation link copied to clipboard.')
+                  } catch {
+                    setError('Unable to copy link automatically. Please select and copy it manually.')
+                  }
                 }}
               >
                 Copy Link
@@ -433,14 +438,19 @@ export function SuperAdminUsersSection({
                 variant="secondary"
                 size="sm"
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const body = buildInvitationMessage({
                     username: inviteModal.username,
                     token: inviteModal.token,
                     expiresAtLabel: formatTimestamp(inviteModal.expiresAt),
                   })
-                  void navigator.clipboard?.writeText(body)
-                  setMessage('Invitation message with username copied to clipboard.')
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+                    await navigator.clipboard.writeText(body)
+                    setMessage('Invitation message with username copied to clipboard.')
+                  } catch {
+                    setError('Unable to copy message automatically. Please copy the details manually.')
+                  }
                 }}
               >
                 Copy Invitation Message

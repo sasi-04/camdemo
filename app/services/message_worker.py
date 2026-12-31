@@ -183,6 +183,7 @@ def process_stream_entry(
             {"message_id": message_id, "topic": topic, "retry_count": retry_count, "reason": safe_err},
             client=client,
         )
+        event_bus.publish_event("queue.updated", {"trigger": "message.dlq", "message_id": message_id}, client=client)
         return "dlq"
     finally:
         db.close()

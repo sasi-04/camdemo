@@ -560,16 +560,21 @@ export function DynamicAddCameraPanel({ registeredCameras = [], onCameraCreated,
         initial_lifecycle_status: 'DRAFT',
       })
       let busNote = ''
+      let busAssignError = ''
       if (chosenBusPk && res.camera?.id) {
         try {
           await assignAdminCameraToBus(res.camera.id, chosenBusPk, 'Initial bus assignment during camera onboarding')
           const b = buses.find((item) => item.id === chosenBusPk)
           busNote = b ? ` and assigned to Bus ${b.bus_id}` : ' and assigned to the selected bus'
         } catch (assignErr) {
-          busNote = ` (bus assignment failed: ${assignErr?.message || 'assign manually in Bus & Compatibility'})`
+          busAssignError = assignErr?.message || 'Assign manually in Bus & Compatibility.'
         }
       }
-      setOk(`Registered IP camera "${rtspForm.camera_name.trim()}" in DRAFT${busNote} (credentials encrypted at rest; not auto-selected for FEDS).`)
+      if (busAssignError) {
+        setErr(`Registered IP camera "${rtspForm.camera_name.trim()}" in DRAFT, but bus assignment failed: ${busAssignError}`)
+      } else {
+        setOk(`Registered IP camera "${rtspForm.camera_name.trim()}" in DRAFT${busNote} (credentials encrypted at rest; not auto-selected for FEDS).`)
+      }
       setRtspForm({
         camera_name: '',
         source_type: 'ip_rtsp',

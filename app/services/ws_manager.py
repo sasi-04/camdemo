@@ -52,6 +52,7 @@ class WebSocketConnectionManager:
         *,
         camera_id: Optional[int],
         target_user_id: Optional[int],
+        notify_user_ids: Optional[set[int]] = None,
     ) -> list[tuple[str, WebSocket]]:
         if target_user_id is not None:
             targets = [
@@ -60,15 +61,25 @@ class WebSocketConnectionManager:
                 if int(info.get("user_id") or 0) == int(target_user_id)
                 or info.get("role") in ("super_admin", "admin")
             ]
-        if camera_id is None or not targets:
-            return [(cid, info["ws"]) for cid, info in targets]
+        pre_authorized = set(notify_user_ids or ())
+        if camera_id is None:
+            if not pre_authorized or not targets:
+                return [(cid, info["ws"]) for cid, info in targets]
+            return [
+                (cid, info["ws"])
+                for cid, info in targets
+                if info.get("role") in ("super_admin", "admin")
+                or int(info.get("user_id") or 0) in pre_authorized
+            ]
 
+        # Pre-captured recipients (e.g., camera deleted / blocked / revoked after DB commit)
+        # still receive ONLY the invalidation event without exposing unrelated users.
         needs_user_check = {
             int(info["user_id"])
             for _cid, info in targets
-            if info.get("role") == "user"
+            if info.get("role") == "user" and int(info["user_id"]) not in pre_authorized
         }
-        allowed_users: set[int] = set()
+        allowed_users: set[int] = set(pre_authorized)
         if needs_user_check:
             from app.db.database import SessionLocal
             from app.models.camera_assignment import CameraAssignment
@@ -84,7 +95,7 @@ class WebSocketConnectionManager:
                     )
                     .all()
                 )
-                allowed_users = {int(r.user_id) for r in rows}
+                allowed_users.update(int(r.user_id) for r in rows)
             except Exception:
                 # Fail closed on authorization lookup errors
                 logger.debug("WS camera authorization check failed", exc_info=True)
@@ -121,6 +132,8 @@ class WebSocketConnectionManager:
                 scope_cam_id = None
         raw_target_uid = envelope.get("_target_user_id")
         target_uid: Optional[int] = int(raw_target_uid) if raw_target_uid is not None else None
+        raw_notify_uids = envelope.get("_notify_user_ids") or []
+        notify_uids = {int(u) for u in raw_notify_uids if u is not None}
 
         async with self._lock:
             role_targets = [
@@ -133,6 +146,7 @@ class WebSocketConnectionManager:
             role_targets,
             camera_id=scope_cam_id,
             target_user_id=target_uid,
+            notify_user_ids=notify_uids,
         )
 
         sent = 0

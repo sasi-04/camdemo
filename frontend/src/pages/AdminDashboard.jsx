@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   Bell,
@@ -101,6 +101,12 @@ function AdminDashboard({ session, onLogout }) {
     superAdmin: false,
     enabled: isAuthorizedAdmin,
   })
+
+  const clearNoticeFn = data.clearNotice
+  const setMessageFn = data.setMessage
+  const setErrorFn = data.setError
+  const setSuccess = useCallback((msg) => { clearNoticeFn(); setMessageFn(msg) }, [clearNoticeFn, setMessageFn])
+  const setErr = useCallback((msg) => { clearNoticeFn(); setErrorFn(msg) }, [clearNoticeFn, setErrorFn])
 
   const selectedPermCameraId = data.permissionForm?.camera_id
   useEffect(() => {
@@ -319,29 +325,29 @@ function AdminDashboard({ session, onLogout }) {
                 <BusManagementSection
                   mode="admin"
                   onNavigate={handleNavigate}
-                  setMessage={(msg) => { data.clearNotice(); data.setMessage(msg) }}
-                  setError={(msg) => { data.clearNotice(); data.setError(msg) }}
+                  setMessage={setSuccess}
+                  setError={setErr}
                 />
               )}
               {tabs.fleet === 'routes' && (
                 <RouteMasterSection
                   readOnly
-                  setMessage={(msg) => { data.clearNotice(); data.setMessage(msg) }}
-                  setError={(msg) => { data.clearNotice(); data.setError(msg) }}
+                  setMessage={setSuccess}
+                  setError={setErr}
                 />
               )}
               {tabs.fleet === 'validators' && (
                 <ValidatorManagementSection
                   readOnly
-                  setMessage={(msg) => { data.clearNotice(); data.setMessage(msg) }}
-                  setError={(msg) => { data.clearNotice(); data.setError(msg) }}
+                  setMessage={setSuccess}
+                  setError={setErr}
                 />
               )}
               {tabs.fleet === 'jetsons' && (
                 <JetsonManagementSection
                   readOnly
-                  setMessage={(msg) => { data.clearNotice(); data.setMessage(msg) }}
-                  setError={(msg) => { data.clearNotice(); data.setError(msg) }}
+                  setMessage={setSuccess}
+                  setError={setErr}
                 />
               )}
             </div>
@@ -373,8 +379,8 @@ function AdminDashboard({ session, onLogout }) {
               liveStatusContent={
                 <LiveCameraStatusSection cameras={data.cameras} onRefresh={data.handleSilentRefresh} />
               }
-              setSuccess={(msg) => { data.clearNotice(); data.setMessage(msg) }}
-              setError={(msg) => { data.clearNotice(); data.setError(msg) }}
+              setSuccess={setSuccess}
+              setError={setErr}
             />
           )}
 
@@ -446,8 +452,8 @@ function AdminDashboard({ session, onLogout }) {
               canCreateInspectors={Boolean(session?.can_create_inspectors)}
               onRefresh={data.handleSilentRefresh}
               onNavigate={handleNavigate}
-              setMessage={data.setMessage}
-              setError={data.setError}
+              setMessage={setSuccess}
+              setError={setErr}
             />
           )}
 
@@ -536,8 +542,8 @@ function AdminDashboard({ session, onLogout }) {
                 <CloudflareTunnelPanel
                   cameras={data.cameras}
                   onRefresh={data.handleSilentRefresh}
-                  setSuccess={(msg) => { data.clearNotice(); data.setMessage(msg) }}
-                  setError={(msg) => { data.clearNotice(); data.setError(msg) }}
+                  setSuccess={setSuccess}
+                  setError={setErr}
                 />
               )}
               {tabs.monitoring === 'health' && (
@@ -546,7 +552,6 @@ function AdminDashboard({ session, onLogout }) {
                   systemMonitoring={data.systemMonitoring}
                   wsStatus={data.wsStatus}
                   onRefresh={async () => {
-                    await getSystemMonitoring().catch(() => null)
                     await data.loadDashboard({ silent: true })
                   }}
                   onForceRefresh={async () => {
@@ -664,8 +669,11 @@ function AdminDashboard({ session, onLogout }) {
         onClose={() => data.setConfirmDeactivateTarget(null)}
         onConfirm={async () => {
           const target = data.confirmDeactivateTarget
-          data.setConfirmDeactivateTarget(null)
-          if (target?.type === 'camera') await data.toggleCameraStream(target.item)
+          try {
+            if (target?.type === 'camera') await data.toggleCameraStream(target.item)
+          } finally {
+            data.setConfirmDeactivateTarget(null)
+          }
         }}
       />
     </DashboardLayout>

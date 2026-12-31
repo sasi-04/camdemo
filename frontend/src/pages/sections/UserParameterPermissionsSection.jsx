@@ -65,17 +65,17 @@ export function UserParameterPermissionsSection({
           <div className="cc-section-heading">
             <h3>3. Select camera parameters and set access</h3>
             <div className="cc-row-actions">
-              <button type="button" className="cc-secondary-button" onClick={onSelectAll} disabled={!permissionCameraParameters.length}>
+              <button type="button" className="cc-secondary-button" onClick={onSelectAll} disabled={working || permissionLoading || !permissionCameraParameters.length}>
                 Select all
               </button>
-              <button type="button" className="cc-secondary-button" onClick={onClearAll} disabled={!selectedPermissionParameterIds.length}>
+              <button type="button" className="cc-secondary-button" onClick={onClearAll} disabled={working || permissionLoading || !selectedPermissionParameterIds.length}>
                 Clear
               </button>
               {selectedPermissionParameterIds.length > 0 && (
                 <>
-                  <button type="button" className="cc-secondary-button" onClick={() => onBulkAccess('edit')}>Set selected: Can edit</button>
-                  <button type="button" className="cc-secondary-button" onClick={() => onBulkAccess('view')}>Set selected: View only</button>
-                  <button type="button" className="cc-secondary-button" onClick={() => onBulkAccess('none')}>Set selected: No access</button>
+                  <button type="button" className="cc-secondary-button" disabled={working || permissionLoading} onClick={() => onBulkAccess('edit')}>Set selected: Can edit</button>
+                  <button type="button" className="cc-secondary-button" disabled={working || permissionLoading} onClick={() => onBulkAccess('view')}>Set selected: View only</button>
+                  <button type="button" className="cc-secondary-button" disabled={working || permissionLoading} onClick={() => onBulkAccess('none')}>Set selected: No access</button>
                 </>
               )}
               <span>{selectedPermissionParameterIds.length} selected · {permissionCameraParameters.length} assigned to camera</span>
@@ -103,7 +103,7 @@ export function UserParameterPermissionsSection({
                 return (
                   <div className={`cc-permission-row ${isSelected ? 'selected' : ''}`} key={parameterId}>
                     <label className="cc-permission-check">
-                      <input type="checkbox" checked={isSelected} onChange={() => onToggleParameter(parameterId)} />
+                      <input type="checkbox" checked={isSelected} disabled={working || permissionLoading} onChange={() => onToggleParameter(parameterId)} />
                       <span>
                         <strong>{parameter.name}</strong>
                         <small>
@@ -127,6 +127,7 @@ export function UserParameterPermissionsSection({
                             type="button"
                             className={`cc-access-option ${accessLevel === option.value ? `active ${option.value}` : ''}`}
                             aria-pressed={accessLevel === option.value}
+                            disabled={working || permissionLoading}
                             onClick={() => onChangeAccessLevel(parameterId, option.value)}
                           >
                             {option.label}

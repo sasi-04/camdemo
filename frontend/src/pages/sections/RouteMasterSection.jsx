@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { wsService } from '../../services/wsService'
 import { History, Plus, RefreshCw } from 'lucide-react'
 import {
   Badge,
@@ -47,24 +48,38 @@ export function RouteMasterSection({ readOnly = false, setMessage, setError }) {
   const [editForm, setEditForm] = useState(EMPTY_FORM)
   const [detailTarget, setDetailTarget] = useState(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const loadSeqRef = useRef(0)
+
+  const load = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++loadSeqRef.current
+    if (!silent) setLoading(true)
     try {
       const res = readOnly
         ? await getAdminFleetRoutes({ search, status: statusFilter })
         : await getFleetRoutes({ search, status: statusFilter })
+      if (seq !== loadSeqRef.current) return
       setRoutes(res.routes || [])
       setTotal(res.total ?? 0)
       setLoadError('')
     } catch (err) {
-      setLoadError(err?.message || 'Unable to load Route Master records.')
+      if (seq !== loadSeqRef.current) return
+      if (!silent) setLoadError(err?.message || 'Unable to load Route Master records.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && !silent) setLoading(false)
     }
   }, [readOnly, search, statusFilter])
 
   useEffect(() => {
-    void load()
+    void load({ silent: false })
+    let timer = null
+    const schedule = () => {
+      if (timer) return
+      timer = window.setTimeout(() => { timer = null; void load({ silent: true }) }, 250)
+    }
+    const unsub = wsService.subscribe((env) => {
+      if (env?.event === 'ws.reconnected' || env?.event === 'route.updated' || env?.event === 'bus.updated') schedule()
+    })
+    return () => { if (timer) window.clearTimeout(timer); unsub() }
   }, [load])
 
   async function handleCreate(e) {

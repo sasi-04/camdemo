@@ -45,6 +45,7 @@ function createDefaultEntry(cameraId, cameraName = '') {
     lifecycleState: STREAM_STATES.IDLE,
     agentConnected: false,
     cameraOnline: false,
+    statusReceived: false,
     captureRunning: false,
     sourceStreaming: false,
     streamStartedByAdmin: false,
@@ -330,6 +331,7 @@ class CameraStreamManager {
             const patch = {
               agentConnected: Boolean(d.agent_connected),
               cameraOnline: online,
+              statusReceived: true,
               captureRunning: Boolean(d.capture_running ?? d.streaming),
               sourceStreaming: Boolean(d.source_streaming ?? d.streaming),
               streamStartedByAdmin: d.stream_started_by_admin ?? cur.streamStartedByAdmin,
@@ -626,6 +628,7 @@ class CameraStreamManager {
         cameraName: data.camera_name || prev.cameraName,
         streamStartedByAdmin: true,
         cameraOnline: data.is_online ?? prev.cameraOnline,
+        statusReceived: data.is_online !== undefined ? true : prev.statusReceived,
         intentionalStop: false,
       })
       if (!this._sockets.has(cid)) {
@@ -658,6 +661,7 @@ class CameraStreamManager {
       const online = data.is_online !== undefined ? Boolean(data.is_online) : prev.cameraOnline
       this._updateEntry(cid, {
         cameraOnline: online,
+        statusReceived: data.is_online !== undefined ? true : prev.statusReceived,
         captureRunning: data.streaming !== undefined ? Boolean(data.streaming) : prev.captureRunning,
         streamStartedByAdmin: data.stream_started_by_admin !== undefined
           ? Boolean(data.stream_started_by_admin)

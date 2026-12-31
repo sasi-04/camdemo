@@ -262,7 +262,7 @@ def get_inspector_overview(
         seen_cam_ids.add(camera.id)
         t_mode = getattr(camera, "transport_mode", "relay") or "relay"
         sh = camera_health_service.get_camera_stream_health(camera, db=None)
-        online = bool(sh.get("is_online")) if t_mode in ("relay", "simulation") else (camera.is_online is not False)
+        online = bool(sh.get("is_online")) if t_mode in ("relay", "simulation") else bool(getattr(camera, "is_online", False))
         assigned_cameras.append({
             "assignment_id": assignment.id,
             "camera_id": camera.id,

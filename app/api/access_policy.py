@@ -88,6 +88,13 @@ def bulk_update_policies(
         db.rollback()
         raise HTTPException(500, "Unable to save access policies")
 
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "policy.updated",
+        {"parameter_ids": parameter_ids, "role": "admin", "can_edit": data.can_edit},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": f"Admin edit policy updated for {len(parameter_ids)} parameter(s)",
         "updated_count": len(parameter_ids),
@@ -144,6 +151,13 @@ def sync_admin_edit_policies(
         db.rollback()
         raise HTTPException(500, "Unable to save Admin role policies")
 
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "policy.updated",
+        {"editable_parameter_ids": editable_ids, "total_editable": len(editable_ids)},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": f"Admin role policies updated: {len(editable_ids)} parameter(s) editable, {len(all_param_ids) - len(editable_ids)} view-only",
         "editable_parameter_ids": editable_ids,

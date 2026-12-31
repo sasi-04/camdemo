@@ -750,6 +750,11 @@ def create_managed_user(
         db.rollback()
         raise HTTPException(status_code=500, detail="Unable to create user")
 
+    event_bus.publish_event(
+        "user.updated",
+        {"user_id": user.id, "username": user.username, "role": user.role, "action": "created"},
+        roles=["super_admin", "admin"],
+    )
     return {"message": f"User '{user.username}' created successfully", "user": _user_payload(user)}
 
 
@@ -800,6 +805,11 @@ async def update_managed_user(
         stream_token_store.revoke(user_id=user.id)
         await camera_relay_hub.disconnect_user_camera_viewers(user.id)
 
+    event_bus.publish_event(
+        "user.updated",
+        {"user_id": user.id, "username": user.username, "role": user.role, "fields": changed_fields, "action": "updated"},
+        roles=["super_admin", "admin"],
+    )
     return {"message": f"User '{user.username}' updated successfully", "user": _user_payload(user)}
 
 
@@ -827,6 +837,11 @@ async def deactivate_managed_user(
     db.commit()
     stream_token_store.revoke(user_id=user_id)
     await camera_relay_hub.disconnect_user_camera_viewers(user_id)
+    event_bus.publish_event(
+        "user.updated",
+        {"user_id": user.id, "username": user.username, "role": user.role, "is_active": False, "action": "deactivated"},
+        roles=["super_admin", "admin"],
+    )
     return {"message": f"User '{user.username}' deactivated successfully", "id": user.id, "is_active": False}
 
 
@@ -842,6 +857,11 @@ def activate_managed_user(
 
     user.is_active = True
     db.commit()
+    event_bus.publish_event(
+        "user.updated",
+        {"user_id": user.id, "username": user.username, "role": user.role, "is_active": True, "action": "activated"},
+        roles=["super_admin", "admin"],
+    )
     return {"message": f"User '{user.username}' activated successfully", "id": user.id, "is_active": True}
 
 

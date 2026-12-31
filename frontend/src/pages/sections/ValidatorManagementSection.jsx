@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { wsService } from '../../services/wsService'
 import { Plus, RefreshCw } from 'lucide-react'
 import {
   Badge,
@@ -37,27 +38,42 @@ export function ValidatorManagementSection({ readOnly = false, setMessage, setEr
   const [editing, setEditing] = useState(null)
   const [editForm, setEditForm] = useState({ bus_pk: '', serial_number: '', status: 'active' })
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const loadSeqRef = useRef(0)
+
+  const load = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++loadSeqRef.current
+    if (!silent) setLoading(true)
     try {
       const [valRes, busRes] = await Promise.all(
         readOnly
           ? [getAdminFleetValidators({ search, active_only: activeFilter }), getAdminFleetBuses({ limit: 200 })]
           : [getFleetValidators({ search, active_only: activeFilter }), getFleetBuses({ limit: 200 })],
       )
+      if (seq !== loadSeqRef.current) return
       setValidators(valRes.validators || [])
       setTotal(valRes.total ?? 0)
       setBuses(busRes.buses || [])
       setLoadError('')
     } catch (err) {
-      setLoadError(err?.message || 'Unable to load validators.')
+      if (seq !== loadSeqRef.current) return
+      if (!silent) setLoadError(err?.message || 'Unable to load validators.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && !silent) setLoading(false)
     }
   }, [readOnly, search, activeFilter])
 
   useEffect(() => {
-    void load()
+    void load({ silent: false })
+    let timer = null
+    const schedule = () => {
+      if (timer) return
+      timer = window.setTimeout(() => { timer = null; void load({ silent: true }) }, 250)
+    }
+    const unsub = wsService.subscribe((env) => {
+      const ev = env?.event || ''
+      if (ev === 'ws.reconnected' || ev === 'validator.updated' || ev === 'bus.updated' || ev === 'device.updated') schedule()
+    })
+    return () => { if (timer) window.clearTimeout(timer); unsub() }
   }, [load])
 
   async function handleCreate(e) {

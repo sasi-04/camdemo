@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   Bell,
@@ -169,6 +169,12 @@ function SuperAdminDashboard({ session, onLogout }) {
     }
   }
 
+  const clearNoticeFn = data.clearNotice
+  const setMessageFn = data.setMessage
+  const setErrorFn = data.setError
+  const setSuccess = useCallback((msg) => { clearNoticeFn(); setMessageFn(msg) }, [clearNoticeFn, setMessageFn])
+  const setErr = useCallback((msg) => { clearNoticeFn(); setErrorFn(msg) }, [clearNoticeFn, setErrorFn])
+
   if (!isAuthorizedSuperAdmin) {
     return (
       <DashboardLayout
@@ -197,8 +203,6 @@ function SuperAdminDashboard({ session, onLogout }) {
   const section = routeState.section
   const activeTab = tabs[section] || DEFAULT_TABS[section] || null
   const isIndependentSection = section === 'fleet' || (section === 'reports' && activeTab === 'audit')
-  const setSuccess = (msg) => { data.clearNotice(); data.setMessage(msg) }
-  const setErr = (msg) => { data.clearNotice(); data.setError(msg) }
 
   return (
     <DashboardLayout
@@ -519,8 +523,7 @@ function SuperAdminDashboard({ session, onLogout }) {
                   systemMonitoring={data.systemMonitoring}
                   wsStatus={data.wsStatus}
                   onRefresh={async () => {
-                    const fresh = await getSystemMonitoring().catch(() => null)
-                    if (fresh && typeof fresh === 'object') await data.loadDashboard({ silent: true })
+                    await data.loadDashboard({ silent: true })
                   }}
                   onForceRefresh={async () => {
                     await getSystemMonitoring({ force: true }).catch(() => null)
@@ -701,10 +704,13 @@ function SuperAdminDashboard({ session, onLogout }) {
         onClose={() => data.setConfirmDeactivateTarget(null)}
         onConfirm={async () => {
           const target = data.confirmDeactivateTarget
-          data.setConfirmDeactivateTarget(null)
           if (!target) return
-          if (target.type === 'camera') await data.toggleCameraStream(target.item)
-          else await data.toggleUserActive(target.item)
+          try {
+            if (target.type === 'camera') await data.toggleCameraStream(target.item)
+            else await data.toggleUserActive(target.item)
+          } finally {
+            data.setConfirmDeactivateTarget(null)
+          }
         }}
       />
     </DashboardLayout>

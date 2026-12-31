@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppShell } from '../components/layout/AppShell'
 import { useAllCameraStreams } from '../context/CameraStreamContext'
+import { cameraStreamManager } from '../services/cameraStreamManager'
 import { usePreferences } from '../context/PreferencesContext'
 import { DisconnectedBanner, StatusIndicator } from '../components/ui'
 import { validatePasswordPolicy } from '../config/passwordPolicy'
@@ -13,6 +14,7 @@ import {
   getInspectorOverview,
   getInspectorProcessingResults,
   getMyCameras,
+  refreshAccessTokenForWs,
   resetAssignedCameraParameterOverride,
   updateAssignedCameraParameter,
   updateAssignedCameraResolution,
@@ -30,7 +32,8 @@ import { InspectorProfileView } from './inspector/InspectorProfileView'
 import '../styles/parameter-management.css'
 import '../styles/user-portal.css'
 
-const LIVE_SYNC_INTERVAL_MS = 3000
+const LIVE_SYNC_FALLBACK_INTERVAL_MS = 3000
+const LIVE_SYNC_CONNECTED_INTERVAL_MS = 30000
 const SLIDER_DEBOUNCE_MS = 350
 
 function UserDashboard({ session, onLogout }) {
@@ -59,6 +62,10 @@ function UserDashboard({ session, onLogout }) {
   const routeRef = useRef(routeState)
   const selectedCameraRef = useRef(selectedCamera)
   const syncInFlightRef = useRef(false)
+  const queuedSilentSyncRef = useRef(false)
+  const mountedRef = useRef(true)
+  const wsStatusRef = useRef(wsStatus)
+  const lastVisibilitySyncRef = useRef(0)
   const cameraViewVersionRef = useRef(0)
   const confirmedValuesRef = useRef(new Map())
   const debounceTimersRef = useRef(new Map())
@@ -70,6 +77,7 @@ function UserDashboard({ session, onLogout }) {
   routeRef.current = routeState
   selectedCameraRef.current = selectedCamera
   camerasRef.current = cameras
+  wsStatusRef.current = wsStatus
 
   const clearPendingTimers = useCallback(() => {
     for (const timer of debounceTimersRef.current.values()) {
@@ -88,9 +96,13 @@ function UserDashboard({ session, onLogout }) {
     confirmedValuesRef.current = nextMap
   }, [])
 
-  const clearRevokedCamera = useCallback((cameraName, noticeMessage) => {
+  const clearRevokedCamera = useCallback((cameraName, noticeMessage, cameraId = null) => {
     cameraViewVersionRef.current += 1
     clearPendingTimers()
+    const targetId = cameraId ?? selectedCameraRef.current?.camera_id
+    if (targetId != null) {
+      void Promise.resolve(cameraStreamManager.stopStream(Number(targetId))).catch(() => {})
+    }
     setSelectedCamera(null)
     setParameters([])
     setHistoryRows([])
@@ -182,7 +194,10 @@ function UserDashboard({ session, onLogout }) {
   }, [clearRevokedCamera, setConfirmedFromList])
 
   const syncUserState = useCallback(async ({ silent = false } = {}) => {
-    if (syncInFlightRef.current) return
+    if (syncInFlightRef.current) {
+      if (silent) queuedSilentSyncRef.current = true
+      return
+    }
     syncInFlightRef.current = true
     if (!silent) {
       setLoading(true)
@@ -269,22 +284,58 @@ function UserDashboard({ session, onLogout }) {
       }
     } finally {
       syncInFlightRef.current = false
-      if (!silent) {
+      if (!silent && mountedRef.current) {
         setLoading(false)
+      }
+      if (queuedSilentSyncRef.current) {
+        queuedSilentSyncRef.current = false
+        if (mountedRef.current) {
+          void syncUserState({ silent: true })
+        }
       }
     }
   }, [clearRevokedCamera, loadCameraParameters])
 
   useEffect(() => {
+    mountedRef.current = true
     void syncUserState({ silent: false })
 
     const triggerSilentSync = () => {
-      if (document.visibilityState === 'visible') {
-        void syncUserState({ silent: true })
-      }
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastVisibilitySyncRef.current < 1000) return
+      lastVisibilitySyncRef.current = now
+      void syncUserState({ silent: true })
     }
 
-    const timerId = window.setInterval(triggerSilentSync, LIVE_SYNC_INTERVAL_MS)
+    let pollTimer = null
+    const scheduleNextPoll = () => {
+      const interval = wsStatusRef.current === 'connected'
+        ? LIVE_SYNC_CONNECTED_INTERVAL_MS
+        : LIVE_SYNC_FALLBACK_INTERVAL_MS
+      pollTimer = window.setTimeout(() => {
+        if (!mountedRef.current) return
+        if (document.visibilityState === 'visible') {
+          void syncUserState({ silent: true })
+        }
+        scheduleNextPoll()
+      }, interval)
+    }
+    scheduleNextPoll()
+
+    let wsSyncTimer = null
+    let wsSyncDelay = 250
+    const scheduleWsSync = (delayMs = 250) => {
+      if (wsSyncTimer && delayMs >= wsSyncDelay) return
+      if (wsSyncTimer) window.clearTimeout(wsSyncTimer)
+      wsSyncDelay = delayMs
+      wsSyncTimer = window.setTimeout(() => {
+        wsSyncTimer = null
+        wsSyncDelay = 250
+        if (mountedRef.current) void syncUserState({ silent: true })
+      }, delayMs)
+    }
+
     window.addEventListener('focus', triggerSilentSync)
     document.addEventListener('visibilitychange', triggerSilentSync)
     const onPopState = () => setRouteState(resolveInspectorSection(window.location.pathname))
@@ -368,28 +419,56 @@ function UserDashboard({ session, onLogout }) {
         return
       }
 
+      if (ev === 'passenger.validation.created') {
+        scheduleWsSync(1500)
+        return
+      }
+
       if (
         ev === 'ws.reconnected' ||
         ev === 'camera.status' ||
-        ev === 'camera.created' ||
         ev === 'camera.updated' ||
+        ev === 'camera.bus_assigned' ||
         ev === 'camera.assignment_changed' ||
         ev === 'parameter.assignment_changed' ||
-        ev === 'camera.permissions_updated'
+        ev === 'camera.permissions_updated' ||
+        ev === 'feds.selection.updated' ||
+        ev === 'inspector.assignment_changed' ||
+        ev === 'route.updated' ||
+        ev === 'bus.updated' ||
+        ev === 'jetson.updated' ||
+        ev === 'validator.updated'
       ) {
-        void syncUserState({ silent: true })
+        scheduleWsSync(250)
       }
     })
+    const onTokenRefreshed = (ev) => {
+      const nextToken = ev?.detail?.access_token
+      if (nextToken) wsService.reconnectWithToken(nextToken)
+    }
+    const onWsAuthFailed = () => {
+      void refreshAccessTokenForWs().then((nextToken) => {
+        if (mountedRef.current && nextToken) {
+          wsService.reconnectWithToken(nextToken)
+        }
+      })
+    }
+    window.addEventListener('auth-token-refreshed', onTokenRefreshed)
+    window.addEventListener('ws-auth-failed', onWsAuthFailed)
     if (token) {
       wsService.connect(token)
     }
 
     return () => {
+      mountedRef.current = false
+      queuedSilentSyncRef.current = false
+      if (wsSyncTimer) window.clearTimeout(wsSyncTimer)
+      if (pollTimer) window.clearTimeout(pollTimer)
+      window.removeEventListener('auth-token-refreshed', onTokenRefreshed)
+      window.removeEventListener('ws-auth-failed', onWsAuthFailed)
       unsubStatus()
       unsubEvents()
       wsService.disconnect()
-      clearPendingTimers()
-      window.clearInterval(timerId)
       window.removeEventListener('focus', triggerSilentSync)
       document.removeEventListener('visibilitychange', triggerSilentSync)
       window.removeEventListener('popstate', onPopState)
@@ -409,17 +488,19 @@ function UserDashboard({ session, onLogout }) {
     const activeCam = selectedCameraRef.current
     if (!activeCam) return
     const pid = Number(parameter.parameter_id)
+    const camId = Number(activeCam.camera_id)
     const stateKey = String(pid)
-    const seq = (paramSeqRef.current.get(stateKey) || 0) + 1
-    paramSeqRef.current.set(stateKey, seq)
+    const seqKey = `${camId}:${pid}`
+    const seq = (paramSeqRef.current.get(seqKey) || 0) + 1
+    paramSeqRef.current.set(seqKey, seq)
     pendingParamIdsRef.current.add(pid)
     setParamStates((prev) => ({
       ...prev,
       [stateKey]: { status: 'pending', error: '', retryValue: targetValue },
     }))
     try {
-      const res = await updateAssignedCameraParameter(activeCam.camera_id, pid, targetValue)
-      if (paramSeqRef.current.get(stateKey) !== seq) return
+      const res = await updateAssignedCameraParameter(camId, pid, targetValue)
+      if (paramSeqRef.current.get(seqKey) !== seq || Number(selectedCameraRef.current?.camera_id) !== camId) return
       const confirmed = res.confirmed_value !== undefined ? res.confirmed_value : res.new_value
       confirmedValuesRef.current.set(stateKey, confirmed)
       confirmedValuesRef.current.set(parameter.key, confirmed)
@@ -457,7 +538,7 @@ function UserDashboard({ session, onLogout }) {
         setInspectorHistory(allHist.history)
       }
     } catch (err) {
-      if (paramSeqRef.current.get(stateKey) !== seq) return
+      if (paramSeqRef.current.get(seqKey) !== seq || Number(selectedCameraRef.current?.camera_id) !== camId) return
       pendingParamIdsRef.current.delete(pid)
       const prevConfirmed = err?.data?.confirmed_value !== undefined
         ? err.data.confirmed_value
@@ -511,8 +592,10 @@ function UserDashboard({ session, onLogout }) {
     if (!activeCam) return
     const wId = Number(widthParam.parameter_id)
     const hId = Number(heightParam.parameter_id)
-    const seq = (paramSeqRef.current.get('resolution') || 0) + 1
-    paramSeqRef.current.set('resolution', seq)
+    const camId = Number(activeCam.camera_id)
+    const seqKey = `${camId}:resolution`
+    const seq = (paramSeqRef.current.get(seqKey) || 0) + 1
+    paramSeqRef.current.set(seqKey, seq)
     pendingParamIdsRef.current.add(wId)
     pendingParamIdsRef.current.add(hId)
     setParamStates((prev) => ({
@@ -520,8 +603,8 @@ function UserDashboard({ session, onLogout }) {
       resolution: { status: 'pending', error: '', retryValue: { width, height } },
     }))
     try {
-      const res = await updateAssignedCameraResolution(activeCam.camera_id, width, height)
-      if (paramSeqRef.current.get('resolution') !== seq) return
+      const res = await updateAssignedCameraResolution(camId, width, height)
+      if (paramSeqRef.current.get(seqKey) !== seq || Number(selectedCameraRef.current?.camera_id) !== camId) return
       const cw = Number(res.width)
       const ch = Number(res.height)
       confirmedValuesRef.current.set(String(wId), cw)
@@ -544,7 +627,7 @@ function UserDashboard({ session, onLogout }) {
         setHistoryRows(hist.history || [])
       }
     } catch (err) {
-      if (paramSeqRef.current.get('resolution') !== seq) return
+      if (paramSeqRef.current.get(seqKey) !== seq || Number(selectedCameraRef.current?.camera_id) !== camId) return
       pendingParamIdsRef.current.delete(wId)
       pendingParamIdsRef.current.delete(hId)
       setParamStates((prev) => ({
@@ -562,13 +645,25 @@ function UserDashboard({ session, onLogout }) {
     const activeCam = selectedCameraRef.current
     if (!activeCam) return
     const pid = Number(parameter.parameter_id)
+    const camId = Number(activeCam.camera_id)
     const stateKey = String(pid)
+    const seqKey = `${camId}:${pid}`
+    const pendingTimer = debounceTimersRef.current.get(pid)
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer)
+      debounceTimersRef.current.delete(pid)
+    }
+    const seq = (paramSeqRef.current.get(seqKey) || 0) + 1
+    paramSeqRef.current.set(seqKey, seq)
+    pendingParamIdsRef.current.add(pid)
     setParamStates((prev) => ({
       ...prev,
       [stateKey]: { status: 'pending', error: '' },
     }))
     try {
-      const res = await resetAssignedCameraParameterOverride(activeCam.camera_id, pid)
+      const res = await resetAssignedCameraParameterOverride(camId, pid)
+      if (paramSeqRef.current.get(seqKey) !== seq || Number(selectedCameraRef.current?.camera_id) !== camId) return
+      pendingParamIdsRef.current.delete(pid)
       confirmedValuesRef.current.set(stateKey, res.value)
       confirmedValuesRef.current.set(parameter.key, res.value)
       setParameters((prev) => prev.map((item) => (
@@ -580,7 +675,19 @@ function UserDashboard({ session, onLogout }) {
         ...prev,
         [stateKey]: { status: 'applied', error: '', ts: Date.now() },
       }))
+      const [hist, allHist] = await Promise.all([
+        getCameraConfigurationHistory(camId, 25).catch(() => null),
+        getInspectorHistory(50).catch(() => null),
+      ])
+      if (hist && Number(selectedCameraRef.current?.camera_id) === camId) {
+        setHistoryRows(hist.history || [])
+      }
+      if (allHist && Array.isArray(allHist.history)) {
+        setInspectorHistory(allHist.history)
+      }
     } catch (err) {
+      if (paramSeqRef.current.get(seqKey) !== seq || Number(selectedCameraRef.current?.camera_id) !== camId) return
+      pendingParamIdsRef.current.delete(pid)
       setParamStates((prev) => ({
         ...prev,
         [stateKey]: { status: 'failed', error: err.message || 'Unable to reset override' },

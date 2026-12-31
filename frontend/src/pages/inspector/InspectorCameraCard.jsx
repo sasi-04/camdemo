@@ -23,7 +23,7 @@ export function InspectorCameraCard({
 }) {
   const camId = Number(camera.camera_id)
   const entry = streamMap[camId] || null
-  const online = Boolean(entry?.cameraOnline ?? isCameraTrulyOnline(camera))
+  const online = Boolean(entry?.statusReceived ? entry.cameraOnline : isCameraTrulyOnline(camera))
   const adminStreamActive = isAdminStreaming(camera, streamMap)
   const isActuallyLive = entry?.lifecycleState === STREAM_STATES.STREAMING
   const fps = entry?.actualFps ?? camera.stream_health?.capture_fps

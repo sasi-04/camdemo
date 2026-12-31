@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { wsService } from '../../services/wsService'
 import { Info, Plus, RefreshCw } from 'lucide-react'
 import {
   Badge,
@@ -72,28 +73,43 @@ export function JetsonManagementSection({ readOnly = false, setMessage, setError
   })
   const [diagJetson, setDiagJetson] = useState(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const loadSeqRef = useRef(0)
+
+  const load = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++loadSeqRef.current
+    if (!silent) setLoading(true)
     try {
       const [jetRes, busRes, valRes] = await Promise.all(
         readOnly
           ? [getAdminFleetJetsons({ search, active_only: activeFilter }), getAdminFleetBuses({ limit: 200 }), getAdminFleetValidators({ limit: 200 })]
           : [getFleetJetsons({ search, active_only: activeFilter }), getFleetBuses({ limit: 200 }), getFleetValidators({ limit: 200 })],
       )
+      if (seq !== loadSeqRef.current) return
       setJetsons(jetRes.jetsons || [])
       setTotal(jetRes.total ?? 0)
       setBuses(busRes.buses || [])
       setValidators(valRes.validators || [])
       setLoadError('')
     } catch (err) {
-      setLoadError(err?.message || 'Unable to load Jetson devices.')
+      if (seq !== loadSeqRef.current) return
+      if (!silent) setLoadError(err?.message || 'Unable to load Jetson devices.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && !silent) setLoading(false)
     }
   }, [readOnly, search, activeFilter])
 
   useEffect(() => {
-    void load()
+    void load({ silent: false })
+    let timer = null
+    const schedule = () => {
+      if (timer) return
+      timer = window.setTimeout(() => { timer = null; void load({ silent: true }) }, 250)
+    }
+    const unsub = wsService.subscribe((env) => {
+      const ev = env?.event || ''
+      if (ev === 'ws.reconnected' || ev === 'jetson.updated' || ev === 'bus.updated' || ev === 'validator.updated' || ev === 'camera.status' || ev === 'device.updated') schedule()
+    })
+    return () => { if (timer) window.clearTimeout(timer); unsub() }
   }, [load])
 
   const validatorsForBus = (busPk) =>

@@ -156,13 +156,16 @@ class CameraRelayHub:
             except Exception:
                 pass
         logger.info("Camera agent connected | agent_id=%s", agent_id)
+        await self._sync_matching_jetson_connectivity_async(agent_id, "online")
 
     async def unregister_agent(self, ws: WebSocket) -> list[int]:
         """Clear agent reference only if `ws` is the active agent socket; return affected camera IDs."""
         affected: list[int] = []
+        agent_id = ""
         async with self._lock:
             if self._agent_ws is not ws:
                 return []
+            agent_id = str(self._agent_id or "")
             self._agent_ws = None
             for cid, state in self._cameras.items():
                 if state.camera_connected or state.latest_jpeg is not None:
@@ -179,12 +182,78 @@ class CameraRelayHub:
             self._discovered_devices.clear()
             self._discovered_onvif_devices.clear()
         logger.warning("Camera agent disconnected; marked %d relay camera(s) offline", len(affected))
+        if agent_id:
+            await self._sync_matching_jetson_connectivity_async(agent_id, "offline")
         return affected
+
+    async def _sync_matching_jetson_connectivity_async(self, agent_id: str, status_value: str) -> None:
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._sync_matching_jetson_connectivity, agent_id, status_value)
+
+    def _sync_matching_jetson_connectivity(self, agent_id: str, status_value: str) -> None:
+        """Update JetsonDevice connectivity ONLY when a real registered row matches agent_id."""
+        cleaned = str(agent_id or "").strip()
+        if not cleaned:
+            return
+        try:
+            from app.db.database import SessionLocal
+            from app.models.inspector_fleet_assignment import InspectorBusAssignment
+            from app.models.jetson_device import JetsonDevice
+            from app.services import event_bus
+
+            db = SessionLocal()
+            try:
+                jet = (
+                    db.query(JetsonDevice)
+                    .filter(JetsonDevice.jetson_device_id == cleaned)
+                    .first()
+                )
+                if jet is None:
+                    return
+                jet.connectivity_status = status_value
+                jet.last_heartbeat_at = datetime.now(timezone.utc)
+                db.commit()
+                assigned_uids: list[int] = []
+                if jet.bus_id is not None:
+                    assigned_uids = [
+                        int(row.user_id)
+                        for row in db.query(InspectorBusAssignment.user_id)
+                        .filter(
+                            InspectorBusAssignment.bus_id == jet.bus_id,
+                            InspectorBusAssignment.status == "allocated",
+                        )
+                        .all()
+                    ]
+                event_bus.publish_event(
+                    "jetson.updated",
+                    {
+                        "jetson_id": jet.id,
+                        "jetson_device_id": jet.jetson_device_id,
+                        "bus_pk": jet.bus_id,
+                        "connectivity_status": jet.connectivity_status,
+                        "is_active": jet.is_active,
+                    },
+                    roles=["super_admin", "admin", "user"] if assigned_uids else ["super_admin", "admin"],
+                    notify_user_ids=assigned_uids or None,
+                )
+            finally:
+                db.close()
+        except Exception:
+            logger.debug("Unable to sync Jetson connectivity for agent_id=%s", cleaned, exc_info=True)
 
     def record_agent_heartbeat(self, *, agent_version: Optional[str] = None) -> None:
         self._agent_last_heartbeat_at = _utc_now_iso()
         if agent_version:
             self._agent_version = str(agent_version)[:40]
+        now_mono = time.monotonic()
+        last_sync = getattr(self, "_last_jetson_hb_sync_mono", 0.0)
+        if self._agent_id and (now_mono - last_sync) >= 30.0:
+            self._last_jetson_hb_sync_mono = now_mono
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._sync_matching_jetson_connectivity_async(self._agent_id, "online"))
+            except RuntimeError:
+                self._sync_matching_jetson_connectivity(self._agent_id, "online")
 
     def set_agent_error(self, message: Optional[str]) -> None:
         self._agent_last_error = str(message)[:255] if message else None

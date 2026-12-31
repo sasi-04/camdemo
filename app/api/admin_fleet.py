@@ -293,6 +293,13 @@ def admin_update_camera_cf_hostname(
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Unable to save tunnel hostname")
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "camera.updated",
+        {"camera_id": cam.id, "cf_hostname": cam.cf_hostname},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": (
             f"Tunnel hostname updated to '{validated}'."
@@ -456,12 +463,22 @@ def admin_assign_inspector_route(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    return admin_operations_service.assign_inspector_route(
+    from app.services import event_bus
+
+    res = admin_operations_service.assign_inspector_route(
         db,
         user_id=data.user_id,
         route_pk=data.route_pk,
         actor_user_id=admin.id,
     )
+    event_bus.publish_event(
+        "inspector.assignment_changed",
+        {"user_id": data.user_id, "route_pk": data.route_pk, "action": "route_assigned"},
+        roles=["super_admin", "admin", "user"],
+        target_user_id=data.user_id,
+        notify_user_ids=[data.user_id],
+    )
+    return res
 
 
 @router.get("/users/{user_id}/resource-hierarchy")
@@ -499,7 +516,15 @@ async def admin_revoke_inspector_route(
             {"camera_id": cid, "user_id": user_id, "status": "revoked"},
             roles=["super_admin", "admin", "user"],
             target_user_id=user_id,
+            notify_user_ids=[user_id],
         )
+    event_bus.publish_event(
+        "inspector.assignment_changed",
+        {"user_id": user_id, "route_pk": route_pk, "action": "route_revoked"},
+        roles=["super_admin", "admin", "user"],
+        target_user_id=user_id,
+        notify_user_ids=[user_id],
+    )
     return res
 
 
@@ -509,12 +534,22 @@ def admin_assign_inspector_bus(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    return admin_operations_service.assign_inspector_bus(
+    from app.services import event_bus
+
+    res = admin_operations_service.assign_inspector_bus(
         db,
         user_id=data.user_id,
         bus_pk=data.bus_pk,
         actor_user_id=admin.id,
     )
+    event_bus.publish_event(
+        "inspector.assignment_changed",
+        {"user_id": data.user_id, "bus_pk": data.bus_pk, "action": "bus_assigned"},
+        roles=["super_admin", "admin", "user"],
+        target_user_id=data.user_id,
+        notify_user_ids=[data.user_id],
+    )
+    return res
 
 
 @router.delete("/inspector-assignments/buses/{user_id}/{bus_pk}")
@@ -542,7 +577,15 @@ async def admin_revoke_inspector_bus(
             {"camera_id": cid, "user_id": user_id, "status": "revoked"},
             roles=["super_admin", "admin", "user"],
             target_user_id=user_id,
+            notify_user_ids=[user_id],
         )
+    event_bus.publish_event(
+        "inspector.assignment_changed",
+        {"user_id": user_id, "bus_pk": bus_pk, "action": "bus_revoked"},
+        roles=["super_admin", "admin", "user"],
+        target_user_id=user_id,
+        notify_user_ids=[user_id],
+    )
     return res
 
 

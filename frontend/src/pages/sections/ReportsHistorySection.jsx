@@ -48,6 +48,8 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
   const [page, setPage] = useState(1)
   const [serverData, setServerData] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportNotice, setExportNotice] = useState('')
   const reqIdRef = useRef(0)
 
   const fetchReports = useCallback(async ({ silent = false } = {}) => {
@@ -143,25 +145,63 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
     return { total: fallbackRows.length, valid_count, invalid_count, single_count, group_count }
   }, [serverData, fallbackRows])
 
-  function handleExportCsv() {
-    const headers = ['id', 'bus_id', 'username', 'passenger_name', 'ticket_count', 'status_code', 'is_valid', 'validation_reason', 'message_id', 'received_at']
-    const lines = [
-      headers.join(','),
-      ...rows.map((row) =>
-        headers
-          .map((h) => escapeCsvCell(h === 'ticket_count' ? row.ticket_count ?? getTicketCount(row.raw_payload) : row[h]))
-          .join(',')
-      ),
-    ]
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `passenger_validations_${timeRange}_${new Date().toISOString().slice(0, 10)}.csv`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
+  async function handleExportCsv() {
+    if (exporting) return
+    setExporting(true)
+    setExportNotice('')
+    let exportRows = rows
+    const snapshotTo = new Date().toISOString()
+    try {
+      if (serverData && totalCount > rows.length) {
+        const allItems = []
+        const pageSize = 100
+        const maxRows = Math.min(totalCount, 1000)
+        const pages = Math.ceil(maxRows / pageSize)
+        try {
+          for (let p = 1; p <= pages; p += 1) {
+            const res = await getPassengerValidationsPaged({
+              page: p,
+              limit: pageSize,
+              bus_id: busFilter.trim(),
+              search: userFilter.trim(),
+              is_valid: outcomeFilter === 'all' ? '' : outcomeFilter === 'valid',
+              ticket_type: ticketType,
+              time_range: timeRange,
+              date_to: snapshotTo,
+            })
+            const batch = Array.isArray(res?.items) ? res.items : []
+            allItems.push(...batch)
+            if (batch.length < pageSize) break
+          }
+          if (allItems.length > 0) exportRows = allItems
+          if (totalCount > 1000) {
+            setExportNotice(`Exported the latest 1,000 of ${totalCount} matching rows. Narrow filters to export older records.`)
+          }
+        } catch {
+          setExportNotice(`Full export failed; exported only the ${rows.length} currently loaded rows.`)
+        }
+      }
+      const headers = ['id', 'bus_id', 'username', 'passenger_name', 'ticket_count', 'status_code', 'is_valid', 'validation_reason', 'message_id', 'received_at']
+      const lines = [
+        headers.join(','),
+        ...exportRows.map((row) =>
+          headers
+            .map((h) => escapeCsvCell(h === 'ticket_count' ? row.ticket_count ?? getTicketCount(row.raw_payload) : row[h]))
+            .join(',')
+        ),
+      ]
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `passenger_validations_${timeRange}_${new Date().toISOString().slice(0, 10)}.csv`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+    } finally {
+      setExporting(false)
+    }
   }
 
   const metrics = queueStatus?.metrics || {}
@@ -184,13 +224,20 @@ export function ReportsHistorySection({ validations = [], queueStatus, onRefresh
               <RefreshCw size={13} aria-hidden="true" />
               <span>Refresh</span>
             </Button>
-            <Button variant="primary" size="sm" disabled={rows.length === 0} onClick={handleExportCsv}>
+            <Button variant="primary" size="sm" disabled={rows.length === 0 || exporting} onClick={handleExportCsv}>
               <Download size={13} aria-hidden="true" />
-              <span>Export CSV</span>
+              <span>{exporting ? 'Exporting...' : 'Export CSV'}</span>
             </Button>
           </div>
         }
       />
+
+      {exportNotice && (
+        <div className="admin-alert" role="status">
+          {exportNotice}
+          <button type="button" onClick={() => setExportNotice('')}>×</button>
+        </div>
+      )}
 
       <div className="ui-kpi-grid">
         <MetricCard label="Total Passengers" value={summary.total} />

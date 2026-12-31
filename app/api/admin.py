@@ -440,6 +440,7 @@ async def block_user_camera(
         {"camera_id": camera_id, "user_id": user_id, "status": "blocked"},
         roles=["super_admin", "admin", "user"],
         target_user_id=user_id,
+        notify_user_ids=[user_id],
     )
 
     return {
@@ -569,6 +570,7 @@ async def revoke_user_camera(
         {"camera_id": camera_id, "user_id": user_id, "status": "revoked"},
         roles=["super_admin", "admin", "user"],
         target_user_id=user_id,
+        notify_user_ids=[user_id],
     )
 
     return {
@@ -767,6 +769,11 @@ def create_managed_user_by_admin(
     )
     db.commit()
     db.refresh(user)
+    event_bus.publish_event(
+        "user.updated",
+        {"user_id": user.id, "username": user.username, "role": user.role, "action": "created"},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": f"User '{user.username}' created successfully",
         "user": serialize_user(user),
@@ -810,6 +817,11 @@ async def update_managed_user_by_admin(
     if "password_reset" in changed_fields:
         stream_token_store.revoke(user_id=target.id)
         await camera_relay_hub.disconnect_user_camera_viewers(target.id)
+    event_bus.publish_event(
+        "user.updated",
+        {"user_id": target.id, "username": target.username, "role": target.role, "fields": changed_fields, "action": "updated"},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": f"User '{target.username}' updated successfully",
         "user": serialize_user(target),
@@ -848,6 +860,11 @@ async def set_managed_user_active_by_admin(
     if not target.is_active:
         await camera_relay_hub.disconnect_user_camera_viewers(target.id)
         stream_token_store.revoke(user_id=target.id)
+    event_bus.publish_event(
+        "user.updated",
+        {"user_id": target.id, "username": target.username, "role": target.role, "is_active": target.is_active, "action": "status_changed"},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": f"User '{target.username}' {'activated' if target.is_active else 'deactivated'} successfully",
         "user_id": target.id,
@@ -881,6 +898,11 @@ async def delete_managed_user_by_admin(
     )
     db.delete(target)
     db.commit()
+    event_bus.publish_event(
+        "user.updated",
+        {"user_id": user_id, "username": deleted_username, "role": deleted_role, "action": "deleted"},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": f"User '{deleted_username}' deleted successfully",
         "deleted_user_id": user_id,

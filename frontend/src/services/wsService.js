@@ -106,7 +106,8 @@ class WebSocketClientService {
 
     ws.onopen = () => {
       if (this.socket !== ws) return
-      const wasReconnect = this.reconnectAttempts > 0
+      const wasReconnect = this.reconnectAttempts > 0 || Boolean(this._forceReconnectEvent)
+      this._forceReconnectEvent = false
       this.reconnectAttempts = 0
       this._setStatus('connected')
 
@@ -149,10 +150,27 @@ class WebSocketClientService {
       // 4401 / 4403 indicate auth/deactivated failures — do not spin reconnect
       if (!this.shouldReconnect || event.code === 4401 || event.code === 4403) {
         this._setStatus('disconnected')
+        if (this.shouldReconnect && event.code === 4401) {
+          window.dispatchEvent(new CustomEvent('ws-auth-failed', { detail: { code: event.code } }))
+        }
         return
       }
       this._scheduleReconnect()
     }
+  }
+
+  reconnectWithToken(nextToken) {
+    if (!nextToken || !this.shouldReconnect) return
+    if (
+      this.token === nextToken &&
+      this.socket &&
+      (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)
+    ) {
+      return
+    }
+    this._forceReconnectEvent = true
+    this.reconnectAttempts = 0
+    this.connect(nextToken)
   }
 
   _scheduleReconnect() {

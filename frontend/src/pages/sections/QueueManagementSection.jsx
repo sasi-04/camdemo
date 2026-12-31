@@ -317,8 +317,11 @@ export function QueueManagementSection({
         onConfirm={async () => {
           if (!confirmItem) return
           const target = confirmItem
-          setConfirmItem(null)
-          await onReprocessDlq(target.dlq_id)
+          try {
+            await onReprocessDlq(target.dlq_id)
+          } finally {
+            setConfirmItem(null)
+          }
         }}
       >
         {confirmItem && (
@@ -343,8 +346,11 @@ export function QueueManagementSection({
         onClose={() => setConfirmWorkerAction(null)}
         onConfirm={async () => {
           const action = confirmWorkerAction
-          setConfirmWorkerAction(null)
-          await onToggleWorkerPause?.(action === 'pause')
+          try {
+            await onToggleWorkerPause?.(action === 'pause')
+          } finally {
+            setConfirmWorkerAction(null)
+          }
         }}
       />
     </div>

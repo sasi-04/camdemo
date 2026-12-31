@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { wsService } from '../../services/wsService'
 import {
   allocateCamerasToUser,
   assignAdminInspectorBus,
@@ -41,24 +42,37 @@ export function UserCameraAllocationSection({
   const [checkedLegacyCameraIds, setCheckedLegacyCameraIds] = useState([])
   const [selectedCameraForPerms, setSelectedCameraForPerms] = useState('')
   const [draftPermissions, setDraftPermissions] = useState({})
+  const [draftDirty, setDraftDirty] = useState(false)
   const [confirmAction, setConfirmAction] = useState(null)
 
   const isWorking = working || busy
 
-  const loadHierarchy = useCallback(async (userId) => {
+  const loadSeqRef = useRef(0)
+  const draftDirtyRef = useRef(false)
+  const lastDraftCamRef = useRef('')
+
+  const loadHierarchy = useCallback(async (userId, { silent = false } = {}) => {
+    const seq = ++loadSeqRef.current
     if (!userId) {
       setHierarchy(null)
+      draftDirtyRef.current = false
+      setDraftDirty(false)
       return
     }
-    setLoading(true)
-    setError('')
+    if (!silent) {
+      setLoading(true)
+      setError('')
+    }
     try {
       const data = await getUserResourceHierarchy(userId)
+      if (seq !== loadSeqRef.current) return
       setHierarchy(data)
-      setSelectedRouteToAdd('')
-      setSelectedBusToAdd('')
-      setCheckedCameraIds([])
-      setCheckedLegacyCameraIds([])
+      if (!silent) {
+        setSelectedRouteToAdd('')
+        setSelectedBusToAdd('')
+        setCheckedCameraIds([])
+        setCheckedLegacyCameraIds([])
+      }
       setSelectedBusForCameras((prev) => {
         if (prev && (data.assigned_buses || []).some((b) => String(b.bus_pk) === String(prev))) {
           return prev
@@ -74,14 +88,47 @@ export function UserCameraAllocationSection({
         return firstAlloc ? String(firstAlloc.camera_id) : ''
       })
     } catch (err) {
-      setError(err?.message || 'Unable to load user resource hierarchy.')
+      if (seq !== loadSeqRef.current) return
+      if (!silent) setError(err?.message || 'Unable to load user resource hierarchy.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && !silent) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    void loadHierarchy(selectedUser)
+    void loadHierarchy(selectedUser, { silent: false })
+    if (!selectedUser) return undefined
+    let timer = null
+    const schedule = () => {
+      if (timer) return
+      timer = window.setTimeout(() => {
+        timer = null
+        void loadHierarchy(selectedUser, { silent: true })
+      }, 250)
+    }
+    const unsub = wsService.subscribe((env) => {
+      const ev = env?.event || ''
+      const targetUid = env?.data?.user_id
+      if (targetUid !== undefined && Number(targetUid) !== Number(selectedUser)) {
+        return
+      }
+      if (
+        ev === 'ws.reconnected' ||
+        ev === 'inspector.assignment_changed' ||
+        ev === 'camera.assignment_changed' ||
+        ev === 'camera.permissions_updated' ||
+        ev === 'camera.bus_assigned' ||
+        ev === 'camera.deleted' ||
+        ev === 'route.updated' ||
+        ev === 'bus.updated'
+      ) {
+        schedule()
+      }
+    })
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      unsub()
+    }
   }, [selectedUser, loadHierarchy])
 
   const activePermCamera = useMemo(() => {
@@ -92,25 +139,44 @@ export function UserCameraAllocationSection({
   }, [hierarchy, selectedCameraForPerms])
 
   useEffect(() => {
+    const camKey = `${selectedUser}:${selectedCameraForPerms}`
+    const camChanged = lastDraftCamRef.current !== camKey
     if (!activePermCamera) {
+      lastDraftCamRef.current = camKey
+      draftDirtyRef.current = false
+      setDraftDirty(false)
       setDraftPermissions({})
       return
     }
+    // Preserve unsaved permission drafts across silent WS hierarchy refreshes.
+    if (!camChanged && draftDirtyRef.current) {
+      return
+    }
+    lastDraftCamRef.current = camKey
+    draftDirtyRef.current = false
+    setDraftDirty(false)
     const next = {}
     for (const p of activePermCamera.parameters || []) {
       next[p.parameter_id] = p.access_level || 'none'
     }
     setDraftPermissions(next)
-  }, [activePermCamera])
+  }, [activePermCamera, selectedUser, selectedCameraForPerms])
 
-  async function runMutation(fn, okMsg) {
+  async function runMutation(fn, okMsg, { clearDraft = false } = {}) {
     setBusy(true)
     setError('')
     setSuccess('')
     try {
       const res = await fn()
       setSuccess(res?.message || okMsg)
-      await loadHierarchy(selectedUser)
+      if (clearDraft) {
+        draftDirtyRef.current = false
+        setDraftDirty(false)
+      }
+      await loadHierarchy(selectedUser, { silent: true })
+      if (typeof onLoadAuditLogs === 'function') {
+        void Promise.resolve(onLoadAuditLogs()).catch(() => {})
+      }
     } catch (err) {
       setError(err?.message || 'Operation failed.')
     } finally {
@@ -136,6 +202,7 @@ export function UserCameraAllocationSection({
           ? saveBulkCameraPermissions(Number(selectedUser), Number(activePermCamera.camera_id), items)
           : saveBulkAdminCameraPermissions(Number(selectedUser), Number(activePermCamera.camera_id), items),
       'Camera parameter permissions saved.',
+      { clearDraft: true },
     )
   }
 
@@ -563,12 +630,14 @@ export function UserCameraAllocationSection({
                                 type="button"
                                 className={(draftPermissions[param.parameter_id] || 'none') === lvl ? 'primary-action' : 'cc-secondary-button'}
                                 disabled={isWorking}
-                                onClick={() =>
+                                onClick={() => {
+                                  draftDirtyRef.current = true
+                                  setDraftDirty(true)
                                   setDraftPermissions((prev) => ({
                                     ...prev,
                                     [param.parameter_id]: lvl,
                                   }))
-                                }
+                                }}
                               >
                                 {ACCESS_LABELS[lvl]}
                               </button>
@@ -577,15 +646,34 @@ export function UserCameraAllocationSection({
                         </div>
                       ))}
                     </div>
-                    <button
-                      type="button"
-                      className="primary-action"
-                      style={{ marginTop: 10 }}
-                      disabled={isWorking}
-                      onClick={() => void handleSavePermissions()}
-                    >
-                      {isWorking ? 'Saving...' : 'Save Parameter Permissions'}
-                    </button>
+                    <div className="cc-row-actions" style={{ marginTop: 10 }}>
+                      <button
+                        type="button"
+                        className="primary-action"
+                        disabled={isWorking}
+                        onClick={() => void handleSavePermissions()}
+                      >
+                        {isWorking ? 'Saving...' : 'Save Parameter Permissions'}
+                      </button>
+                      {draftDirty && (
+                        <button
+                          type="button"
+                          className="cc-secondary-button"
+                          disabled={isWorking}
+                          onClick={() => {
+                            draftDirtyRef.current = false
+                            setDraftDirty(false)
+                            const reset = {}
+                            for (const p of activePermCamera.parameters || []) {
+                              reset[p.parameter_id] = p.access_level || 'none'
+                            }
+                            setDraftPermissions(reset)
+                          }}
+                        >
+                          Discard Unsaved Changes
+                        </button>
+                      )}
+                    </div>
                   </>
                 )
               )}

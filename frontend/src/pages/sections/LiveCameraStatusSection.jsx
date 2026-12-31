@@ -110,6 +110,7 @@ function LiveCameraFeedCard({ camera, formatTimestamp, onRetryHealth, onInspect 
     if (imgState !== 'error' && backendStreaming) return undefined
     if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current)
     retryTimerRef.current = window.setTimeout(() => {
+      if (document.visibilityState !== 'visible') return
       if (typeof onRetryHealthRef.current === 'function') onRetryHealthRef.current()
       setRetryKey((k) => k + 1)
     }, STREAM_RETRY_MS)

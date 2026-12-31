@@ -297,6 +297,13 @@ def create_inspector_invitation(
     )
     db.commit()
     db.refresh(invite)
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "invitation.updated",
+        {"user_id": target.id, "username": target.username, "invitation_id": invite.id, "status": "created"},
+        roles=["super_admin", "admin"],
+    )
 
     return {
         "invitation_id": invite.id,
@@ -435,6 +442,13 @@ def accept_inspector_invitation(db: Session, *, raw_token: str, new_password: st
         details={"resource_type": "inspector_invitation", "resource_id": invite.id, "username": user.username},
     )
     db.commit()
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "invitation.updated",
+        {"user_id": user.id, "username": user.username, "invitation_id": invite.id, "status": "accepted"},
+        roles=["super_admin", "admin"],
+    )
     return {
         "message": "Password configured successfully. You may now sign in.",
         "username": user.username,

@@ -60,7 +60,7 @@ export function VerifyPreviewModal({ camera, open, onClose, onVerified }) {
       open={open}
       title={camera ? `Camera Preview — ${camera.camera_name} (ID ${camera.id})` : 'Camera Preview'}
       onClose={onClose}
-      cancelLabel="Close"
+      cancelLabel={isVerifiedOrActive ? 'Close' : 'Cancel'}
     >
       {camera && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -105,11 +105,8 @@ export function VerifyPreviewModal({ camera, open, onClose, onVerified }) {
             </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
-            <Button variant="secondary" size="sm" onClick={onClose}>
-              {isVerifiedOrActive ? 'Close' : 'Cancel'}
-            </Button>
-            {!isVerifiedOrActive && (
+          {!isVerifiedOrActive && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
               <Button
                 variant="primary"
                 size="sm"
@@ -119,8 +116,8 @@ export function VerifyPreviewModal({ camera, open, onClose, onVerified }) {
                 <CheckCircle2 size={13} aria-hidden="true" />
                 <span>{confirming ? 'Activating...' : 'Confirm & Activate'}</span>
               </Button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
     </Dialog>

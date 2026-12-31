@@ -27,6 +27,7 @@ import {
   getSuperAdminParameters,
   getSystemMonitoring,
   getUserCameraAssignments,
+  refreshAccessTokenForWs,
   revokeCameraFromUser,
   saveBulkAdminCameraPermissions,
   saveBulkCameraPermissions,
@@ -41,7 +42,10 @@ import {
   updateCameraParameterDefinition,
 } from '../services/apiService'
 
-const LIVE_SYNC_INTERVAL_MS = 3000
+const LIVE_SYNC_FALLBACK_INTERVAL_MS = 3000
+const LIVE_SYNC_CONNECTED_INTERVAL_MS = 30000
+const HIGH_FREQ_WS_DEBOUNCE_MS = 2000
+const STRUCTURAL_WS_DEBOUNCE_MS = 300
 
 export function defaultValueForDataType(dataType) {
   if (dataType === 'boolean') return 'true'
@@ -141,6 +145,11 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
   const [editCameraForm, setEditCameraForm] = useState({ camera_name: '', ip_address: '', stream_url: '' })
 
   const syncInFlightRef = useRef(false)
+  const queuedSilentSyncRef = useRef(false)
+  const mountedRef = useRef(true)
+  const wsStatusRef = useRef(wsStatus)
+  const lastVisibilitySyncRef = useRef(0)
+  const loadSeqRef = useRef(0)
   const policyDirtyRef = useRef(false)
   const paramAllocDirtyRef = useRef(false)
   const permDirtyRef = useRef(false)
@@ -165,6 +174,7 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
   configurationCameraIdRef.current = configurationCameraId
   permissionFormRef.current = permissionForm
   editingParameterIdRef.current = editingParameterId
+  wsStatusRef.current = wsStatus
 
   const normalUsers = useMemo(() => users.filter((u) => u.role === 'user'), [users])
   const activeCameras = useMemo(() => cameras.filter((c) => c.is_active), [cameras])
@@ -198,8 +208,12 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
   }
 
   const loadDashboard = useCallback(async ({ silent = false } = {}) => {
-    if (syncInFlightRef.current && silent) return
+    if (syncInFlightRef.current) {
+      if (silent) queuedSilentSyncRef.current = true
+      return
+    }
     syncInFlightRef.current = true
+    const loadSeq = ++loadSeqRef.current
     const startPermVersion = permVersionRef.current
     const startUserAllocVersion = userAllocVersionRef.current
     const startPolicyVersion = policyVersionRef.current
@@ -214,6 +228,7 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
     try {
       const startOfToday = new Date()
       startOfToday.setHours(0, 0, 0, 0)
+      const paramsSharedPromise = superAdmin ? getSuperAdminParameters() : null
       const [
         userResult,
         cameraResult,
@@ -232,8 +247,8 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
       ] = await Promise.all([
         getAdminUsers(),
         getAdminCameras(),
-        superAdmin ? getSuperAdminParameters() : getAdminParameterCatalog(),
-        superAdmin ? getSuperAdminParameters() : getAdminParameterLibrary(),
+        paramsSharedPromise || getAdminParameterCatalog(),
+        paramsSharedPromise || getAdminParameterLibrary(),
         superAdmin ? getParameterTypes() : getAdminParameterTypes(),
         superAdmin ? getParameterPolicies() : Promise.resolve({ policies: [] }),
         superAdmin ? getCameraPermissions() : getAdminCameraPermissions(),
@@ -265,7 +280,9 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
       const nextPolicies = listFrom(policyResult, 'policies')
       const nextPermissions = listFrom(permissionResult, 'permissions', ['camera_permissions'])
 
-      setUsers(nextUsers)
+      if (loadSeqRef.current === loadSeq) {
+        setUsers(nextUsers)
+      }
       if (cameraVersionRef.current === startCameraVersion) {
         setCameras(nextCameras.filter((cam) => !deletedCameraIdsRef.current.has(Number(cam.id))))
       }
@@ -273,7 +290,9 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
         setCatalog(nextCatalog.filter((item) => item.is_active !== false))
         setDefinitions(nextDefinitions)
       }
-      setParameterTypes(listFrom(typesResult, 'types', ['parameter_types']))
+      if (loadSeqRef.current === loadSeq) {
+        setParameterTypes(listFrom(typesResult, 'types', ['parameter_types']))
+      }
       if (policyVersionRef.current === startPolicyVersion) {
         setPolicies(nextPolicies)
         if (!policyDirtyRef.current) {
@@ -377,7 +396,13 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
       if (!silent) setError(err.message || 'Unable to load management data.')
     } finally {
       syncInFlightRef.current = false
-      if (!silent) setLoading(false)
+      if (!silent && mountedRef.current) setLoading(false)
+      if (queuedSilentSyncRef.current) {
+        queuedSilentSyncRef.current = false
+        if (mountedRef.current) {
+          void loadDashboard({ silent: true })
+        }
+      }
     }
   }, [superAdmin])
 
@@ -432,21 +457,43 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
 
   useEffect(() => {
     if (!enabled) return undefined
+    mountedRef.current = true
     void loadDashboard({ silent: false })
     const triggerSilentSync = () => {
-      if (document.visibilityState === 'visible') void loadDashboard({ silent: true })
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastVisibilitySyncRef.current < 1000) return
+      lastVisibilitySyncRef.current = now
+      void loadDashboard({ silent: true })
     }
-    const timerId = window.setInterval(triggerSilentSync, LIVE_SYNC_INTERVAL_MS)
+    let pollTimer = null
+    const scheduleNextPoll = () => {
+      const interval = wsStatusRef.current === 'connected'
+        ? LIVE_SYNC_CONNECTED_INTERVAL_MS
+        : LIVE_SYNC_FALLBACK_INTERVAL_MS
+      pollTimer = window.setTimeout(() => {
+        if (!mountedRef.current) return
+        if (document.visibilityState === 'visible') {
+          void loadDashboard({ silent: true })
+        }
+        scheduleNextPoll()
+      }, interval)
+    }
+    scheduleNextPoll()
     window.addEventListener('focus', triggerSilentSync)
     document.addEventListener('visibilitychange', triggerSilentSync)
 
     let wsRefreshTimer = null
-    const scheduleWsRefresh = () => {
-      if (wsRefreshTimer) return
+    let wsRefreshDelay = STRUCTURAL_WS_DEBOUNCE_MS
+    const scheduleWsRefresh = (delayMs = STRUCTURAL_WS_DEBOUNCE_MS) => {
+      if (wsRefreshTimer && delayMs >= wsRefreshDelay) return
+      if (wsRefreshTimer) window.clearTimeout(wsRefreshTimer)
+      wsRefreshDelay = delayMs
       wsRefreshTimer = window.setTimeout(() => {
         wsRefreshTimer = null
-        void loadDashboard({ silent: true })
-      }, 250)
+        wsRefreshDelay = STRUCTURAL_WS_DEBOUNCE_MS
+        if (mountedRef.current) void loadDashboard({ silent: true })
+      }, delayMs)
     }
 
     const token = session?.access_token || sessionStorage.getItem('access_token')
@@ -491,28 +538,84 @@ export function useManagementConsoleData({ session, superAdmin = false, enabled 
         }
       } else if (envelope.event === 'worker.status' && envelope.data) {
         setQueueStatus((prev) => (prev ? { ...prev, worker: { ...prev.worker, ...envelope.data } } : prev))
+      } else if (envelope.event === 'system.health' && envelope.data?.component === 'mqtt') {
+        const connected = Boolean(envelope.data.connected)
+        setSystemMonitoring((prev) => (
+          prev
+            ? {
+                ...prev,
+                mqtt: {
+                  ...prev.mqtt,
+                  connected,
+                  manually_disconnected:
+                    envelope.data.manually_disconnected !== undefined
+                      ? Boolean(envelope.data.manually_disconnected)
+                      : (connected ? false : prev.mqtt?.manually_disconnected),
+                },
+              }
+            : prev
+        ))
+        scheduleWsRefresh(STRUCTURAL_WS_DEBOUNCE_MS)
       } else if (
-        envelope.event === 'ws.reconnected' ||
         envelope.event === 'passenger.validation.created' ||
         envelope.event === 'device.updated' ||
         envelope.event === 'queue.updated' ||
+        envelope.event === 'mqtt.message.received' ||
+        envelope.event === 'message.processing' ||
+        envelope.event === 'message.retrying' ||
         envelope.event === 'message.processed' ||
         envelope.event === 'message.failed' ||
-        envelope.event === 'message.dlq' ||
-        envelope.event === 'alert.resolved' ||
-        envelope.event === 'alert.created'
+        envelope.event === 'message.dlq'
       ) {
-        scheduleWsRefresh()
+        scheduleWsRefresh(HIGH_FREQ_WS_DEBOUNCE_MS)
+      } else if (
+        envelope.event === 'ws.reconnected' ||
+        envelope.event === 'alert.resolved' ||
+        envelope.event === 'camera.assignment_changed' ||
+        envelope.event === 'camera.permissions_updated' ||
+        envelope.event === 'camera.bus_assigned' ||
+        envelope.event === 'parameter.assignment_changed' ||
+        envelope.event === 'parameter.updated' ||
+        envelope.event === 'parameter.user_updated' ||
+        envelope.event === 'parameter.definition_updated' ||
+        envelope.event === 'policy.updated' ||
+        envelope.event === 'feds.selection.updated' ||
+        envelope.event === 'route.updated' ||
+        envelope.event === 'bus.updated' ||
+        envelope.event === 'validator.updated' ||
+        envelope.event === 'jetson.updated' ||
+        envelope.event === 'inspector.assignment_changed' ||
+        envelope.event === 'user.updated' ||
+        envelope.event === 'invitation.updated'
+      ) {
+        scheduleWsRefresh(STRUCTURAL_WS_DEBOUNCE_MS)
       }
     })
+    const onTokenRefreshed = (ev) => {
+      const nextToken = ev?.detail?.access_token
+      if (nextToken) wsService.reconnectWithToken(nextToken)
+    }
+    const onWsAuthFailed = () => {
+      void refreshAccessTokenForWs().then((nextToken) => {
+        if (mountedRef.current && nextToken) {
+          wsService.reconnectWithToken(nextToken)
+        }
+      })
+    }
+    window.addEventListener('auth-token-refreshed', onTokenRefreshed)
+    window.addEventListener('ws-auth-failed', onWsAuthFailed)
     if (token) wsService.connect(token)
 
     return () => {
+      mountedRef.current = false
+      queuedSilentSyncRef.current = false
       if (wsRefreshTimer) window.clearTimeout(wsRefreshTimer)
+      if (pollTimer) window.clearTimeout(pollTimer)
+      window.removeEventListener('auth-token-refreshed', onTokenRefreshed)
+      window.removeEventListener('ws-auth-failed', onWsAuthFailed)
       unsubStatus()
       unsubEvents()
       wsService.disconnect()
-      window.clearInterval(timerId)
       window.removeEventListener('focus', triggerSilentSync)
       document.removeEventListener('visibilitychange', triggerSilentSync)
     }

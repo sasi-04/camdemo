@@ -160,14 +160,14 @@ export function SystemMonitoringSection({
   }, [onRefresh])
 
   useEffect(() => {
-    if (!autoRefresh) return undefined
+    if (!autoRefresh || wsStatus === 'connected') return undefined
     const id = window.setInterval(() => {
       if (document.visibilityState === 'visible' && typeof onRefreshRef.current === 'function') {
         onRefreshRef.current()
       }
     }, AUTO_REFRESH_MS)
     return () => window.clearInterval(id)
-  }, [autoRefresh])
+  }, [autoRefresh, wsStatus])
 
   const handleManualRefresh = async () => {
     setRefreshing(true)

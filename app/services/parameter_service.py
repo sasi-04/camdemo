@@ -126,6 +126,13 @@ def create_parameter_definition(
     except Exception:
         db.rollback()
         raise HTTPException(500, "Unable to create parameter")
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "parameter.definition_updated",
+        {"parameter_id": parameter.id, "key": parameter.key, "action": "created"},
+        roles=["super_admin", "admin"],
+    )
     return parameter, parameter_type
 
 
@@ -175,6 +182,13 @@ def update_parameter_definition(
     except Exception:
         db.rollback()
         raise HTTPException(500, "Unable to update parameter")
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "parameter.definition_updated",
+        {"parameter_id": parameter.id, "key": parameter.key, "action": "updated"},
+        roles=["super_admin", "admin"],
+    )
     return parameter, parameter_type
 
 
@@ -220,6 +234,13 @@ def set_parameter_active_state(
     except Exception:
         db.rollback()
         raise HTTPException(500, "Unable to update parameter status")
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "parameter.definition_updated",
+        {"parameter_id": parameter.id, "key": parameter.key, "is_active": parameter.is_active, "action": "status_changed"},
+        roles=["super_admin", "admin"],
+    )
     return parameter
 
 
@@ -251,4 +272,11 @@ def delete_parameter_definition(
     except Exception:
         db.rollback()
         raise HTTPException(500, "Unable to delete parameter")
+    from app.services import event_bus
+
+    event_bus.publish_event(
+        "parameter.definition_updated",
+        {"parameter_id": parameter_id, "key": deleted_key, "action": "deleted"},
+        roles=["super_admin", "admin"],
+    )
     return deleted_name

@@ -28,6 +28,7 @@ async function tryRefreshAccessToken() {
         if (data.refresh_token) {
           sessionStorage.setItem('refresh_token', data.refresh_token)
         }
+        window.dispatchEvent(new CustomEvent('auth-token-refreshed', { detail: { access_token: data.access_token } }))
         return data.access_token
       } catch {
         return null
@@ -48,7 +49,12 @@ function expireSession(reason = '') {
   window.dispatchEvent(new CustomEvent('auth-expired', { detail: { reason } }))
 }
 
+export function refreshAccessTokenForWs() {
+  return tryRefreshAccessToken()
+}
+
 export async function apiRequest(endpoint, options = {}) {
+  const { skipAuthRefresh = false, ...fetchOptions } = options
   let accessToken = sessionStorage.getItem('access_token')
   if (!accessToken) {
     accessToken = await tryRefreshAccessToken()
@@ -60,10 +66,10 @@ export async function apiRequest(endpoint, options = {}) {
 
   const doFetch = (token) =>
     fetch(`${API_BASE_URL}${endpoint}`, {
-      ...options,
+      ...fetchOptions,
       headers: {
         'Content-Type': 'application/json',
-        ...options.headers,
+        ...fetchOptions.headers,
         Authorization: `Bearer ${token}`,
       },
     })
@@ -71,7 +77,7 @@ export async function apiRequest(endpoint, options = {}) {
   let response
   try {
     response = await doFetch(accessToken)
-    if (response.status === 401) {
+    if (response.status === 401 && !skipAuthRefresh) {
       const nextToken = await tryRefreshAccessToken()
       if (nextToken) {
         response = await doFetch(nextToken)
@@ -89,7 +95,7 @@ export async function apiRequest(endpoint, options = {}) {
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 && !skipAuthRefresh) {
       expireSession()
       const err = new Error('Your session has expired. Please sign in again.')
       err.status = 401
@@ -700,6 +706,7 @@ export const getInspectorAccount = () => apiRequest('/inspector/account')
 export const changeInspectorPassword = (currentPassword, newPassword) =>
   apiRequest('/inspector/change-password', {
     method: 'POST',
+    skipAuthRefresh: true,
     body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
   })
 export const getInspectorHistory = (limit = 50) =>

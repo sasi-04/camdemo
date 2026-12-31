@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { wsService } from '../../services/wsService'
 import { AlertTriangle, Bus, Camera, Cpu, RefreshCw, Route, ScanEye, ShieldCheck, Users, Wifi } from 'lucide-react'
 import { Badge, Button, DataTable, EmptyState, ErrorState, LoadingState, MetricCard, SectionHeading } from '../../components/ui'
 import { getSuperAdminDashboard } from '../../services/apiService'
@@ -18,36 +19,55 @@ export function SuperAdminOverviewSection(props) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  const summarySeqRef = useRef(0)
+
   const fetchSummary = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++summarySeqRef.current
     if (!silent) setLoading(true)
     try {
       const data = await getSuperAdminDashboard()
+      if (seq !== summarySeqRef.current) return
       setSummary(data)
       setError('')
     } catch (err) {
+      if (seq !== summarySeqRef.current) return
       if (!silent) setError(err?.message || 'Unable to load fleet dashboard metrics.')
     } finally {
-      if (!silent) setLoading(false)
+      if (seq === summarySeqRef.current && !silent) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    let active = true
-    ;(async () => {
-      try {
-        const data = await getSuperAdminDashboard()
-        if (active) {
-          setSummary(data)
-          setError('')
-        }
-      } catch (err) {
-        if (active) setError(err?.message || 'Unable to load fleet dashboard metrics.')
-      } finally {
-        if (active) setLoading(false)
+    void fetchSummary({ silent: false })
+    let timer = null
+    const schedule = () => {
+      if (timer) return
+      timer = window.setTimeout(() => {
+        timer = null
+        void fetchSummary({ silent: true })
+      }, 300)
+    }
+    const unsub = wsService.subscribe((envelope) => {
+      const ev = envelope?.event || ''
+      if (
+        ev === 'ws.reconnected' ||
+        ev.startsWith('route.') ||
+        ev.startsWith('bus.') ||
+        ev.startsWith('validator.') ||
+        ev.startsWith('jetson.') ||
+        ev.startsWith('camera.') ||
+        ev.startsWith('feds.') ||
+        ev.startsWith('user.') ||
+        ev.startsWith('inspector.')
+      ) {
+        schedule()
       }
-    })()
-    return () => { active = false }
-  }, [])
+    })
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      unsub()
+    }
+  }, [fetchSummary])
 
   const m = summary?.metrics || {}
   const fleetCards = [

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, RefreshCw } from 'lucide-react'
 import { Badge, Button, DataTable, EmptyState, Input, PageHeader } from '../../components/ui'
 import { usePreferences } from '../../context/PreferencesContext'
@@ -19,6 +19,15 @@ export function AlertsSection({
   const [warnInput, setWarnInput] = useState(() => String(queueStatus?.thresholds?.warning ?? 1000))
   const [critInput, setCritInput] = useState(() => String(queueStatus?.thresholds?.critical ?? 5000))
   const [savingThresholds, setSavingThresholds] = useState(false)
+
+  useEffect(() => {
+    if (queueStatus?.thresholds?.warning != null) {
+      setWarnInput(String(queueStatus.thresholds.warning))
+    }
+    if (queueStatus?.thresholds?.critical != null) {
+      setCritInput(String(queueStatus.thresholds.critical))
+    }
+  }, [queueStatus?.thresholds?.warning, queueStatus?.thresholds?.critical])
 
   const alerts = alertsPayload?.alerts
     ? alertsPayload.alerts

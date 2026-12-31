@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { wsService } from '../../services/wsService'
 import { Bus, Plus, RefreshCw, Route, Trash2 } from 'lucide-react'
 import {
   Badge,
@@ -35,27 +36,42 @@ export function AdminInspectorAssignmentsSection({ onNavigate, setMessage, setEr
   const [selectedRoutePk, setSelectedRoutePk] = useState('')
   const [selectedBusPk, setSelectedBusPk] = useState('')
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const loadSeqRef = useRef(0)
+
+  const load = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++loadSeqRef.current
+    if (!silent) setLoading(true)
     try {
       const [assignRes, routeRes, busRes] = await Promise.all([
         getAdminInspectorAssignments(search),
         getAdminFleetRoutes({ status: 'active', limit: 200 }),
         getAdminFleetBuses({ limit: 200 }),
       ])
+      if (seq !== loadSeqRef.current) return
       setInspectors(assignRes.inspectors || [])
       setRoutes(routeRes.routes || [])
       setBuses(busRes.buses || [])
       setLoadError('')
     } catch (err) {
-      setLoadError(err?.message || 'Unable to load Inspector assignments.')
+      if (seq !== loadSeqRef.current) return
+      if (!silent) setLoadError(err?.message || 'Unable to load Inspector assignments.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && !silent) setLoading(false)
     }
   }, [search])
 
   useEffect(() => {
-    void load()
+    void load({ silent: false })
+    let timer = null
+    const schedule = () => {
+      if (timer) return
+      timer = window.setTimeout(() => { timer = null; void load({ silent: true }) }, 250)
+    }
+    const unsub = wsService.subscribe((env) => {
+      const ev = env?.event || ''
+      if (ev === 'ws.reconnected' || ev === 'inspector.assignment_changed' || ev === 'camera.assignment_changed' || ev === 'camera.permissions_updated' || ev === 'route.updated' || ev === 'bus.updated' || ev === 'user.updated') schedule()
+    })
+    return () => { if (timer) window.clearTimeout(timer); unsub() }
   }, [load])
 
   async function handleAssignRoute(e) {
@@ -214,7 +230,10 @@ export function AdminInspectorAssignmentsSection({ onNavigate, setMessage, setEr
                           type="button"
                           aria-label={`Remove route ${r.route_id} from ${u.username}`}
                           disabled={busy}
-                          onClick={() => void handleRevokeRoute(u.id, r.route_pk)}
+                          onClick={() => {
+                            if (!window.confirm(`Remove route ${r.route_id} from ${u.username}? This may revoke route-linked bus and camera access.`)) return
+                            void handleRevokeRoute(u.id, r.route_pk)
+                          }}
                           style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: '0 0 0 4px', display: 'inline-flex', verticalAlign: 'middle' }}
                         >
                           <Trash2 size={10} aria-hidden="true" />
@@ -239,7 +258,10 @@ export function AdminInspectorAssignmentsSection({ onNavigate, setMessage, setEr
                           type="button"
                           aria-label={`Remove bus ${b.bus_id} from ${u.username}`}
                           disabled={busy}
-                          onClick={() => void handleRevokeBus(u.id, b.bus_pk)}
+                          onClick={() => {
+                            if (!window.confirm(`Remove bus ${b.bus_id} from ${u.username}? This may revoke bus-linked camera access.`)) return
+                            void handleRevokeBus(u.id, b.bus_pk)
+                          }}
                           style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: '0 0 0 4px', display: 'inline-flex', verticalAlign: 'middle' }}
                         >
                           <Trash2 size={10} aria-hidden="true" />

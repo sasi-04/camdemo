@@ -413,6 +413,48 @@ def list_routes(
     }
 
 
+def _publish_scoped_fleet_event(
+    db: Session,
+    event: str,
+    data: dict[str, Any],
+    *,
+    route_pk: Optional[int] = None,
+    bus_pk: Optional[int] = None,
+) -> None:
+    """Emit fleet WS event to SA/Admin plus strictly assigned Inspectors only (zero cross-user leak)."""
+    assigned_uids: list[int] = []
+    try:
+        if bus_pk is not None:
+            assigned_uids = [
+                int(row.user_id)
+                for row in db.query(InspectorBusAssignment.user_id)
+                .filter(
+                    InspectorBusAssignment.bus_id == int(bus_pk),
+                    InspectorBusAssignment.status == "allocated",
+                )
+                .all()
+            ]
+        elif route_pk is not None:
+            assigned_uids = [
+                int(row.user_id)
+                for row in db.query(InspectorRouteAssignment.user_id)
+                .filter(
+                    InspectorRouteAssignment.route_id == int(route_pk),
+                    InspectorRouteAssignment.status == "allocated",
+                )
+                .all()
+            ]
+    except Exception:
+        # Fail closed: do not broadcast to any Inspector if scoping lookup fails.
+        assigned_uids = []
+    event_bus.publish_event(
+        event,
+        data,
+        roles=["super_admin", "admin", "user"] if assigned_uids else ["super_admin", "admin"],
+        notify_user_ids=assigned_uids or None,
+    )
+
+
 def create_route(db: Session, payload: dict[str, Any], *, actor_user_id: int) -> dict[str, Any]:
     dup = db.query(Route.id).filter(Route.route_id == payload["route_id"]).first()
     if dup:
@@ -441,6 +483,12 @@ def create_route(db: Session, payload: dict[str, Any], *, actor_user_id: int) ->
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail=f"Route ID '{payload['route_id']}' already exists")
+    _publish_scoped_fleet_event(
+        db,
+        "route.updated",
+        {"route_pk": route.id, "route_id": route.route_id, "status": route.status, "action": "created"},
+        route_pk=route.id,
+    )
     return _serialize_route(route, 0)
 
 
@@ -464,6 +512,12 @@ def update_route(db: Session, route_pk: int, updates: dict[str, Any], *, actor_u
     db.commit()
     db.refresh(route)
     count = db.query(Bus.id).filter(Bus.current_route_id == route.id).count()
+    _publish_scoped_fleet_event(
+        db,
+        "route.updated",
+        {"route_pk": route.id, "route_id": route.route_id, "status": route.status, "action": "updated"},
+        route_pk=route.id,
+    )
     return _serialize_route(route, count)
 
 
@@ -489,6 +543,12 @@ def set_route_status(db: Session, route_pk: int, status_value: str, *, actor_use
     db.commit()
     db.refresh(route)
     count = db.query(Bus.id).filter(Bus.current_route_id == route.id).count()
+    _publish_scoped_fleet_event(
+        db,
+        "route.updated",
+        {"route_pk": route.id, "route_id": route.route_id, "status": route.status, "action": "updated"},
+        route_pk=route.id,
+    )
     return _serialize_route(route, count)
 
 
@@ -690,6 +750,12 @@ def create_bus(db: Session, payload: dict[str, Any], *, actor_user_id: int) -> d
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Bus ID or registration number already exists")
+    _publish_scoped_fleet_event(
+        db,
+        "bus.updated",
+        {"bus_pk": bus.id, "bus_id": bus.bus_id, "route_pk": bus.current_route_id, "action": "created"},
+        bus_pk=bus.id,
+    )
     return _build_bus_summary_rows(db, [bus])[0]
 
 
@@ -716,6 +782,12 @@ def update_bus(db: Session, bus_pk: int, updates: dict[str, Any], *, actor_user_
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Registration number already exists on another bus")
+    _publish_scoped_fleet_event(
+        db,
+        "bus.updated",
+        {"bus_pk": bus.id, "bus_id": bus.bus_id, "route_pk": bus.current_route_id, "action": "updated"},
+        bus_pk=bus.id,
+    )
     return _build_bus_summary_rows(db, [bus])[0]
 
 
@@ -781,6 +853,12 @@ def reassign_bus_route(
     )
     db.commit()
     db.refresh(bus)
+    _publish_scoped_fleet_event(
+        db,
+        "bus.updated",
+        {"bus_pk": bus.id, "bus_id": bus.bus_id, "route_pk": bus.current_route_id, "status": bus.status, "action": "updated"},
+        bus_pk=bus.id,
+    )
     return _build_bus_summary_rows(db, [bus])[0]
 
 
@@ -819,6 +897,12 @@ def update_bus_status(
     )
     db.commit()
     db.refresh(bus)
+    _publish_scoped_fleet_event(
+        db,
+        "bus.updated",
+        {"bus_pk": bus.id, "bus_id": bus.bus_id, "route_pk": bus.current_route_id, "status": bus.status, "action": "updated"},
+        bus_pk=bus.id,
+    )
     return _build_bus_summary_rows(db, [bus])[0]
 
 
@@ -1008,6 +1092,12 @@ def create_validator(db: Session, payload: dict[str, Any], *, actor_user_id: int
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Validator MAC, serial number, or active bus constraint violated")
+    _publish_scoped_fleet_event(
+        db,
+        "validator.updated",
+        {"validator_id": val.id, "bus_pk": val.bus_id, "status": val.status, "is_active": val.is_active, "action": "created"},
+        bus_pk=val.bus_id,
+    )
     return _serialize_validator(val, bus.bus_id if bus else None)
 
 
@@ -1068,6 +1158,12 @@ def update_validator(db: Session, validator_id: int, updates: dict[str, Any], *,
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Validator uniqueness or bus constraint violated")
+    _publish_scoped_fleet_event(
+        db,
+        "validator.updated",
+        {"validator_id": val.id, "bus_pk": val.bus_id, "status": val.status, "is_active": val.is_active, "action": "updated"},
+        bus_pk=val.bus_id,
+    )
     return _serialize_validator(val, bus_code)
 
 
@@ -1110,6 +1206,12 @@ def set_validator_active(
     )
     db.commit()
     db.refresh(val)
+    _publish_scoped_fleet_event(
+        db,
+        "validator.updated",
+        {"validator_id": val.id, "bus_pk": val.bus_id, "status": val.status, "is_active": val.is_active, "action": "status_changed"},
+        bus_pk=val.bus_id,
+    )
     return _serialize_validator(val, bus.bus_id if bus else None)
 
 
@@ -1235,6 +1337,12 @@ def create_jetson(db: Session, payload: dict[str, Any], *, actor_user_id: int) -
         db.rollback()
         raise HTTPException(status_code=409, detail="Jetson uniqueness or same-bus validator constraint violated")
     route_code = db.query(Route.route_id).filter(Route.id == bus.current_route_id).scalar() if bus and bus.current_route_id else None
+    _publish_scoped_fleet_event(
+        db,
+        "jetson.updated",
+        {"jetson_id": jet.id, "jetson_device_id": jet.jetson_device_id, "bus_pk": jet.bus_id, "connectivity_status": jet.connectivity_status, "is_active": jet.is_active},
+        bus_pk=jet.bus_id,
+    )
     return _serialize_jetson(jet, bus.bus_id if bus else None, route_code, val.mac_address if val else None)
 
 
@@ -1291,6 +1399,12 @@ def update_jetson(db: Session, jetson_id: int, updates: dict[str, Any], *, actor
         db.rollback()
         raise HTTPException(status_code=409, detail="Jetson uniqueness or same-bus validator constraint violated")
     route_code = db.query(Route.route_id).filter(Route.id == bus.current_route_id).scalar() if bus and bus.current_route_id else None
+    _publish_scoped_fleet_event(
+        db,
+        "jetson.updated",
+        {"jetson_id": jet.id, "jetson_device_id": jet.jetson_device_id, "bus_pk": jet.bus_id, "connectivity_status": jet.connectivity_status, "is_active": jet.is_active},
+        bus_pk=jet.bus_id,
+    )
     return _serialize_jetson(jet, bus.bus_id if bus else None, route_code, val.mac_address if val else None)
 
 
@@ -1332,6 +1446,12 @@ def set_jetson_active(
     db.refresh(jet)
     route_code = db.query(Route.route_id).filter(Route.id == bus.current_route_id).scalar() if bus and bus.current_route_id else None
     val_mac = db.query(ValidatorDevice.mac_address).filter(ValidatorDevice.id == jet.validator_device_id).scalar() if jet.validator_device_id else None
+    _publish_scoped_fleet_event(
+        db,
+        "jetson.updated",
+        {"jetson_id": jet.id, "jetson_device_id": jet.jetson_device_id, "bus_pk": jet.bus_id, "connectivity_status": jet.connectivity_status, "is_active": jet.is_active},
+        bus_pk=jet.bus_id,
+    )
     return _serialize_jetson(jet, bus.bus_id if bus else None, route_code, val_mac)
 
 
@@ -1407,6 +1527,11 @@ def assign_camera_to_bus(
     )
     db.commit()
     db.refresh(cam)
+    event_bus.publish_event(
+        "camera.bus_assigned",
+        {"camera_id": cam.id, "camera_name": cam.camera_name, "bus_pk": cam.bus_id, "bus_id": new_bus.bus_id if new_bus else None},
+        roles=["super_admin", "admin", "user"],
+    )
     return {
         "camera_id": cam.id,
         "camera_name": cam.camera_name,
@@ -1599,7 +1724,8 @@ def select_feds_camera(
     )
     db.commit()
     db.refresh(bus)
-    event_bus.publish_event(
+    _publish_scoped_fleet_event(
+        db,
         "feds.selection.updated",
         {
             "bus_pk": bus.id,
@@ -1609,7 +1735,7 @@ def select_feds_camera(
             "previous_camera_id": prev_cam.id if prev_cam else None,
             "agent_push_status": "pending_seedjetson_agent_contract",
         },
-        roles=["super_admin", "admin", "user"],
+        bus_pk=bus.id,
     )
     return _build_bus_summary_rows(db, [bus])[0]
 
@@ -1656,7 +1782,8 @@ def clear_feds_camera_selection(
     )
     db.commit()
     db.refresh(bus)
-    event_bus.publish_event(
+    _publish_scoped_fleet_event(
+        db,
         "feds.selection.updated",
         {
             "bus_pk": bus.id,
@@ -1666,7 +1793,7 @@ def clear_feds_camera_selection(
             "previous_camera_id": prev_cam.id if prev_cam else None,
             "agent_push_status": "pending_seedjetson_agent_contract",
         },
-        roles=["super_admin", "admin", "user"],
+        bus_pk=bus.id,
     )
     return _build_bus_summary_rows(db, [bus])[0]
 

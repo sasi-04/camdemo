@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { wsService } from '../../services/wsService'
 import { Eye, Plus, RefreshCw } from 'lucide-react'
 import {
   Badge,
@@ -49,27 +50,42 @@ export function BusManagementSection({ mode = 'super_admin', onNavigate = null, 
   const [editReg, setEditReg] = useState('')
   const [detail, setDetail] = useState(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const loadSeqRef = useRef(0)
+
+  const load = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++loadSeqRef.current
+    if (!silent) setLoading(true)
     try {
       const [busRes, routeRes] = await Promise.all(
         isAdminMode
           ? [getAdminFleetBuses({ search, route_pk: routeFilter, status: statusFilter }), getAdminFleetRoutes({ limit: 200 })]
           : [getFleetBuses({ search, route_pk: routeFilter, status: statusFilter }), getFleetRoutes({ limit: 200 })],
       )
+      if (seq !== loadSeqRef.current) return
       setBuses(busRes.buses || [])
       setTotal(busRes.total ?? 0)
       setRoutes(routeRes.routes || [])
       setLoadError('')
     } catch (err) {
-      setLoadError(err?.message || 'Unable to load buses.')
+      if (seq !== loadSeqRef.current) return
+      if (!silent) setLoadError(err?.message || 'Unable to load buses.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && !silent) setLoading(false)
     }
   }, [isAdminMode, search, routeFilter, statusFilter])
 
   useEffect(() => {
-    void load()
+    void load({ silent: false })
+    let timer = null
+    const schedule = () => {
+      if (timer) return
+      timer = window.setTimeout(() => { timer = null; void load({ silent: true }) }, 250)
+    }
+    const unsub = wsService.subscribe((env) => {
+      const ev = env?.event || ''
+      if (ev === 'ws.reconnected' || ev === 'bus.updated' || ev === 'route.updated' || ev === 'validator.updated' || ev === 'jetson.updated' || ev === 'feds.selection.updated' || ev === 'camera.bus_assigned') schedule()
+    })
+    return () => { if (timer) window.clearTimeout(timer); unsub() }
   }, [load])
 
   const activeRoutes = routes.filter((r) => r.status === 'active')

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Activity, Cloud, KeyRound, Radio, RefreshCw, Search, ShieldCheck, Video } from 'lucide-react'
 import { Badge, Button, ConnectionStatus, Input, Select } from '../../components/ui'
 import {
@@ -21,17 +21,20 @@ export function CloudflareTunnelPanel({ cameras = [], onRefresh, setSuccess, set
   const [hostnameInput, setHostnameInput] = useState('')
   const [saveBusy, setSaveBusy] = useState(false)
 
+  const setErrorRef = useRef(setError)
+  setErrorRef.current = setError
+
   const loadStatus = useCallback(async () => {
     setLoading(true)
     try {
       const res = await getAdminCloudflareStatus()
       setStatus(res)
     } catch (err) {
-      setError?.(err?.message || 'Unable to load Cloudflare Tunnel status.')
+      setErrorRef.current?.(err?.message || 'Unable to load Cloudflare Tunnel status.')
     } finally {
       setLoading(false)
     }
-  }, [setError])
+  }, [])
 
   useEffect(() => {
     void loadStatus()

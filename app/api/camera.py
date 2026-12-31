@@ -63,7 +63,7 @@ def get_my_cameras(
         if transport_mode in ("relay", "simulation"):
             is_online = bool(stream_health.get("is_online"))
         else:
-            is_online = getattr(camera, "is_online", False) is not False
+            is_online = bool(getattr(camera, "is_online", False))
 
         cameras.append(
             {
@@ -80,7 +80,7 @@ def get_my_cameras(
                 "stream_url": None,
                 "status": assignment.status,
                 "is_online": is_online,
-                "last_heartbeat_at": getattr(camera, "last_heartbeat_at", None),
+                "last_heartbeat_at": stream_health.get("last_heartbeat_at") or getattr(camera, "last_heartbeat_at", None),
                 "last_error": getattr(camera, "last_error", None),
                 "stream_started_by_admin": bool(stream_health.get("stream_started_by_admin")),
                 "stream_health": stream_health,

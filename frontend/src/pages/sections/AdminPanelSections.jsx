@@ -384,7 +384,7 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
       setMessage?.(res.message || 'User created.')
       setForm({ username: '', password: '', full_name: '', phone_number: '', age: '25' })
       setShowCreate(false)
-      await onRefresh?.()
+      await Promise.all([loadInspectors(), Promise.resolve(onRefresh?.())])
     } catch (err) {
       setError?.(err?.message || 'Unable to create user.')
     } finally {
@@ -407,7 +407,7 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
       const res = await updateAdminManagedUser(editing.id, payload)
       setMessage?.(res.message || 'User updated.')
       setEditing(null)
-      await onRefresh?.()
+      await Promise.all([loadInspectors(), Promise.resolve(onRefresh?.())])
     } catch (err) {
       setError?.(err?.message || 'Unable to update user.')
     } finally {
@@ -421,7 +421,7 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
     try {
       const res = await setAdminManagedUserActive(user.id, user.is_active === false)
       setMessage?.(res.message)
-      await onRefresh?.()
+      await Promise.all([loadInspectors(), Promise.resolve(onRefresh?.())])
     } catch (err) {
       setError?.(err?.message || 'Unable to update account status.')
     } finally {
@@ -593,10 +593,15 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
               <Button
                 variant="primary"
                 size="sm"
-                onClick={() => {
+                onClick={async () => {
                   const url = buildInvitationLink(inviteModal.invitation_token)
-                  navigator.clipboard?.writeText(url).catch(() => {})
-                  setMessage?.('Invitation link copied to clipboard.')
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+                    await navigator.clipboard.writeText(url)
+                    setMessage?.('Invitation link copied to clipboard.')
+                  } catch {
+                    setError?.('Unable to copy link automatically. Please select and copy it manually.')
+                  }
                 }}
               >
                 <Copy size={12} aria-hidden="true" /> Copy Link
@@ -604,9 +609,14 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => {
-                  navigator.clipboard?.writeText(inviteModal.invitation_token || '').catch(() => {})
-                  setMessage?.('Invitation token copied to clipboard.')
+                onClick={async () => {
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+                    await navigator.clipboard.writeText(inviteModal.invitation_token || '')
+                    setMessage?.('Invitation token copied to clipboard.')
+                  } catch {
+                    setError?.('Unable to copy token automatically. Please select and copy it manually.')
+                  }
                 }}
               >
                 <Copy size={12} aria-hidden="true" /> Copy Token
@@ -614,14 +624,19 @@ export function AdminUserManagementSection({ users = [], canCreateInspectors = f
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => {
+                onClick={async () => {
                   const body = buildInvitationMessage({
                     username: inviteModal.username,
                     token: inviteModal.invitation_token,
                     expiresAtLabel: formatTimestamp(inviteModal.expires_at),
                   })
-                  navigator.clipboard?.writeText(body).catch(() => {})
-                  setMessage?.('Invitation message with username copied to clipboard.')
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+                    await navigator.clipboard.writeText(body)
+                    setMessage?.('Invitation message with username copied to clipboard.')
+                  } catch {
+                    setError?.('Unable to copy message automatically. Please copy the details manually.')
+                  }
                 }}
               >
                 <Copy size={12} aria-hidden="true" /> Copy Message

@@ -213,7 +213,7 @@ def verify_camera_record(
     event_bus.publish_event(
         "camera.updated",
         {"camera_id": camera.id, "camera": serialized},
-        roles=["super_admin", "admin"],
+        roles=["super_admin", "admin", "user"],
     )
     return camera
 
@@ -271,6 +271,12 @@ async def permanently_delete_camera(
     db.query(AdminCameraAssignment).filter(AdminCameraAssignment.camera_id == camera_id).delete(
         synchronize_session=False
     )
+    affected_user_ids = [
+        int(row.user_id)
+        for row in db.query(CameraAssignment.user_id)
+        .filter(CameraAssignment.camera_id == camera_id)
+        .all()
+    ]
     db.query(CameraAssignment).filter(CameraAssignment.camera_id == camera_id).delete(synchronize_session=False)
     db.delete(camera)
     db.commit()
@@ -279,6 +285,7 @@ async def permanently_delete_camera(
         "camera.deleted",
         {"camera_id": camera_id, "camera_name": cam_name},
         roles=["super_admin", "admin", "user"],
+        notify_user_ids=affected_user_ids,
     )
     return {
         "message": f"Camera '{cam_name}' deleted",

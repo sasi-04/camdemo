@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { wsService } from '../../services/wsService'
 import { Activity, RefreshCw, ScanEye } from 'lucide-react'
 import {
   Badge,
@@ -65,30 +66,65 @@ export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, s
   const [readinessLoading, setReadinessLoading] = useState(false)
   const [readinessError, setReadinessError] = useState('')
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const loadSeqRef = useRef(0)
+  const readinessSeqRef = useRef(0)
+
+  const load = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++loadSeqRef.current
+    if (!silent) setLoading(true)
     try {
       const [selRes, histRes] = await Promise.all(
         isAdminMode
           ? [getAdminFedsSelections(), getAdminFedsSelectionHistory({ limit: 50 })]
           : [getFedsSelections(), getFedsSelectionHistory({ limit: 50 })],
       )
+      if (seq !== loadSeqRef.current) return
       setBuses(selRes.buses || [])
       setHistory(histRes.history || [])
       setLoadError('')
     } catch (err) {
-      setLoadError(err?.message || 'Unable to load FEDS camera selections.')
+      if (seq !== loadSeqRef.current) return
+      if (!silent) setLoadError(err?.message || 'Unable to load FEDS camera selections.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && !silent) setLoading(false)
     }
   }, [isAdminMode])
 
   useEffect(() => {
-    void load()
+    void load({ silent: false })
+    let timer = null
+    const schedule = () => {
+      if (timer) return
+      timer = window.setTimeout(() => {
+        timer = null
+        void load({ silent: true })
+      }, 250)
+    }
+    const unsub = wsService.subscribe((envelope) => {
+      const ev = envelope?.event || ''
+      if (
+        ev === 'ws.reconnected' ||
+        ev === 'feds.selection.updated' ||
+        ev === 'bus.updated' ||
+        ev === 'camera.bus_assigned' ||
+        ev === 'camera.updated' ||
+        ev === 'camera.status' ||
+        ev === 'camera.deleted' ||
+        ev === 'jetson.updated' ||
+        ev === 'validator.updated'
+      ) {
+        schedule()
+      }
+    })
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      unsub()
+    }
   }, [load])
 
   const loadReadiness = useCallback(async (busPk) => {
     if (!busPk) return
+    const seq = ++readinessSeqRef.current
     setReadinessBusPk(busPk)
     setReadinessLoading(true)
     setReadinessError('')
@@ -96,12 +132,14 @@ export function FedsCameraSelectionSection({ mode = 'super_admin', setMessage, s
       const snap = isAdminMode
         ? await getAdminBusE2eReadiness(busPk)
         : await getBusE2eReadiness(busPk)
+      if (seq !== readinessSeqRef.current) return
       setReadinessData(snap)
     } catch (err) {
+      if (seq !== readinessSeqRef.current) return
       setReadinessData(null)
       setReadinessError(err?.message || 'Unable to load bus end-to-end readiness snapshot.')
     } finally {
-      setReadinessLoading(false)
+      if (seq === readinessSeqRef.current) setReadinessLoading(false)
     }
   }, [isAdminMode])
 

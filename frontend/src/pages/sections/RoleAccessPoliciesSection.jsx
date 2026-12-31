@@ -23,7 +23,7 @@ export function RoleAccessPoliciesSection({
               type="button"
               className="cc-secondary-button"
               onClick={onSelectAll}
-              disabled={!definitions.length}
+              disabled={working || !definitions.length}
             >
               Select all
             </button>
@@ -31,7 +31,7 @@ export function RoleAccessPoliciesSection({
               type="button"
               className="cc-secondary-button"
               onClick={onClearAll}
-              disabled={!selectedPolicyParameterIds.length}
+              disabled={working || !selectedPolicyParameterIds.length}
             >
               Clear all
             </button>
@@ -52,6 +52,7 @@ export function RoleAccessPoliciesSection({
                 <input
                   type="checkbox"
                   checked={isSelected}
+                  disabled={working}
                   onChange={() => onTogglePolicy(paramId)}
                 />
                 <div>
