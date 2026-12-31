@@ -1,5 +1,29 @@
-import { ChevronLeft, ChevronRight, LogOut, X } from 'lucide-react'
+import { useState } from 'react'
+import { ChevronDown, ChevronLeft, ChevronRight, LogOut, X } from 'lucide-react'
 import { BrandLogo } from '../ui/BrandLogo'
+
+const COLLAPSED_GROUPS_KEY = 'feds.sidebar.collapsedGroups'
+
+function readStoredCollapsedGroups(defaultCollapsedIds = []) {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_GROUPS_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) return new Set(parsed.map(String))
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsers.
+  }
+  return new Set(defaultCollapsedIds.map(String))
+}
+
+function writeStoredCollapsedGroups(set) {
+  try {
+    window.localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(Array.from(set)))
+  } catch {
+    // Ignore storage access errors in restricted browsers.
+  }
+}
 
 export function DashboardSidebar({
   brandTitle = 'FEDS Console',
@@ -15,12 +39,27 @@ export function DashboardSidebar({
   session,
   roleLabel = 'Operator',
   onLogout,
+  collapsibleGroups = true,
+  defaultCollapsedGroupIds = [],
 }) {
+  const [collapsedGroups, setCollapsedGroups] = useState(() =>
+    readStoredCollapsedGroups(defaultCollapsedGroupIds),
+  )
   const initial = (session?.username || 'U')[0].toUpperCase()
   const groups =
     navGroups && navGroups.length > 0
       ? navGroups
       : [{ id: 'navigation', label: 'NAVIGATION', items: navItems }]
+
+  function toggleGroup(groupId) {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(groupId)) next.delete(groupId)
+      else next.add(groupId)
+      writeStoredCollapsedGroups(next)
+      return next
+    })
+  }
 
   return (
     <aside
@@ -64,38 +103,71 @@ export function DashboardSidebar({
       </div>
 
       <nav className="admin-navigation">
-        {groups.map((group, idx) => (
-          <div
-            key={group.id || group.label}
-            className="sidebar-nav-group"
-            role="group"
-            aria-labelledby={`nav-group-${group.id || idx}`}
-          >
-            {idx > 0 && <div className="sidebar-group-divider" aria-hidden="true" />}
+        {groups.map((group, idx) => {
+          const groupId = String(group.id || group.label || idx)
+          const listId = `nav-group-items-${groupId}`
+          const labelId = `nav-group-${groupId}`
+          const hasActiveChild = group.items.some(([id]) => id === activeSection)
+          // Never hide the active route's group, and show icons normally in icon-rail mode.
+          const isGroupCollapsed =
+            collapsibleGroups &&
+            !collapsed &&
+            !hasActiveChild &&
+            collapsedGroups.has(groupId) &&
+            group.items.length > 1
+
+          return (
             <div
-              id={`nav-group-${group.id || idx}`}
-              className="sidebar-label sidebar-group-label"
+              key={groupId}
+              className={`sidebar-nav-group ${isGroupCollapsed ? 'is-collapsed' : ''}`.trim()}
+              role="group"
+              aria-labelledby={labelId}
             >
-              {group.label}
-            </div>
-            {group.items.map(([id, label, IconComp]) => {
-              const active = activeSection === id
-              return (
+              {idx > 0 && <div className="sidebar-group-divider" aria-hidden="true" />}
+              {collapsibleGroups && group.items.length > 1 ? (
                 <button
-                  key={id}
                   type="button"
-                  className={active ? 'nav-item active' : 'nav-item'}
-                  aria-current={active ? 'page' : undefined}
-                  title={collapsed ? label : undefined}
-                  onClick={() => onNavigate?.(id)}
+                  id={labelId}
+                  className="sidebar-label sidebar-group-label sidebar-group-toggle"
+                  aria-expanded={!isGroupCollapsed}
+                  aria-controls={listId}
+                  disabled={hasActiveChild}
+                  onClick={() => toggleGroup(groupId)}
                 >
-                  {IconComp && <IconComp size={16} strokeWidth={1.65} aria-hidden="true" />}
-                  <span className="nav-item-label">{label}</span>
+                  <span>{group.label}</span>
+                  <ChevronDown
+                    size={12}
+                    strokeWidth={2}
+                    className={`sidebar-group-chevron ${isGroupCollapsed ? 'is-rotated' : ''}`.trim()}
+                    aria-hidden="true"
+                  />
                 </button>
-              )
-            })}
-          </div>
-        ))}
+              ) : (
+                <div id={labelId} className="sidebar-label sidebar-group-label">
+                  {group.label}
+                </div>
+              )}
+              <div id={listId} className="sidebar-group-items" hidden={isGroupCollapsed}>
+                {group.items.map(([id, label, IconComp]) => {
+                  const active = activeSection === id
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={active ? 'nav-item active' : 'nav-item'}
+                      aria-current={active ? 'page' : undefined}
+                      title={collapsed ? label : undefined}
+                      onClick={() => onNavigate?.(id)}
+                    >
+                      {IconComp && <IconComp size={16} strokeWidth={1.65} aria-hidden="true" />}
+                      <span className="nav-item-label">{label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        })}
       </nav>
 
       <div className="sidebar-bottom">

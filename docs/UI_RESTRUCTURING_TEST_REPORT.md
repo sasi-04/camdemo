@@ -1,0 +1,32 @@
+# FEDS Console — UI/UX Restructuring Test Report
+
+**Baseline Commit:** `34afa7a79c8cda8d844fb9cd6169ffe18c16d104` (live on EC2 + Netlify)  
+**Classification Key:** `PASSED` · `FAILED` · `BLOCKED` · `NOT TESTED`
+
+---
+
+## Phase 0 — Baseline Verification (Prior to Any Restructuring Code)
+
+| Suite / Check | Scope | Result | Status | Notes |
+| :--- | :--- | :--- | :---: | :--- |
+| Backend Fleet/Onboarding/RBAC Pytest | 9 files (live PG + isolated Redis `127.0.0.1:6399`) | `20 passed, 0 failed` (`54.14s`) | **PASSED** | `test_jetson_onboarding_readiness.py` uses mocked live relay status (labeled) |
+| Full Backend Regression (at `8c34025` prior) | 35 files (live PG + isolated Redis) | `221 passed, 0 failed` (`304.99s`) | **PASSED** | Will re-run if any backend API changes in Phases 1–5 |
+| Frontend Vitest (at `34afa7a`) | 20 files (mocked APIs) | `17/17` unchanged + `3/3` updated (`50/50`) → `104/104 passed` | **PASSED** | Mocked APIs only; not physical hardware |
+| Frontend Production Build | `vite build` w/ prod `VITE_*` URLs | `dist/assets/index-BVYHHsNB.js` (`706.56 kB`), exit `0` | **PASSED** | >500 kB chunk warning; Phase 1–4 code-splitting opportunity |
+| Frontend Lint (Oxlint) | `107 files, 104 rules` | `0 errors, 42 warnings`, exit `0` | **PASSED** | Pre-existing hook/ref/fast-refresh warnings |
+| Live EC2 & Netlify Deployment (`34afa7a`) | Health, MQTT TLS, CORS, SPA, RBAC `401`/`403`/`404`, logs | All checks green, `0` errors, `0` token leaks | **PASSED** | Protected accounts `13`/`15`/`26` intact |
+| Physical Seed Jetson Ethernet / 4G & PoE Camera | Hardware discovery, RTSP, real FEDS processing | No SSH/camera IP provided yet | **BLOCKED** | External hardware dependency |
+| Cloudflare Managed Tunnel | `6` `CLOUDFLARE_*` vars, `zusan.in` NS, Access | Missing env vars & pending NS | **BLOCKED** | External infra/DNS dependency |
+| FEDS Processing-Config Push Contract | Jetson config push command format | Awaiting technical lead confirmation | **BLOCKED** | External specification dependency |
+
+---
+
+## Upcoming Phase Test Gates
+
+| Phase | Required Verification Gate | Status |
+| :--- | :--- | :---: |
+| Phase 1 — Shared Design Foundation | Full `21/21` Vitest (`109/109 passed`, `176.02s`), Vite build `rc=0` (`index-DpvhIxIC.js` `707.70 kB`, `index-B5fcHeB9.css` `73.71 kB`, `1.95s`), Oxlint `0 errors, 42 warnings` (`112 files`, zero new warnings); zero business logic or backend changes | **PASSED** |
+| Phase 2 — Super Admin Redesign | SA journeys J1–J8 UI tests + RBAC + build + lint | **NOT TESTED** |
+| Phase 3 — Admin Redesign | Admin journeys J1–J8 + onboarding tests + build + lint | **NOT TESTED** |
+| Phase 4 — Inspector Redesign | Inspector J1–J6 + isolation tests + build + lint | **NOT TESTED** |
+| Phase 5 — Full Platform Integration | All 3 roles E2E + URL aliases + full Vitest + backend regression + build + lint | **NOT TESTED** |
