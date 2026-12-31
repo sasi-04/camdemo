@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppShell } from '../components/layout/AppShell'
 import { useAllCameraStreams } from '../context/CameraStreamContext'
 import { usePreferences } from '../context/PreferencesContext'
@@ -19,8 +19,10 @@ import {
 } from '../services/apiService'
 import {
   INSPECTOR_NAV_GROUPS,
+  enrichInspectorCameras,
   getInspectorPageTitle,
   resolveInspectorSection,
+  sortCamerasFedsFirst,
 } from './inspector/inspectorHelpers'
 import { InspectorOverviewView } from './inspector/InspectorOverviewView'
 import { InspectorRoutesView } from './inspector/InspectorRoutesView'
@@ -54,6 +56,8 @@ function UserDashboard({ session, onLogout }) {
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
   const [pwBusy, setPwBusy] = useState(false)
   const [pwNotice, setPwNotice] = useState({ type: '', text: '' })
+  const [drillRoutePk, setDrillRoutePk] = useState(null)
+  const [drillBusPk, setDrillBusPk] = useState(null)
 
   const section = routeState.section
   const cameraView = routeState.cameraView
@@ -647,7 +651,34 @@ function UserDashboard({ session, onLogout }) {
     }
   }
 
-  const availableCameras = cameras.filter((camera) => camera.status === 'allocated')
+  const enrichedCameras = useMemo(
+    () => enrichInspectorCameras(
+      cameras,
+      fleetOverview?.assigned_cameras,
+      fleetOverview?.assigned_buses,
+    ),
+    [cameras, fleetOverview?.assigned_cameras, fleetOverview?.assigned_buses],
+  )
+  const availableCameras = useMemo(
+    () => sortCamerasFedsFirst(enrichedCameras.filter((camera) => camera.status === 'allocated')),
+    [enrichedCameras],
+  )
+  const selectedEnrichedCamera = useMemo(
+    () => (selectedCamera
+      ? enrichedCameras.find((c) => Number(c.camera_id) === Number(selectedCamera.camera_id)) || selectedCamera
+      : null),
+    [enrichedCameras, selectedCamera],
+  )
+  const handleOpenRoute = useCallback((routeObj) => {
+    setDrillRoutePk(routeObj?.route_pk ?? null)
+    handleSelectSection('routes')
+  }, [handleSelectSection])
+  const handleOpenBus = useCallback((busObj) => {
+    setDrillBusPk(busObj?.bus_pk ?? null)
+    handleSelectSection('buses')
+  }, [handleSelectSection])
+  const clearDrillRoute = useCallback(() => setDrillRoutePk(null), [])
+  const clearDrillBus = useCallback(() => setDrillBusPk(null), [])
   const userNavItems = INSPECTOR_NAV_GROUPS.flatMap((group) => group.items)
   const pageTitle = getInspectorPageTitle(section, cameraView)
 
@@ -697,12 +728,12 @@ function UserDashboard({ session, onLogout }) {
           {section === 'overview' && (
             <InspectorOverviewView
               fleetOverview={fleetOverview}
-              cameras={cameras}
+              cameras={enrichedCameras}
               availableCameras={availableCameras}
               processingResults={processingResults}
               inspectorHistory={inspectorHistory}
               streamMap={streamMap}
-              selectedCamera={selectedCamera}
+              selectedCamera={selectedEnrichedCamera}
               token={session?.access_token || ''}
               formatTimestamp={formatTimestamp}
               onNavigate={handleSelectSection}
@@ -716,6 +747,10 @@ function UserDashboard({ session, onLogout }) {
             <InspectorRoutesView
               assignedRoutes={fleetOverview?.assigned_routes || []}
               assignedBuses={fleetOverview?.assigned_buses || []}
+              cameras={enrichedCameras}
+              selectedRoutePk={drillRoutePk}
+              onClearSelectedRoute={clearDrillRoute}
+              onOpenBus={handleOpenBus}
               onRefresh={() => void syncUserState({ silent: false })}
               onNavigate={handleSelectSection}
             />
@@ -723,8 +758,16 @@ function UserDashboard({ session, onLogout }) {
 
           {section === 'buses' && (
             <InspectorBusesView
+              assignedRoutes={fleetOverview?.assigned_routes || []}
               assignedBuses={fleetOverview?.assigned_buses || []}
-              cameras={cameras}
+              cameras={enrichedCameras}
+              streamMap={streamMap}
+              token={session?.access_token || ''}
+              selectedBusPk={drillBusPk}
+              onClearSelectedBus={clearDrillBus}
+              onOpenRoute={handleOpenRoute}
+              onSelectCamera={(cam) => selectCameraInline(cam, { openDedicated: false })}
+              onViewCameraParameters={(cam) => selectCameraInline(cam, { openDedicated: true })}
               onRefresh={() => void syncUserState({ silent: false })}
               onNavigate={handleSelectSection}
             />
@@ -733,9 +776,10 @@ function UserDashboard({ session, onLogout }) {
           {section === 'cameras' && (
             <InspectorCamerasView
               cameraView={cameraView}
-              cameras={cameras}
+              cameras={enrichedCameras}
               availableCameras={availableCameras}
-              selectedCamera={selectedCamera}
+              assignedBuses={fleetOverview?.assigned_buses || []}
+              selectedCamera={selectedEnrichedCamera}
               parameters={parameters}
               historyRows={historyRows}
               parameterLoading={parameterLoading}
@@ -746,6 +790,7 @@ function UserDashboard({ session, onLogout }) {
               onRefreshSelected={refreshSelectedCamera}
               onSelectInline={(cam) => selectCameraInline(cam, { openDedicated: false })}
               onOpenParameters={(cam) => selectCameraInline(cam, { openDedicated: true })}
+              onOpenBus={handleOpenBus}
               onBackToGrid={() => handleSelectSection('cameras')}
               onSliderChange={handleSliderChange}
               onToggleChange={handleToggleChange}

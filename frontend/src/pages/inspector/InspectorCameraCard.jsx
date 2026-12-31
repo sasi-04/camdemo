@@ -2,12 +2,21 @@ import { Video } from 'lucide-react'
 import { AuthenticatedStreamView } from '../../components/camera/AuthenticatedStreamView'
 import { PermissionBadge } from '../../components/ui'
 import { STREAM_STATES } from '../../services/cameraStreamManager'
-import { formatHeartbeat, formatSourceType, isAdminStreaming, isCameraTrulyOnline } from './inspectorHelpers'
+import {
+  formatHeartbeat,
+  formatSourceType,
+  getCompatibilitySummary,
+  isAdminStreaming,
+  isCameraTrulyOnline,
+} from './inspectorHelpers'
 
 export function InspectorCameraCard({
   camera,
   streamMap = {},
   busLabel = null,
+  routeLabel = null,
+  isFedsSelected = null,
+  processingStatus = null,
   isSelected = false,
   token = '',
   onSelect,
@@ -26,13 +35,20 @@ export function InspectorCameraCard({
   const isSimulated = Boolean(camera.simulated || camera.transport_mode === 'simulation')
   const accessLevel = editCount > 0 ? 'edit' : (viewCount > 0 ? 'view' : 'none')
   const busDisplay = busLabel || camera.bus_id || null
+  const routeDisplay = routeLabel || camera.route_id || null
+  const fedsPrimary = isFedsSelected != null ? Boolean(isFedsSelected) : Boolean(camera.is_feds_selected)
+  const compatibility = getCompatibilitySummary(camera)
 
   return (
     <article
-      className={`up-camera-card ${isSelected ? 'selected' : ''}`}
+      className={`up-camera-card ${fedsPrimary ? 'feds-primary' : ''} ${isSelected ? 'selected' : ''}`}
       data-testid={`user-camera-card-${camId}`}
+      data-feds-selected={fedsPrimary ? 'true' : 'false'}
     >
       <div className="up-camera-preview">
+        {fedsPrimary && (
+          <span className="up-feds-preview-pill">FEDS Camera</span>
+        )}
         {adminStreamActive ? (
           <AuthenticatedStreamView
             cameraId={camId}
@@ -59,6 +75,7 @@ export function InspectorCameraCard({
             <strong>{camera.camera_name}</strong>
             <small>
               Camera ID: {camId}
+              {routeDisplay ? ` · Route ${routeDisplay}` : ''}
               {busDisplay ? ` · Bus ${busDisplay}` : ''}
               {` · ${formatSourceType(camera.source_type)}`}
             </small>
@@ -67,6 +84,9 @@ export function InspectorCameraCard({
         </div>
 
         <div className="up-badge-row">
+          {fedsPrimary && (
+            <span className="up-chip feds">FEDS Camera</span>
+          )}
           <span className={`up-chip ${online ? 'online' : 'offline'}`}>
             {online ? 'Online' : 'Offline'}
           </span>
@@ -80,6 +100,11 @@ export function InspectorCameraCard({
           <span className="up-chip">
             {editCount > 0 ? `${editCount} Edit · ${viewCount} View` : `${viewCount} View`}
           </span>
+          {fedsPrimary && processingStatus && (
+            <span className={`up-chip ${processingStatus === 'processing_events_received' ? 'online' : 'pending'}`}>
+              {processingStatus === 'processing_events_received' ? 'Events Received' : 'Awaiting Events'}
+            </span>
+          )}
         </div>
 
         <div className="up-telemetry-grid">
@@ -91,7 +116,11 @@ export function InspectorCameraCard({
             <span>Resolution</span>
             <strong className="mono">{resText}</strong>
           </div>
-          <div className="up-telemetry-item" style={{ gridColumn: '1 / -1' }}>
+          <div className="up-telemetry-item">
+            <span>Compatibility</span>
+            <strong>{compatibility}</strong>
+          </div>
+          <div className="up-telemetry-item">
             <span>Last Heartbeat</span>
             <strong>{formatHeartbeat(hbRaw)}</strong>
           </div>

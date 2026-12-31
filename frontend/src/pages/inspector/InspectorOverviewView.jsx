@@ -1,7 +1,7 @@
 import { RefreshCw } from 'lucide-react'
 import { Badge, Button, DataTable, MetricCard, PageHeader, SectionHeading, StatusIndicator } from '../../components/ui'
 import { InspectorCameraCard } from './InspectorCameraCard'
-import { isCameraTrulyOnline } from './inspectorHelpers'
+import { isCameraTrulyOnline, sortCamerasFedsFirst } from './inspectorHelpers'
 
 export function InspectorOverviewView({
   fleetOverview,
@@ -110,7 +110,7 @@ export function InspectorOverviewView({
         </div>
 
         <div className="up-camera-grid">
-          {availableCameras.map((camera) => (
+          {sortCamerasFedsFirst(availableCameras).map((camera) => (
             <InspectorCameraCard
               key={camera.assignment_id || camera.camera_id}
               camera={camera}

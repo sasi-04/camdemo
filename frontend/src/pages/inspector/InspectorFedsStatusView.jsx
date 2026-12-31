@@ -46,7 +46,7 @@ export function InspectorFedsStatusView({
             { key: 'bus_id', header: 'Bus ID', render: (b) => <strong className="mono">{b.bus_id}</strong> },
             { key: 'current_route_id', header: 'Route', mono: true, render: (b) => b.current_route_id || 'Unassigned' },
             { key: 'jetson_device_id', header: 'Jetson Device', mono: true, render: (b) => b.jetson_device_id || 'Unassigned' },
-            { key: 'feds_camera_name', header: 'Selected FEDS Camera', render: (b) => b.feds_camera_name || 'Not selected' },
+            { key: 'feds_camera_name', header: 'Selected FEDS Camera', render: (b) => b.feds_camera_name || 'FEDS camera not selected by Admin' },
             {
               key: 'readiness',
               header: 'Processing Status',

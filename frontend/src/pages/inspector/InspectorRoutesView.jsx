@@ -1,16 +1,30 @@
-import { useMemo, useState } from 'react'
-import { Eye, RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { ChevronRight, Eye, RefreshCw } from 'lucide-react'
 import { Badge, Button, DataTable, DetailDrawer, FilterToolbar, PageHeader } from '../../components/ui'
+import { getBusCameras } from './inspectorHelpers'
 
 export function InspectorRoutesView({
   assignedRoutes = [],
   assignedBuses = [],
+  cameras = [],
+  selectedRoutePk = null,
+  onClearSelectedRoute,
+  onOpenBus,
   onRefresh,
   onNavigate,
 }) {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [detailRoute, setDetailRoute] = useState(null)
+
+  useEffect(() => {
+    if (selectedRoutePk == null) return
+    const match = assignedRoutes.find((r) => String(r.route_pk) === String(selectedRoutePk))
+    if (match) {
+      setDetailRoute(match)
+      onClearSelectedRoute?.()
+    }
+  }, [selectedRoutePk, assignedRoutes, onClearSelectedRoute])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -30,7 +44,7 @@ export function InspectorRoutesView({
     <div className="ui-section-stack">
       <PageHeader
         title="My Routes"
-        subtitle="Read-only view of routes explicitly assigned to your Inspector account."
+        subtitle="Start here to drill down through your assigned fleet hierarchy: Route → Bus → Cameras."
         actions={
           <Button variant="secondary" size="sm" onClick={onRefresh}>
             <RefreshCw size={13} aria-hidden="true" />
@@ -78,12 +92,12 @@ export function InspectorRoutesView({
             },
             {
               key: 'status',
-              header: 'Status',
+              header: 'Assignment Status',
               render: (r) => <Badge tone={r.status === 'active' ? 'success' : 'warning'}>{r.status}</Badge>,
             },
             {
               key: 'actions',
-              header: 'Details',
+              header: 'Open Route',
               render: (r) => (
                 <Button variant="secondary" size="sm" onClick={() => setDetailRoute(r)}>
                   <Eye size={12} aria-hidden="true" />
@@ -114,6 +128,12 @@ export function InspectorRoutesView({
       >
         {detailRoute && (
           <div className="ui-section-stack">
+            <nav className="up-hierarchy-crumb" aria-label="Fleet hierarchy">
+              <span>My Routes</span>
+              <ChevronRight size={13} aria-hidden="true" />
+              <strong className="mono">Route {detailRoute.route_id}</strong>
+            </nav>
+
             <div className="ui-detail-grid">
               <div className="ui-detail-item"><span>Route / Agency ID</span><strong className="mono">{detailRoute.route_id}</strong></div>
               <div className="ui-detail-item"><span>Status</span><Badge tone={detailRoute.status === 'active' ? 'success' : 'warning'}>{detailRoute.status}</Badge></div>
@@ -125,8 +145,45 @@ export function InspectorRoutesView({
             <DataTable
               columns={[
                 { key: 'bus_id', header: 'Bus ID', mono: true },
-                { key: 'status', header: 'Status', render: (b) => <Badge tone={b.status === 'ready' || b.status === 'active' ? 'success' : 'warning'}>{b.status}</Badge> },
-                { key: 'feds_camera_name', header: 'FEDS Camera', render: (b) => b.feds_camera_name || 'Not selected' },
+                { key: 'status', header: 'Bus Status', render: (b) => <Badge tone={b.status === 'ready' || b.status === 'active' ? 'success' : 'warning'}>{b.status}</Badge> },
+                {
+                  key: 'jetson_status',
+                  header: 'Jetson Status',
+                  render: (b) => b.jetson_device_id ? `${b.jetson_device_id} (${b.jetson_status || 'unknown'})` : 'Unassigned',
+                },
+                {
+                  key: 'camera_count',
+                  header: 'Assigned Cameras',
+                  numeric: true,
+                  render: (b) => getBusCameras(cameras, b).length,
+                },
+                {
+                  key: 'feds_readiness',
+                  header: 'FEDS Readiness',
+                  render: (b) => b.feds_camera_name ? (
+                    <Badge tone={b.feds_processing_status === 'processing_events_received' ? 'success' : 'info'}>
+                      {b.feds_camera_name}
+                    </Badge>
+                  ) : (
+                    <Badge tone="warning">FEDS camera not selected by Admin</Badge>
+                  ),
+                },
+                {
+                  key: 'open',
+                  header: 'Open',
+                  render: (b) => (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        setDetailRoute(null)
+                        onOpenBus?.(b)
+                      }}
+                    >
+                      Open Bus
+                    </Button>
+                  ),
+                },
               ]}
               rows={detailBuses}
               emptyTitle="No assigned buses on this route"
