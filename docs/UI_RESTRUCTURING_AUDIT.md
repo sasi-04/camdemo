@@ -15,11 +15,11 @@
 | :--- | :--- |
 | Super Admin sidebar navigation items (`SUPER_ADMIN_NAV_GROUPS`) | **9 items** across 3 groups *(consolidated from 24 in Phase 2)* |
 | Admin sidebar navigation items (`ADMIN_NAV_GROUPS`) | **8 items** across 3 groups *(consolidated from 22 in Phase 3)* |
-| Inspector sidebar navigation items (`UserDashboard.jsx`) | **6 items** across 3 groups |
+| Inspector sidebar navigation items (`UserDashboard.jsx`) | **7 items** across 3 groups *(redesigned & decomposed in Phase 4)* |
 | Section components under `frontend/src/pages/sections/` | **32 files** (2 completely unreferenced, 2 duplicate exports inside `AdminPanelSections.jsx`) |
 | Shared UI primitives under `frontend/src/components/ui/` | **20 components** (strong foundation — reuse!) |
 | Layout components under `frontend/src/components/layout/` | **6 components** (`DashboardSidebar` lacks collapsible groups) |
-| Oversized frontend modules (>600 lines) | `UserDashboard.jsx` (`1,281`), `useManagementConsoleData.js` (`1,255`), `TestCameraSection.jsx` (`641`, unused!), `UserCameraAllocationSection.jsx` (`636`), `SystemMonitoringSection.jsx` (`601`) *(Phase 3 split `DynamicAddCameraPanel.jsx` into 4 focused modules & removed dead exports from `AdminPanelSections.jsx`)* |
+| Oversized frontend modules (>600 lines) | `useManagementConsoleData.js` (`1,255`), `TestCameraSection.jsx` (`641`, retained for backend `/super-admin/test-camera/*` diagnostic pipeline), `UserCameraAllocationSection.jsx` (`636`), `SystemMonitoringSection.jsx` (`601`) *(Phase 4 decomposed `UserDashboard.jsx` into 9 focused modules under `pages/inspector/`)* |
 | Backend API routers (`app/api/router.py`) | **17 routers** (all preserved — zero backend rewrites needed) |
 
 ---
@@ -74,7 +74,7 @@ Classification key:
 | File | Lines | Finding | Recommendation |
 | :--- | :---: | :--- | :--- |
 | `frontend/src/pages/sections/FutureFleetModules.jsx` | `70` | `0` imports anywhere in `frontend/src/` | Safe to archive/remove in Phase 2 after test grep |
-| `frontend/src/pages/sections/TestCameraSection.jsx` | `641` | `0` imports anywhere in `frontend/src/` (legacy dev diagnostic!) | Keep out of main nav; verify whether API `/super-admin/test-camera/*` still needs it before removing |
+| `frontend/src/pages/sections/TestCameraSection.jsx` | `641` | `0` dashboard imports, **BUT active dependencies exist**: `app/api/router.py:39` (`/super-admin/test-camera/*`), `app/api/test_camera.py`, `app/services/test_camera_queue.py`, `app/services/test_camera_service.py`, `app/services/ws_manager.py`, `apiService.js`, and `testCamera.test.jsx` | **Retain (Phase 4 verified)** — do not delete while backend test-camera pipeline remains mounted |
 | `AdminPanelSections.jsx#AdminCameraManagementSection` | `~177` | Duplicate unused export (replaced by `CameraManagementSection.jsx`) | **Removed in Phase 3** (`0` refs verified) |
 | `AdminPanelSections.jsx#AdminAuditReportsSection` | `~17` | Duplicate unused export | **Removed in Phase 3** (`0` refs verified) |
 

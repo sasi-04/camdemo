@@ -1258,8 +1258,13 @@ describe('Design System & Theme Foundation', () => {
 
     render(<UserDashboard session={{ username: 'user01', user_id: '3', role: 'user' }} onLogout={vi.fn()} />)
     await waitFor(() => expect(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).toBeInTheDocument())
+    expect(within(screen.getByRole('group', { name: 'DASHBOARD' })).getByRole('button', { name: 'My Dashboard' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'My Routes' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'My Buses' })).toBeInTheDocument()
     expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'My Cameras' })).toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'ACCOUNT' })).getByRole('button', { name: 'Account & Security' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'FEDS Status' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ASSIGNED FLEET' })).getByRole('button', { name: 'Reports' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'ACCOUNT' })).getByRole('button', { name: 'My Profile' })).toBeInTheDocument()
   })
 
   it('protects CSV exports against formula injection and renders Tamil/Unicode safely with accessible Dialog Escape handling', () => {

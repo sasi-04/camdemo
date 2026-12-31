@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import UserDashboard from '../pages/UserDashboard'
 import SuperAdminDashboard from '../pages/SuperAdminDashboard'
@@ -68,20 +68,26 @@ describe('Complete Inspector Dashboard & Super Admin UI Parity', () => {
 
     render(wrap(<UserDashboard session={{ user_id: 9, username: 'demo_lead_inspector', role: 'user', access_token: 'tok' }} onLogout={vi.fn()} />))
 
-    await screen.findByText('DEMO Front Camera (Simulated)')
+    await screen.findAllByText('DEMO Front Camera (Simulated)')
     expect(screen.getAllByText('Inspector').length).toBeGreaterThan(0)
 
-    // Navigate to My Routes & Buses
-    fireEvent.click(screen.getByRole('button', { name: 'My Routes & Buses' }))
-    await waitFor(() => expect(screen.getAllByText('DEMO-ROUTE-001').length).toBeGreaterThan(0))
-    expect(screen.getByText('DEMO-BUS-001')).toBeInTheDocument()
+    const sidebar = screen.getByRole('complementary', { name: 'Primary navigation' })
 
-    // Navigate to Update History
-    fireEvent.click(screen.getByRole('button', { name: 'Update History' }))
+    // Navigate to My Routes
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Routes' }))
+    await waitFor(() => expect(screen.getAllByText('DEMO-ROUTE-001').length).toBeGreaterThan(0))
+
+    // Navigate to My Buses
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Buses' }))
+    await waitFor(() => expect(screen.getByText('DEMO-BUS-001')).toBeInTheDocument())
+
+    // Navigate to Reports & verify simulated ACK badge
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Reports' }))
     await screen.findByText('SIMULATED ACK — DEMO ONLY')
 
-    // Navigate to Camera Parameters & verify edit/view/none + simulated ACK badge
-    fireEvent.click(screen.getByRole('button', { name: 'Camera Parameters' }))
+    // Navigate to My Cameras -> View parameters & verify edit/view/none + simulated ACK badge
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Cameras' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'View parameters' }))
     await screen.findByTestId('param-card-demo_brightness_level')
     expect(screen.queryByTestId('param-card-demo_restricted_gain')).not.toBeInTheDocument()
     const slider = screen.getByLabelText('DEMO Brightness Level')
@@ -89,8 +95,8 @@ describe('Complete Inspector Dashboard & Super Admin UI Parity', () => {
     await waitFor(() => expect(apiService.updateAssignedCameraParameter).toHaveBeenCalledWith(10, 101, 75), { timeout: 2000 })
     await screen.findByText('SIMULATED ACK — DEMO ONLY')
 
-    // Navigate to Account & Security & verify 12-char validation + success
-    fireEvent.click(screen.getByRole('button', { name: 'Account & Security' }))
+    // Navigate to My Profile & verify 12-char validation + success
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'My Profile' }))
     const curPw = await screen.findByLabelText(/Current Password/i)
     const newPw = screen.getByLabelText(/New Password \(min 12\)/i)
     const cnfPw = screen.getByLabelText(/Confirm New Password/i)
