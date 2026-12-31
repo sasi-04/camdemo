@@ -52,7 +52,19 @@ function AcceptInvitationPage({ onGoToLogin, onActivated }) {
   const [messageType, setMessageType] = useState('error')
   const [loading, setLoading] = useState(false)
   const [activatedUsername, setActivatedUsername] = useState('')
+  const [usernameCopied, setUsernameCopied] = useState(false)
   const submittingRef = useRef(false)
+
+  async function handleCopyUsername(value) {
+    if (!value) return
+    try {
+      await navigator.clipboard.writeText(value)
+      setUsernameCopied(true)
+      setTimeout(() => setUsernameCopied(false), 2000)
+    } catch {
+      // Ignore clipboard failures in restricted browsers; username remains selectable.
+    }
+  }
 
   useEffect(() => {
     // Ensure token query never persists if navigated via history.
@@ -171,9 +183,19 @@ function AcceptInvitationPage({ onGoToLogin, onActivated }) {
 
         {isActivated ? (
           <div>
-            <div className="cc-card" style={{ marginBottom: 12, padding: '10px 12px' }}>
-              <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>Your assigned username</span>
-              <strong className="mono" style={{ fontSize: 14 }}>{activatedUsername}</strong>
+            <div className="cc-card" style={{ marginBottom: 12, padding: '12px 14px', borderColor: 'var(--brand-primary, #d71920)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div>
+                  <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Your assigned username</span>
+                  <strong className="mono" style={{ fontSize: 16, userSelect: 'all' }}>{activatedUsername}</strong>
+                </div>
+                <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => handleCopyUsername(activatedUsername)}>
+                  {usernameCopied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <span style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginTop: 6 }}>
+                Please note down or remember this username — you will need it to sign in to FEDS Console.
+              </span>
             </div>
             <AuthMessage message={message} type="success" />
             <button type="button" className="submit-button" onClick={onGoToLogin}>
@@ -187,11 +209,22 @@ function AcceptInvitationPage({ onGoToLogin, onActivated }) {
             )}
 
             {previewedUsername && (
-              <div className="cc-card" style={{ marginBottom: 14, padding: '10px 12px' }} data-testid="invite-username-box">
-                <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>Your assigned username</span>
-                <strong className="mono" style={{ fontSize: 15 }}>{previewedUsername}</strong>
-                <span style={{ display: 'block', fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  Use this username to sign in after creating your password.
+              <div
+                className="cc-card"
+                style={{ marginBottom: 14, padding: '12px 14px', borderColor: 'var(--brand-primary, #d71920)' }}
+                data-testid="invite-username-box"
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div>
+                    <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Your assigned username</span>
+                    <strong className="mono" style={{ fontSize: 16, userSelect: 'all' }}>{previewedUsername}</strong>
+                  </div>
+                  <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => handleCopyUsername(previewedUsername)}>
+                    {usernameCopied ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <span style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginTop: 6 }}>
+                  Please note down or remember this username — you will need it to sign in to FEDS Console.
                 </span>
               </div>
             )}

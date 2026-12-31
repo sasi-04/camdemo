@@ -349,6 +349,43 @@ def list_inspector_invitations(db: Session, user_id: int) -> dict[str, Any]:
     return {"user_id": user_id, "username": target.username, "invitations": items}
 
 
+def preview_inspector_invitation(db: Session, *, raw_token: str) -> dict[str, Any]:
+    """Read-only validation of a one-time Inspector invitation token for pre-submit username display."""
+    if not raw_token or len(raw_token.strip()) < 16:
+        raise HTTPException(status_code=400, detail="Invalid invitation token")
+
+    digest = _hash_invitation_token(raw_token.strip())
+    invite = (
+        db.query(InspectorInvitation)
+        .filter(InspectorInvitation.token_hash == digest)
+        .first()
+    )
+    if invite is None:
+        raise HTTPException(status_code=404, detail="Invitation token not found")
+    if invite.used_at is not None:
+        raise HTTPException(status_code=409, detail="Invitation token has already been used")
+    if invite.revoked_at is not None:
+        raise HTTPException(status_code=409, detail="Invitation token has been revoked")
+
+    now = _utcnow()
+    exp = invite.expires_at if invite.expires_at.tzinfo else invite.expires_at.replace(tzinfo=timezone.utc)
+    if exp <= now:
+        raise HTTPException(status_code=410, detail="Invitation token has expired")
+
+    user = db.query(User).filter(User.id == invite.user_id).first()
+    if user is None or user.role != "user":
+        raise HTTPException(status_code=404, detail="Target Inspector account not found")
+    if not bool(getattr(user, "is_active", True)):
+        raise HTTPException(status_code=403, detail="Target Inspector account is deactivated")
+
+    # Minimal disclosure: never expose phone, user ID, password hash, assignments, or raw token.
+    return {
+        "username": user.username,
+        "role_label": "Inspector",
+        "expires_at": _iso(invite.expires_at),
+    }
+
+
 def accept_inspector_invitation(db: Session, *, raw_token: str, new_password: str) -> dict[str, Any]:
     if not raw_token or len(raw_token.strip()) < 16:
         raise HTTPException(status_code=400, detail="Invalid invitation token")

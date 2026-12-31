@@ -32,7 +32,7 @@ def register(request: Request):
     """Public self-registration is disabled; accounts must be provisioned via authorized admin invitation."""
     raise HTTPException(
         status_code=403,
-        detail="Public self-registration is disabled. Contact an administrator for an invitation.",
+        detail="Public self-registration is disabled. Contact an Admin for an invitation.",
     )
 
 
@@ -140,13 +140,13 @@ def refresh(
     except jwt.ExpiredSignatureError:
         raise HTTPException(
             status_code=401,
-            detail="Refresh token has expired. Please login again."
+            detail="Refresh token has expired. Please sign in again."
         )
 
     except jwt.InvalidTokenError:
         raise HTTPException(
             status_code=401,
-            detail="Invalid refresh token. Please login again."
+            detail="Invalid refresh token. Please sign in again."
         )
 
     # Check token type
@@ -174,7 +174,7 @@ def refresh(
     if not old_token:
         raise HTTPException(
             status_code=401,
-            detail="Refresh session not found. Please login again."
+            detail="Refresh session not found. Please sign in again."
         )
 
     if old_token.revoked_at is not None:
@@ -217,7 +217,7 @@ def refresh(
     if old_expiry <= now:
         raise HTTPException(
             status_code=401,
-            detail="Refresh session expired. Please login again."
+            detail="Refresh session expired. Please sign in again."
         )
 
     user = db.query(User).filter(
@@ -296,9 +296,35 @@ from pydantic import BaseModel, Field
 from app.core.password_policy import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
 
 
+class PreviewInvitationRequest(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+
+
 class AcceptInvitationRequest(BaseModel):
     token: str = Field(min_length=16, max_length=256)
     new_password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+
+
+@router.post("/preview-invitation")
+def preview_invitation(
+    request: Request,
+    data: PreviewInvitationRequest,
+    db: Session = Depends(get_db),
+):
+    """Validate an invitation token read-only via POST body and return the assigned username only."""
+    client_ip = get_verified_client_ip(request)
+    allowed, retry_after = check_rate_limit(
+        "accept_invitation",
+        hash_identity(client_ip),
+        settings.RATE_LIMIT_LOGIN_IP_PER_MIN,
+        60,
+    )
+    if not allowed:
+        return rate_limit_response(retry_after)
+    return admin_operations_service.preview_inspector_invitation(
+        db,
+        raw_token=data.token,
+    )
 
 
 @router.post("/accept-invitation")

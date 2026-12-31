@@ -394,7 +394,7 @@ class CameraStreamManager {
           streamStartedByAdmin: stoppedByAdmin ? false : cur.streamStartedByAdmin,
           sourceStreaming: false,
           lastFrameUrl: '',
-          error: stoppedByAdmin ? 'Stream stopped by administrator.' : 'Camera access revoked or stream not started.',
+          error: stoppedByAdmin ? 'Stream stopped by Admin.' : 'Camera access revoked or stream not started.',
         })
         return
       }

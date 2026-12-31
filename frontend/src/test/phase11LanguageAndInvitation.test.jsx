@@ -60,6 +60,8 @@ describe('Phase 11 — Language Consistency & Invitation First-Login UX [MOCKED 
     expect(window.location.search).toBe('')
     await waitFor(() => expect(screen.getByTestId('invite-username-box')).toBeInTheDocument())
     expect(screen.getByTestId('invite-username-box')).toHaveTextContent('insp_arun')
+    expect(screen.getByTestId('invite-username-box')).toHaveTextContent(/Please note down or remember this username/i)
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
     expect(screen.getByText(/Welcome to FEDS Console/i)).toBeInTheDocument()
     expect(screen.getByText(/Password requirements: 12–128 characters/i)).toBeInTheDocument()
   })

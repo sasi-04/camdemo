@@ -107,7 +107,7 @@ export async function apiRequest(endpoint, options = {}) {
       response.status === 403 &&
       detailMessage.toLowerCase().includes('account is deactivated')
     ) {
-      const deactivatedMessage = 'Your account has been deactivated. Please contact an administrator.'
+      const deactivatedMessage = 'Your account has been deactivated. Please contact an Admin.'
       expireSession(deactivatedMessage)
       const err = new Error(deactivatedMessage)
       err.status = 403
