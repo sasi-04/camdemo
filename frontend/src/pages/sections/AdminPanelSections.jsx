@@ -163,7 +163,7 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
                 <small style={{ display: 'block', marginBottom: 8, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
                   FLEET &amp; READINESS
                 </small>
-                <div className="ui-kpi-grid">
+                <div className="ui-metric-strip">
                   {fleetKpis.map((item) => (
                     <button key={item.label} type="button" className="ui-kpi-link" onClick={() => onNavigate?.(item.nav)}>
                       <MetricCard label={item.label} value={item.value} tone={item.tone} />
@@ -175,7 +175,7 @@ export function AdminOverviewSection({ onNavigate, onRefresh }) {
                 <small style={{ display: 'block', marginBottom: 8, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
                   CAMERAS &amp; INSPECTORS
                 </small>
-                <div className="ui-kpi-grid">
+                <div className="ui-metric-strip">
                   {opsKpis.map((item) => (
                     <button key={item.label} type="button" className="ui-kpi-link" onClick={() => onNavigate?.(item.nav)}>
                       <MetricCard label={item.label} value={item.value} tone={item.tone} />

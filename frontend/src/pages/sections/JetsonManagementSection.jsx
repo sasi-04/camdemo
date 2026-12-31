@@ -261,27 +261,48 @@ export function JetsonManagementSection({ readOnly = false, setMessage, setError
         <DataTable
           columns={[
             { key: 'jetson_device_id', header: 'Jetson Device ID', mono: true },
-            { key: 'bus_id', header: 'Bus ID', mono: true, render: (j) => j.bus_id || 'Unassigned' },
-            { key: 'route_id', header: 'Route (from Bus)', mono: true, render: (j) => j.route_id || '-' },
+            {
+              key: 'bus_id',
+              header: 'Bus / Route',
+              render: (j) => (
+                <div>
+                  <strong className="mono">{j.bus_id || 'Unassigned'}</strong>
+                  <br />
+                  <small className="cc-helper-text mono" style={{ margin: 0 }}>{j.route_id ? `Route ${j.route_id}` : '-'}</small>
+                </div>
+              ),
+            },
             { key: 'lan_ip', header: 'Private LAN IP', mono: true, render: (j) => j.lan_ip || j.metadata_json?.lan_ip || 'Pending' },
             { key: 'validator_mac_address', header: 'Paired Validator', mono: true, render: (j) => j.validator_mac_address || '-' },
-            { key: 'assigned_camera_count', header: 'Cameras', numeric: true, render: (j) => j.assigned_camera_count ?? 0 },
+            { key: 'assigned_camera_count', header: 'Cams', numeric: true, render: (j) => j.assigned_camera_count ?? 0 },
             {
               key: 'live_agent_connected',
               header: 'Live Agent',
               render: (j) => (
-                <Badge tone={j.live_agent_connected ? 'success' : j.agent_auth_configured === false ? 'error' : 'neutral'}>
-                  {j.live_agent_connected
-                    ? `Connected${j.live_agent_version ? ` (v${j.live_agent_version})` : ''}`
-                    : j.agent_auth_configured === false
-                      ? 'Auth Missing'
-                      : 'Awaiting Agent'}
-                </Badge>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <Badge tone={j.live_agent_connected ? 'success' : j.agent_auth_configured === false ? 'error' : 'neutral'}>
+                    {j.live_agent_connected
+                      ? `Connected${j.live_agent_version ? ` (v${j.live_agent_version})` : ''}`
+                      : j.agent_auth_configured === false
+                        ? 'Auth Missing'
+                        : 'Awaiting Agent'}
+                  </Badge>
+                  <small className="cc-helper-text" style={{ margin: 0 }}>
+                    {(j.live_last_heartbeat_at || j.last_heartbeat_at) ? formatTimestamp(j.live_last_heartbeat_at || j.last_heartbeat_at) : 'Pending agent'}
+                  </small>
+                </div>
               ),
             },
-            { key: 'connectivity_status', header: 'Connectivity', render: (j) => <Badge tone={j.connectivity_status === 'online' ? 'success' : j.connectivity_status === 'offline' || j.connectivity_status === 'degraded' ? 'warning' : 'neutral'}>{j.connectivity_status}</Badge> },
-            { key: 'is_active', header: 'Pairing', render: (j) => <Badge tone={j.is_active ? 'success' : 'neutral'}>{j.is_active ? 'Active' : 'Inactive'}</Badge> },
-            { key: 'last_heartbeat_at', header: 'Last Heartbeat', render: (j) => ((j.live_last_heartbeat_at || j.last_heartbeat_at) ? formatTimestamp(j.live_last_heartbeat_at || j.last_heartbeat_at) : 'Pending agent') },
+            {
+              key: 'connectivity_status',
+              header: 'Status',
+              render: (j) => (
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  <Badge tone={j.connectivity_status === 'online' ? 'success' : j.connectivity_status === 'offline' || j.connectivity_status === 'degraded' ? 'warning' : 'neutral'}>{j.connectivity_status}</Badge>
+                  <Badge tone={j.is_active ? 'success' : 'neutral'}>{j.is_active ? 'Active' : 'Inactive'}</Badge>
+                </div>
+              ),
+            },
             {
               key: 'actions',
               header: 'Actions',

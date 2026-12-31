@@ -148,7 +148,7 @@ export function CameraManagementSection({
 
       {/* Focused Tab Bar — Unified mode eliminates duplicate Jetson/FEDS/Cloudflare tabs */}
       {isUnifiedMode ? (
-        <div className="cc-card" style={{ padding: '8px 14px 0' }}>
+        <div className="cc-card" style={{ padding: '8px 14px 10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
           <TabBar
             ariaLabel="Camera management views"
             activeId={activeTab}
@@ -160,20 +160,19 @@ export function CameraManagementSection({
               ...(showFleetControls ? [{ id: 'fleet', label: 'Bus & Compatibility', icon: Bus }] : []),
             ]}
             endSlot={
-              <div className="cc-row-actions" style={{ paddingBottom: 8 }}>
-                {onNavigateSection && (
-                  <>
-                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection(isAdminFleet ? 'admin-jetsons' : 'jetsons')}>Jetsons</Button>
-                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection(isAdminFleet ? 'admin-feds-selections' : 'feds-selections')}>FEDS Selection</Button>
-                    <Button variant="ghost" size="sm" onClick={() => onNavigateSection('connectivity')}>Diagnostics</Button>
-                  </>
-                )}
-                <button type="button" className="refresh-button" onClick={() => onRefresh?.()}>
-                  Refresh
-                </button>
-              </div>
+              <button type="button" className="refresh-button" style={{ marginBottom: 6 }} onClick={() => onRefresh?.()}>
+                Refresh
+              </button>
             }
           />
+          {onNavigateSection && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
+              <span style={{ color: 'var(--text-muted)' }}>Related views:</span>
+              <Button variant="ghost" size="sm" onClick={() => onNavigateSection(isAdminFleet ? 'admin-jetsons' : 'jetsons')}>Jetsons</Button>
+              <Button variant="ghost" size="sm" onClick={() => onNavigateSection(isAdminFleet ? 'admin-feds-selections' : 'feds-selections')}>FEDS Selection</Button>
+              <Button variant="ghost" size="sm" onClick={() => onNavigateSection('connectivity')}>Diagnostics</Button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="cc-card" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>

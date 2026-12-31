@@ -260,10 +260,14 @@
 
 .ui-section-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.ui-section-heading-action {
+  flex-shrink: 0;
 }
 
 .ui-section-heading h3 {
@@ -284,6 +288,18 @@
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px;
+  align-items: stretch;
+}
+
+.ui-kpi-link {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.ui-kpi-link > .ui-kpi-card {
+  flex: 1;
+  height: 100%;
 }
 
 @media (max-width: 1200px) {
@@ -1553,7 +1569,7 @@
 .ui-tabbar-list {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -1561,8 +1577,8 @@
 .ui-tabbar-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
+  gap: 5px;
+  padding: 8px 9px;
   border: 0;
   background: transparent;
   color: var(--text-secondary);
@@ -1640,7 +1656,8 @@
 .ui-tabbar-end {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 /* FilterToolbar */
